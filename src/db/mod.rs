@@ -43,6 +43,8 @@ mod rls_tests;
 #[cfg(test)]
 mod account_proposals_tests;
 #[cfg(test)]
+mod sources_tests;
+#[cfg(test)]
 mod vocabulary_tests;
 #[cfg(test)]
 mod track_edit_tests;

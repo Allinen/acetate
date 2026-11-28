@@ -164,6 +164,12 @@ class _Client:
                 items += answer.get(key, [])
         return done
 
+    def _accounts_without_id(self, platform: str) -> _Operation[list[dict[str, Any]]]:
+        return (yield from self._search("/api/sources/accounts/without-id", platform=platform))
+
+    def _add_artist_source(self, artist_id: str, source: dict[str, Any]) -> _Operation[dict[str, Any]]:
+        return (yield _Call("POST", f"/api/artists/{artist_id}/sources", json_body=source))
+
     def _propose_account(self, artist_id: str, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
         return (yield _Call("POST", f"/api/artists/{artist_id}/account-proposals", json_body={"proposal": proposal, "preview": preview}))
 
@@ -438,7 +444,21 @@ class Acetate(_Client):
         "collective", "reposter", "label"…). Without `ids`: every account on it."""
         return self._run(self._accounts(platform, ids))
 
+    def accounts_without_id(self, platform: str) -> list[dict[str, Any]]:
+        """The artists' and groupings' accounts on `platform` without the platform's id (a
+        SoundCloud account pasted as a url has only `artist_permalinks`), which `accounts`
+        can't list: `{"kind", "id", "name", "grouping_kind"?, "source_id", "data"}`. Give
+        one its id with `add_artist_source` and the `source_id`."""
+        return self._run(self._accounts_without_id(platform))
+
     # ---- Changing things ----
+
+    def add_artist_source(self, artist_id: str, source: dict[str, Any]) -> dict[str, Any]:
+        """`POST /api/artists/{id}/sources`: `source` is `{"platform", "data", "source_id"?,
+        "captured_at"?}`. With the `source_id` of a source without an id and data with the id,
+        gives that source its id (refused if the artist has a source with that id already).
+        Answers `{"source_id", "snapshot_id", "created"}`."""
+        return self._run(self._add_artist_source(artist_id, source))
 
     def edit_tracks(self, edit: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """`POST /api/tracks/edit` as it is: `edit` is `{"tracks": [...], "reason": ...}`.
@@ -681,6 +701,14 @@ class AsyncAcetate(_Client):
     async def accounts(self, platform: str, ids: list[str] | None = None) -> list[dict[str, Any]]:
         """As `Acetate.accounts`."""
         return await self._run(self._accounts(platform, ids))
+
+    async def accounts_without_id(self, platform: str) -> list[dict[str, Any]]:
+        """As `Acetate.accounts_without_id`."""
+        return await self._run(self._accounts_without_id(platform))
+
+    async def add_artist_source(self, artist_id: str, source: dict[str, Any]) -> dict[str, Any]:
+        """As `Acetate.add_artist_source`."""
+        return await self._run(self._add_artist_source(artist_id, source))
 
     async def edit_tracks(self, edit: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """As `Acetate.edit_tracks`."""

@@ -1,0 +1,78 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT s.id AS source_id, s.artist_id, s.grouping_id, COALESCE(a.name, g.name) AS \"name!\", g.kind AS \"grouping_kind?\",\n               (SELECT ss.data FROM source_snapshots ss WHERE ss.source_id = s.id\n                ORDER BY ss.captured_at DESC, ss.id DESC LIMIT 1) AS \"data!\"\n        FROM sources s\n        LEFT JOIN artists a ON a.id = s.artist_id\n        LEFT JOIN groupings g ON g.id = s.grouping_id\n        WHERE s.platform = $1 AND s.external_id IS NULL AND s.trashed_at IS NULL\n          AND (a.id IS NOT NULL OR g.id IS NOT NULL)\n        ORDER BY s.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "source_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "artist_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "artist_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "grouping_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "grouping_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "grouping_kind?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "groupings",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "data!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "81f011c46298b316274e568311b7aeaadd4a2f9b148f5088c9dd36fbdfe3db25"
+}

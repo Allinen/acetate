@@ -46,26 +46,47 @@ pub async fn add_snapshot(
     let existing: Option<Uuid> = if let Some(source_id) = source.source_id {
         let found = sqlx::query_scalar!(
             r#"
-            SELECT id FROM sources
+            SELECT external_id FROM sources
             WHERE id = $1
               AND (track_id = $2 OR album_id = $2 OR artist_id = $2 OR grouping_id = $2 OR extra_id = $2)
               AND platform = $3
-              AND external_id IS NOT DISTINCT FROM $4
             "#,
             source_id,
             owner_id,
             source.platform,
-            source.external_id,
         )
         .fetch_optional(&mut *conn)
         .await?;
-        if found.is_none() {
-            return Err(InvalidSource(format!(
-                "source {source_id} doesn't exist for this owner, platform and id"
-            ))
-            .into());
+        match (found, &source.external_id) {
+            (Some(had), given) if had.as_ref() == given.as_ref() => {}
+            // A source without an id gets one: an account pasted as a url has only its
+            // permalink, and its id is found later. One that has an id keeps it.
+            (Some(None), Some(given)) => {
+                let taken = sqlx::query_scalar!(
+                    r#"
+                    SELECT id FROM sources
+                    WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1)
+                      AND platform = $2 AND external_id = $3
+                    "#,
+                    owner_id,
+                    source.platform,
+                    given,
+                )
+                .fetch_optional(&mut *conn)
+                .await?;
+                if let Some(other) = taken {
+                    return Err(InvalidSource(format!("source {other} has the id {given} already")).into());
+                }
+                sqlx::query!("UPDATE sources SET external_id = $2 WHERE id = $1", source_id, given).execute(&mut *conn).await?;
+            }
+            _ => {
+                return Err(InvalidSource(format!(
+                    "source {source_id} doesn't exist for this owner, platform and id"
+                ))
+                .into());
+            }
         }
-        found
+        Some(source_id)
     } else if let Some(external_id) = &source.external_id {
         sqlx::query_scalar!(
             r#"
@@ -793,6 +814,54 @@ pub async fn all_accounts(conn: &mut PgConnection, platform: &str) -> sqlx::Resu
             (Some(id), _) => Some(AccountOwner { kind: "artist", id, name: r.name, account: r.account, grouping_kind: None }),
             (None, Some(id)) => Some(AccountOwner { kind: "grouping", id, name: r.name, account: r.account, grouping_kind: r.grouping_kind }),
             _ => None,
+        })
+        .collect())
+}
+
+/// An artist's or grouping's account on a platform without the platform's id (see
+/// `accounts_without_id`).
+#[derive(Debug, Serialize)]
+pub struct AccountWithoutId {
+    /// "artist" or "grouping".
+    pub kind: &'static str,
+    pub id: Uuid,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grouping_kind: Option<String>,
+    pub source_id: Uuid,
+    /// Its newest snapshot's data (a SoundCloud account pasted as a url: `artist_permalinks`).
+    pub data: serde_json::Value,
+}
+
+/// The artists' and groupings' accounts on `platform` that have no id: those `all_accounts`
+/// can't list. A tool that finds the id gives it to the source with `add_snapshot` and
+/// the source's id.
+pub async fn accounts_without_id(conn: &mut PgConnection, platform: &str) -> sqlx::Result<Vec<AccountWithoutId>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT s.id AS source_id, s.artist_id, s.grouping_id, COALESCE(a.name, g.name) AS "name!", g.kind AS "grouping_kind?",
+               (SELECT ss.data FROM source_snapshots ss WHERE ss.source_id = s.id
+                ORDER BY ss.captured_at DESC, ss.id DESC LIMIT 1) AS "data!"
+        FROM sources s
+        LEFT JOIN artists a ON a.id = s.artist_id
+        LEFT JOIN groupings g ON g.id = s.grouping_id
+        WHERE s.platform = $1 AND s.external_id IS NULL AND s.trashed_at IS NULL
+          AND (a.id IS NOT NULL OR g.id IS NOT NULL)
+        ORDER BY s.id
+        "#,
+        platform
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let (kind, id, grouping_kind) = match (r.artist_id, r.grouping_id) {
+                (Some(id), _) => ("artist", id, None),
+                (None, Some(id)) => ("grouping", id, r.grouping_kind),
+                _ => return None,
+            };
+            Some(AccountWithoutId { kind, id, name: r.name, grouping_kind, source_id: r.source_id, data: r.data })
         })
         .collect())
 }

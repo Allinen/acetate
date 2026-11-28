@@ -278,6 +278,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tracks/{id}/sources", require(&[EditSources], post(sources::add_track_source)))
         .route("/api/sources/{id}", require(&[EditSources], delete(sources::trash)))
         .route("/api/sources/accounts", require(&[Browse], post(sources::accounts)))
+        .route("/api/sources/accounts/without-id", require(&[Browse], get(sources::accounts_without_id)))
         .route("/api/extensions/import", require(&[EditMetadata], post(metadata::import)))
         .route("/api/extensions/{name}/metadata", require(&[EditMetadata], post(metadata::metadata)))
         // Lyrics (entries are edited, never deleted).

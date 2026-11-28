@@ -55,7 +55,11 @@ if you type one anyway it tells you why it can't be done.
   there's nothing to save, and saving says so.
 - `source:<link>`, `source:custom vk, their page`, or `source:soundcloud
   artist_permalinks:…` adds a source, the same way as in the track editor. `-source:2`
-  puts the second one in the trash (the edit panel numbers them).
+  puts the second one in the trash (the edit panel numbers them). A SoundCloud account's
+  link gives only its permalink, not its id: a tool finds the id later and gives it to the
+  same source (`GET /api/sources/accounts/without-id?platform=soundcloud` lists those
+  without one, and `POST /api/artists/{id}/sources` with the source's `source_id` and data
+  with the id gives it one). An id, once there, doesn't change.
 - `extra:Name` makes an extra, changes one of the artist's, or links one from the library.
   Its arguments:
   - `kind:vocals`

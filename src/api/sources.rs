@@ -3,7 +3,7 @@
 //! the trash.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use uuid::Uuid;
 
 use super::{AppError, AppState};
@@ -91,6 +91,21 @@ pub async fn accounts(State(state): State<AppState>, user: CurrentUser, Json(bod
         Some(ids) => db::sources::accounts(&mut tx, &body.platform, ids).await?,
         None => db::sources::all_accounts(&mut tx, &body.platform).await?,
     }))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct WithoutIdParams {
+    platform: String,
+}
+
+/// `GET /api/sources/accounts/without-id?platform=soundcloud`: the artists' and groupings'
+/// accounts without the platform's id (a SoundCloud account pasted as a url has only its
+/// permalink), as `[{"kind", "id", "name", "grouping_kind"?, "source_id", "data"}]`. A tool
+/// that finds an account's id gives it to the source: `POST /api/artists/{id}/sources`
+/// with its `source_id` and data with the id.
+pub async fn accounts_without_id(State(state): State<AppState>, user: CurrentUser, Query(params): Query<WithoutIdParams>) -> Result<Json<Vec<db::sources::AccountWithoutId>>, AppError> {
+    let mut tx = state.db(&user).await?;
+    Ok(Json(db::sources::accounts_without_id(&mut tx, &params.platform).await?))
 }
 
 /// `POST /api/artists/{id}/sources`, same body as for tracks.
