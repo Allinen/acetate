@@ -899,3 +899,66 @@ async fn adopting_a_proposal_makes_its_edit_and_settles_only_it(_: PgPoolOptions
     assert!(db::review::adoption(&mut tx, date).await?.is_none());
     Ok(())
 }
+
+/// A proposed status (a tool found the artist took the song down): the track's, adopted as a
+/// facts edit. Its albums changing in between don't matter; its status changing does (stale),
+/// and in a bulk adopt that one is left open while the others go on.
+#[sqlx::test]
+async fn a_proposed_status_is_the_tracks_and_stale_only_if_the_status_changed(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::review::Proposal;
+    use serde_json::json;
+    let lib = setup(connect).await?;
+    let mut conn = lib.owner.acquire().await?;
+    let propose = |track: Uuid, related: serde_json::Value| {
+        let app = lib.app.clone();
+        let bob = lib.bob;
+        async move {
+            let proposal: Proposal = serde_json::from_value(related)?;
+            let mut tx = db::begin(&app, Some(bob)).await?;
+            db::review::propose(&mut tx, track, &proposal).await?;
+            let (id, related): (Uuid, serde_json::Value) =
+                sqlx::query_as("SELECT id, related FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND related ->> 'key' = $2 AND resolved_at IS NULL")
+                    .bind(track)
+                    .bind(&proposal.key)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            tx.commit().await?;
+            anyhow::Ok((id, related))
+        }
+    };
+    assert_eq!(state(&mut conn, lib.o).await?.4.status, "released");
+    let (gone, related) = propose(lib.o, json!({ "key": "gone", "agent": "match", "status": "deleted",
+                                                "sources": [{ "platform": "custom", "data": { "label": "forum", "description": "a post" } }] })).await?;
+    assert_eq!((&related["fields"], &related["status_was"]), (&json!(["status", "sources"]), &json!("released")));
+
+    // A word that isn't a status, or the status it has: refused.
+    for bad in [json!({ "key": "k", "agent": "a", "status": "vanished" }), json!({ "key": "k", "agent": "a", "status": "released" })] {
+        assert!(propose(lib.o, bad.clone()).await.is_err(), "{bad}");
+    }
+
+    // On an album since: still adopted, with the albums as they are now.
+    let on_album = facts_edit(&mut conn, lib.o, |f| f.albums.push(AlbumMembership { album_id: lib.album, disc_number: Some(1), track_number: Some(9) })).await?;
+    let done = run(&lib, lib.alice, &edit(vec![on_album]), true).await?;
+    assert!(done.tracks[0].error.is_none(), "{:?}", done.tracks[0].error);
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let (adopt, _) = db::review::adoption(&mut tx, gone).await?.expect("open");
+    let edited = db::track_edits::edit(&mut tx, &adopt, ALL, describe).await?;
+    assert!(edited.tracks[0].error.is_none(), "{:?}", edited.tracks[0].error);
+    tx.commit().await?;
+    let facts = state(&mut conn, lib.o).await?.4;
+    assert_eq!((facts.status.as_str(), facts.albums.len()), ("deleted", 1));
+
+    // Its status changed by hand since: stale, left open in a bulk adopt; the other is adopted.
+    let (unfinished, _) = propose(lib.v, json!({ "key": "wip", "agent": "match", "status": "unfinished" })).await?;
+    let (demo, _) = propose(lib.o, json!({ "key": "demo", "agent": "match", "status": "demo" })).await?;
+    let by_hand = facts_edit(&mut conn, lib.o, |f| f.status = "unreleased".into()).await?;
+    let done = run(&lib, lib.alice, &edit(vec![by_hand]), true).await?;
+    assert!(done.tracks[0].error.is_none(), "{:?}", done.tracks[0].error);
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let adopted = db::review_bulk::adopt_proposals(&mut tx, &[unfinished, demo], ALL, describe).await?;
+    tx.commit().await?;
+    assert_eq!((adopted.adopted, adopted.stale), (vec![unfinished], vec![demo]));
+    assert_eq!(state(&mut conn, lib.v).await?.4.status, "unfinished");
+    assert_eq!(state(&mut conn, lib.o).await?.4.status, "unreleased");
+    Ok(())
+}

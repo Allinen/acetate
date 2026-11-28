@@ -1,7 +1,7 @@
 //! A proposal on the Review page: changes a tool suggests for the track (a script, a
 //! language model), with what it found them in. Shown under the track's flags: each field
-//! it would change, as it is and as proposed; a whole new version; sources it would add;
-//! the evidence. Adopt makes the edit (`POST /api/review/{id}/adopt`), as you; if the
+//! it would change, as it is and as proposed; a whole new version; the track's status;
+//! sources it would add; the evidence. Adopt makes the edit (`POST /api/review/{id}/adopt`), as you; if the
 //! version changed since it was proposed, the server refuses it and the form below is
 //! where to merge it by hand. Reject settles it with a reason, which the tool reads back
 //! so it doesn't propose the same again.
@@ -66,6 +66,16 @@ impl Proposals {
                     ui.label(RichText::new(shown(shell, proposed)).color(P.text));
                     ui.end_row();
                 }
+            });
+        }
+        if let Some(status) = related.get("status").and_then(|s| s.as_str()) {
+            // The track's now, if it's loaded; else what it was when proposed.
+            let now = detail.map(|d| d.status.as_str()).or_else(|| related.get("status_was").and_then(|s| s.as_str())).unwrap_or("?");
+            egui::Grid::new(("proposal-status", flag.id)).num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
+                ui.label(RichText::new("Status").color(P.muted));
+                ui.label(RichText::new(now).color(P.faint).strikethrough());
+                ui.label(RichText::new(status).color(P.text));
+                ui.end_row();
             });
         }
         if let Some(version) = related.get("new_variant") {

@@ -441,7 +441,7 @@ class Acetate(_Client):
     def propose(self, track_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """Proposes changes to a track for a person to adopt or reject on the Review page,
         instead of making them. `proposal`: `{"key", "agent", "job_id"?, "base_revision_id"?,
-        "patch"?, "new_variant"?, "sources"?, "evidence"?}` (see the server's
+        "patch"?, "new_variant"?, "status"?, "sources"?, "evidence"?}` (see the server's
         `db::review::Proposal`). The same `key` again while it's open adds nothing. Answers
         as `edit_tracks`."""
         return self.edit_tracks({"tracks": [{"track_id": track_id, "flags": {"add": [{"proposal": proposal}]}}]}, preview=preview)

@@ -498,7 +498,7 @@ pub async fn flag_by_hand(conn: &mut PgConnection, track_id: Uuid, kind: &str) -
 }
 
 /// What a tool proposes for a track (a `proposal` flag's `related`, as sent): at least one
-/// of `patch`, `new_variant` and `sources`. Adopting it is an ordinary track edit made by
+/// of `patch`, `new_variant`, `status` and `sources`. Adopting it is an ordinary track edit made by
 /// a person on the Review page; nothing here changes the track.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -522,6 +522,10 @@ pub struct Proposal {
     /// A whole new version instead, e.g. everything one platform says about the track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_variant: Option<ProposedVariant>,
+    /// The track's status as it's to be (a word of the `status` vocabulary, e.g. "deleted").
+    /// It's the track's, not a version's: the same whatever version is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     /// Sources to add to the track, as `POST /api/tracks/edit` takes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ProposedSource>,
@@ -573,8 +577,8 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
     if proposal.agent.trim().is_empty() {
         return Err(invalid("`agent` names who proposed it".into()));
     }
-    if proposal.patch.is_none() && proposal.new_variant.is_none() && proposal.sources.is_empty() {
-        return Err(invalid("it proposes nothing: give a `patch`, a `new_variant` or `sources`".into()));
+    if proposal.patch.is_none() && proposal.new_variant.is_none() && proposal.status.is_none() && proposal.sources.is_empty() {
+        return Err(invalid("it proposes nothing: give a `patch`, a `new_variant`, a `status` or `sources`".into()));
     }
     if proposal.patch.is_some() && proposal.new_variant.is_some() {
         return Err(invalid("a `patch` of one version or a `new_variant`, not both (they'd be one edit of the metadata)".into()));
@@ -608,6 +612,24 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
         }
         fields.push("new_variant".into());
     }
+    // The status it was proposed over, and the facts revision that had it: adopting it checks
+    // only that this is still the status, so the track's albums or relations changing in
+    // between don't make it stale.
+    let mut status_was = None;
+    if let Some(status) = &proposal.status {
+        let known = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM vocabulary WHERE list = 'status' AND word = $1) AS "known!""#, status)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !known {
+            return Err(invalid(format!("“{status}” isn't a status")));
+        }
+        let (revision, current) = current_status(conn, track_id).await?.ok_or_else(|| invalid("the track has no facts to change".into()))?;
+        if current == *status {
+            return Err(invalid(format!("the track is “{status}” already")));
+        }
+        status_was = Some((revision, current));
+        fields.push("status".into());
+    }
     for source in &proposal.sources {
         let new = crate::model::sources::NewSource { platform: source.platform.clone(), source_id: None, captured_at: None, data: source.data.clone() };
         crate::model::sources::validate(crate::model::sources::Kind::Track, new).map_err(|e| invalid(e.to_string()))?;
@@ -619,6 +641,10 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
     related["fields"] = json!(fields);
     if let Some(variant_id) = variant_id {
         related["variant_id"] = json!(variant_id);
+    }
+    if let Some((revision, was)) = status_was {
+        related["status_was"] = json!(was);
+        related["facts_revision_id"] = json!(revision);
     }
     let made = sqlx::query!(
         "INSERT INTO review_flags (kind, track_id, related) VALUES ('proposal', $1, $2)
@@ -636,7 +662,7 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
 /// changed since is refused as stale), or its new version, and its sources; the flag
 /// settled with it. Also whether it makes a new version.
 pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<Option<(super::track_edits::Edit, bool)>> {
-    use super::track_edits::{Edit, FlagsEdit, MetaEdit, SourcesEdit, TrackEdit, AddSource};
+    use super::track_edits::{AddSource, Edit, FactsEdit, FlagsEdit, MetaEdit, SourcesEdit, TrackEdit};
     let Some(row) = sqlx::query!("SELECT track_id, related FROM review_flags WHERE id = $1 AND kind = 'proposal' AND resolved_at IS NULL", flag_id)
         .fetch_optional(&mut *conn)
         .await?
@@ -644,10 +670,13 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
         return Ok(None);
     };
     let mut related = row.related;
+    let (mut status_was, mut facts_base) = (None, None);
     if let Some(object) = related.as_object_mut() {
         // Filled in by `propose`, not part of what was sent.
         object.remove("fields");
         object.remove("variant_id");
+        status_was = object.remove("status_was").and_then(|v| v.as_str().map(String::from));
+        facts_base = object.remove("facts_revision_id").and_then(|v| v.as_str().and_then(|v| v.parse::<Uuid>().ok()));
     }
     let proposal: Proposal = serde_json::from_value(related)?;
     let meta = if let Some(patch) = &proposal.patch {
@@ -661,6 +690,20 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
     } else {
         proposal.new_variant.as_ref().map(|v| MetaEdit { variant_id: None, base_revision_id: None, new_variant: Some(v.label.clone()), label: None, data: v.data.clone() })
     };
+    let facts = match &proposal.status {
+        Some(status) => {
+            let (latest, data) = super::revisions::latest_external(conn, row.track_id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("track {} has no facts revision", row.track_id))?;
+            let mut data: crate::model::TrackFacts = serde_json::from_value(data)?;
+            // Its status changed since: made against the revision it was proposed over, the
+            // edit is refused as stale, like a patch of a version changed since.
+            let base = if status_was.as_deref() == Some(data.status.as_str()) { latest } else { facts_base.unwrap_or(latest) };
+            data.status = status.clone();
+            Some(FactsEdit { base_revision_id: base, data })
+        }
+        None => None,
+    };
     let made_variant = proposal.new_variant.is_some();
     let sources = (!proposal.sources.is_empty()).then(|| SourcesEdit {
         add: proposal.sources.iter().map(|s| AddSource { id: None, platform: s.platform.clone(), data: s.data.clone() }).collect(),
@@ -669,7 +712,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
     let track = TrackEdit {
         track_id: row.track_id,
         meta,
-        facts: None,
+        facts,
         along: true,
         sync: false,
         covers: None,
@@ -688,6 +731,14 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
         tracks: vec![track],
     };
     Ok(Some((edit, made_variant)))
+}
+
+/// A track's latest facts revision and the status it has.
+async fn current_status(conn: &mut PgConnection, track_id: Uuid) -> anyhow::Result<Option<(Uuid, String)>> {
+    Ok(match super::revisions::latest_external(conn, track_id).await? {
+        Some((revision, data)) => Some((revision, serde_json::from_value::<crate::model::TrackFacts>(data)?.status)),
+        None => None,
+    })
 }
 
 /// Settles open flags by their ids, if they're the track's (a track editor settling one

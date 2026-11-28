@@ -25,15 +25,17 @@ refused or failed on, which you can fix as drafts and import.
 
 ## Proposals
 
-A proposal shows each field it would change, as it is and as proposed, any new version
-or sources, and the pages it found them on. **Adopt** makes the change, as you, and
+A proposal shows each field it would change, as it is and as proposed, any new version,
+status (e.g. *deleted*, when the artist took the song down) or sources, and the pages it
+found them on. **Adopt** makes the change, as you, and
 settles it. If the track was edited since it was proposed, adopting is refused: change it
 by hand in the form below, then reject the proposal. **Reject…** asks why; the tool that
 proposed it reads the reason, so it doesn't propose the same thing again.
 
 Tools send them through `POST /api/tracks/edit`: a track's `flags.add` takes
-`{"proposal": {key, agent, job_id?, base_revision_id?, patch?, new_variant?, sources?, evidence?}}`.
-A track has at most one open proposal per `key`. `POST /api/review/{id}/adopt` adopts one;
+`{"proposal": {key, agent, job_id?, base_revision_id?, patch?, new_variant?, status?, sources?, evidence?}}`.
+A track has at most one open proposal per `key`. A `status` is the track's own (not a
+version's), and adopting it is refused as stale only if the track's status changed since. `POST /api/review/{id}/adopt` adopts one;
 `POST /api/review/adopt` `{"flag_ids": [...], "preview"?}` adopts up to 1,000, each as if on
 its own, and answers which were `adopted`, `stale` (left open), `refused` and `missing`. A
 track's single (the album it's alone on) gets the date, title or artists adopted too, as with
