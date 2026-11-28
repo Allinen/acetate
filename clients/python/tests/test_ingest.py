@@ -330,6 +330,9 @@ class Sending(unittest.TestCase):
         self.assertEqual(found[0]["id"], "a1")
         path, _, body = StandIn.got[0]
         self.assertEqual((path, json.loads(body)), ("/api/sources/accounts", {"platform": "soundcloud", "ids": ["1", "2"]}))
+        found = Acetate(self.url, "tok").accounts("soundcloud")
+        path, _, body = StandIn.got[1]
+        self.assertEqual((path, json.loads(body)), ("/api/sources/accounts", {"platform": "soundcloud"}), "all of them")
 
     def test_bytes_need_a_name(self):
         acetate = Acetate(self.url, "tok")

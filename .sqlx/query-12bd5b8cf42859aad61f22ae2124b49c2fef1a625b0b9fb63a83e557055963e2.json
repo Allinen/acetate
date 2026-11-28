@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT s.artist_id, s.grouping_id, s.external_id AS \"account!\", COALESCE(a.name, g.name) AS \"name!\"\n        FROM sources s\n        LEFT JOIN artists a ON a.id = s.artist_id\n        LEFT JOIN groupings g ON g.id = s.grouping_id\n        WHERE s.platform = $1 AND s.external_id IS NOT NULL AND s.trashed_at IS NULL\n          AND (a.id IS NOT NULL OR g.id IS NOT NULL)\n        ORDER BY s.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "artist_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "artist_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "grouping_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "grouping_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "external_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "12bd5b8cf42859aad61f22ae2124b49c2fef1a625b0b9fb63a83e557055963e2"
+}

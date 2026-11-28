@@ -76,15 +76,21 @@ pub async fn add_extra_source(
 pub struct Accounts {
     platform: String,
     /// The account's ids, any of them (e.g. a YouTube channel's handle and its UC… id).
-    ids: Vec<String>,
+    /// Left out: every account on the platform.
+    #[serde(default)]
+    ids: Option<Vec<String>>,
 }
 
 /// `POST /api/sources/accounts`, JSON `{"platform": "soundcloud", "ids": ["123"]}`: the
 /// artists and groupings (collectives) with one of these accounts (their source's id
-/// field), as `[{"kind": "artist" | "grouping", "id", "name", "account"}]`.
+/// field), as `[{"kind": "artist" | "grouping", "id", "name", "account"}]`. Without
+/// `ids`, all of those with an account on the platform.
 pub async fn accounts(State(state): State<AppState>, user: CurrentUser, Json(body): Json<Accounts>) -> Result<Json<Vec<db::sources::AccountOwner>>, AppError> {
     let mut tx = state.db(&user).await?;
-    Ok(Json(db::sources::accounts(&mut tx, &body.platform, &body.ids).await?))
+    Ok(Json(match &body.ids {
+        Some(ids) => db::sources::accounts(&mut tx, &body.platform, ids).await?,
+        None => db::sources::all_accounts(&mut tx, &body.platform).await?,
+    }))
 }
 
 /// `POST /api/artists/{id}/sources`, same body as for tracks.

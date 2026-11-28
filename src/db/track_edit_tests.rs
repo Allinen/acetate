@@ -642,6 +642,12 @@ async fn artists_get_their_accounts_with_the_edit(_: PgPoolOptions, connect: PgC
     let found = db::sources::accounts(&mut tx, "soundcloud", &["77".into(), "78".into(), "79".into()]).await?;
     let found: Vec<(&str, Uuid, &str)> = found.iter().map(|o| (o.kind, o.id, o.account.as_str())).collect();
     assert_eq!(found, [("artist", made, "77"), ("artist", lib.x, "78")]);
+    // Or all of a platform's, without the ids (tracks' sources aren't accounts).
+    sqlx::query("INSERT INTO sources (track_id, platform, external_id) VALUES ($1, 'soundcloud', '5')").bind(lib.o).execute(&mut *conn).await?;
+    let all = db::sources::all_accounts(&mut tx, "soundcloud").await?;
+    let all: Vec<(&str, Uuid, &str)> = all.iter().map(|o| (o.kind, o.id, o.account.as_str())).collect();
+    assert_eq!(all, [("artist", made, "77"), ("artist", lib.x, "78")]);
+    assert!(db::sources::all_accounts(&mut tx, "youtube").await?.is_empty());
     Ok(())
 }
 

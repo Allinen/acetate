@@ -766,3 +766,30 @@ pub async fn accounts(conn: &mut PgConnection, platform: &str, ids: &[String]) -
         })
         .collect())
 }
+
+/// Every artist and grouping with an account on a platform, each account once per owner (a
+/// tool going through all of an artist's accounts, without knowing the ids).
+pub async fn all_accounts(conn: &mut PgConnection, platform: &str) -> sqlx::Result<Vec<AccountOwner>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT s.artist_id, s.grouping_id, s.external_id AS "account!", COALESCE(a.name, g.name) AS "name!"
+        FROM sources s
+        LEFT JOIN artists a ON a.id = s.artist_id
+        LEFT JOIN groupings g ON g.id = s.grouping_id
+        WHERE s.platform = $1 AND s.external_id IS NOT NULL AND s.trashed_at IS NULL
+          AND (a.id IS NOT NULL OR g.id IS NOT NULL)
+        ORDER BY s.id
+        "#,
+        platform
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| match (r.artist_id, r.grouping_id) {
+            (Some(id), _) => Some(AccountOwner { kind: "artist", id, name: r.name, account: r.account }),
+            (None, Some(id)) => Some(AccountOwner { kind: "grouping", id, name: r.name, account: r.account }),
+            _ => None,
+        })
+        .collect())
+}

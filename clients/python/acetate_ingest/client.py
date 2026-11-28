@@ -133,7 +133,9 @@ class _Client:
                 return tracks
             before = page[-1]["id"]
 
-    def _accounts(self, platform: str, ids: list[str]) -> _Operation[list[dict[str, Any]]]:
+    def _accounts(self, platform: str, ids: list[str] | None) -> _Operation[list[dict[str, Any]]]:
+        if ids is None:
+            return (yield _Call("POST", "/api/sources/accounts", json_body={"platform": platform}))
         found: list[dict[str, Any]] = []
         for start in range(0, len(ids), LOOKUP_BATCH):
             found += yield _Call("POST", "/api/sources/accounts", json_body={"platform": platform, "ids": [str(i) for i in ids[start : start + LOOKUP_BATCH]]})
@@ -422,10 +424,10 @@ class Acetate(_Client):
         "duration_ms", "codec", "file_id"}`."""
         return self._run(self._artist_tracks(artist_id))
 
-    def accounts(self, platform: str, ids: list[str]) -> list[dict[str, Any]]:
+    def accounts(self, platform: str, ids: list[str] | None = None) -> list[dict[str, Any]]:
         """The artists and groupings with one of these accounts on `platform` (by the
         id field of their source, e.g. SoundCloud's `artist_id`): `{"kind": "artist" |
-        "grouping", "id", "name", "account"}`."""
+        "grouping", "id", "name", "account"}`. Without `ids`: every account on it."""
         return self._run(self._accounts(platform, ids))
 
     # ---- Changing things ----
@@ -652,7 +654,7 @@ class AsyncAcetate(_Client):
         """As `Acetate.artist_tracks`."""
         return await self._run(self._artist_tracks(artist_id))
 
-    async def accounts(self, platform: str, ids: list[str]) -> list[dict[str, Any]]:
+    async def accounts(self, platform: str, ids: list[str] | None = None) -> list[dict[str, Any]]:
         """As `Acetate.accounts`."""
         return await self._run(self._accounts(platform, ids))
 
