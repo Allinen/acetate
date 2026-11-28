@@ -112,8 +112,8 @@ pub async fn list(conn: &mut PgConnection, artist: Option<Uuid>, status: Option<
         r#"SELECT e.id FROM extras e
            WHERE e.kind = 'lost_song' AND e.hidden_at IS NULL AND e.merged_into IS NULL
              AND ($2::text IS NULL OR e.lost ->> 'status' = $2)
-             AND ($1::uuid IS NULL OR EXISTS (SELECT 1 FROM extra_links l WHERE l.extra_id = e.id
-                                              AND l.artist_id IS NOT NULL AND final_artist(l.artist_id) = $1))
+             AND ($1::uuid IS NULL OR e.id IN (SELECT l.extra_id FROM merged_artists($1) m(id)
+                                               JOIN extra_links l ON l.artist_id = m.id AND l.artist_id IS NOT NULL))
            ORDER BY lower(e.name), e.id
            LIMIT $3"#,
         artist,
@@ -122,13 +122,7 @@ pub async fn list(conn: &mut PgConnection, artist: Option<Uuid>, status: Option<
     )
     .fetch_all(&mut *conn)
     .await?;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        if let Some(extra) = super::extras::get(conn, id).await? {
-            out.push(extra);
-        }
-    }
-    Ok(out)
+    Ok(super::extras::get_many(conn, &ids).await?)
 }
 
 #[derive(Debug, Serialize)]

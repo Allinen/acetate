@@ -1,11 +1,15 @@
 //! Extras (`db::extras`, migration 0040). The library: see `rls_tests::setup` (V and H on
 //! album A, H restricted to friends, which bob is in and carol isn't; O on no album).
 
+use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use uuid::Uuid;
 
 use super::rls_tests::setup;
 use crate::db;
-use crate::db::extras::{About, Access, FileFacts, Link};
+use crate::db::extras::{About, Access, FileFacts, Link, Lost, LostStatus};
+use crate::db::lost_songs::NewLostSong;
+use crate::model::sources::NewSource;
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -456,5 +460,57 @@ async fn images_in_extras_are_images(_: PgPoolOptions, connect: PgConnectOptions
     // Carol doesn't see H's extra (restricted like H), so not its image either.
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
     assert!(db::covers::image_by_hash(&mut tx, &SHA[..16]).await?.is_none());
+    Ok(())
+}
+
+/// An artist's page with many extras: they're loaded together, each with its own files, links,
+/// groups and (a lost song's) sources, by name, those on an artist merged into it included.
+#[sqlx::test]
+async fn many_extras_are_loaded_together_each_with_its_own(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let zed = db::ingest::find_or_create_artist(&mut tx, "Zed").await?.id;
+    let mut takes = Vec::new();
+    for n in 0..40 {
+        let on = if n % 2 == 0 { lib.x } else { zed };
+        let (id, _) = db::extras::create(&mut tx, &format!("Take {n:02}"), "stems", &About::default(), &[Link::Artist(on)], None, None, "").await?;
+        let sha = format!("{n:064x}");
+        db::blobs::register(&mut tx, &sha, "main", Some(3)).await?;
+        db::extras::add_file(&mut tx, id, &sha, &format!("take{n}.wav"), 3, &FileFacts::default(), "").await?;
+        takes.push(id);
+    }
+    let (secret, access) = db::extras::create(&mut tx, "Secret stems", "stems", &About::default(), &[Link::Track(lib.h), Link::Artist(lib.x)], None, None, "").await?;
+    assert_ne!(access, Access::default(), "on H: restricted like it");
+    let gone = NewLostSong {
+        name: "Gone".into(),
+        artist_ids: vec![zed],
+        lost: Lost { status: LostStatus::Lost, artists_shown: "Zed".into(), release_date: None, duration_ms: None },
+        description: String::new(),
+        sources: vec![NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, data: json!({ "song_id": 77 }) }],
+    };
+    let lost = db::lost_songs::create(&mut tx, &gone, "").await?.expect("made");
+    db::revisions::merge_artist(&mut tx, zed, lib.x, false, false, "").await?;
+
+    let extras = db::extras::linked_to(&mut tx, Link::Artist(lib.x)).await?;
+    let ids: Vec<Uuid> = extras.iter().map(|e| e.id).collect();
+    assert_eq!(ids, [vec![lost, secret], takes.clone()].concat(), "by name: Gone, Secret stems, Take 00…");
+    for (n, take) in extras[2..].iter().enumerate() {
+        assert_eq!(take.files.iter().map(|f| f.name.clone()).collect::<Vec<_>>(), [format!("take{n}.wav")]);
+        assert_eq!(take.links.iter().map(|l| (l.kind.as_str(), l.id)).collect::<Vec<_>>(), [("artist", lib.x)], "Zed's show as X");
+        assert!(take.groups.is_empty() && take.sources.is_empty() && take.lost.is_none());
+    }
+    assert_eq!(extras[1].groups.iter().map(|g| g.id).collect::<Vec<_>>(), [lib.friends]);
+    assert_eq!(extras[1].links.iter().map(|l| (l.kind.as_str(), l.id)).collect::<Vec<_>>(), [("track", lib.h), ("artist", lib.x)]);
+    assert_eq!(extras[0].sources.iter().map(|s| s.external_id.clone()).collect::<Vec<_>>(), [Some("77".to_string())]);
+    assert_eq!(extras[0].lost.as_ref().map(|l| l.status), Some(LostStatus::Lost));
+
+    // Asked for by id: in the order asked, what isn't there left out.
+    let some = db::extras::get_many(&mut tx, &[takes[3], Uuid::now_v7(), takes[1]]).await?;
+    assert_eq!(some.iter().map(|e| e.id).collect::<Vec<_>>(), [takes[3], takes[1]]);
+    // Lost songs of an artist: those on one merged into it too.
+    let listed = db::lost_songs::list(&mut tx, Some(lib.x), None, 10).await?;
+    assert_eq!(listed.iter().map(|e| e.id).collect::<Vec<_>>(), [lost]);
+    // The merged artist itself has nothing on its page: it's X's now.
+    assert!(db::extras::linked_to(&mut tx, Link::Artist(zed)).await?.is_empty());
     Ok(())
 }

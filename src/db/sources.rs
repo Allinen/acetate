@@ -422,9 +422,47 @@ pub async fn list_for(conn: &mut PgConnection, owner_id: Uuid) -> sqlx::Result<V
     )
     .fetch_all(&mut *conn)
     .await?;
+    let mut snapshots = snapshots_of(conn, sources.iter().map(|s| s.id).collect()).await?;
+    Ok(sources
+        .into_iter()
+        .map(|s| Source {
+            snapshots: snapshots.remove(&s.id).unwrap_or_default(),
+            id: s.id,
+            platform: s.platform,
+            external_id: s.external_id,
+        })
+        .collect())
+}
 
-    let source_ids: Vec<Uuid> = sources.iter().map(|s| s.id).collect();
-    let snapshots = sqlx::query!(
+/// `list_for` for many extras (lost songs) at once, by extra; those without any are left out.
+pub async fn list_for_extras(conn: &mut PgConnection, extra_ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Vec<Source>>> {
+    if extra_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let sources = sqlx::query!(
+        r#"SELECT id, extra_id AS "extra_id!", platform, external_id FROM sources
+           WHERE extra_id = ANY($1) AND trashed_at IS NULL
+           ORDER BY platform, id"#,
+        extra_ids
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut snapshots = snapshots_of(conn, sources.iter().map(|s| s.id).collect()).await?;
+    let mut out: HashMap<Uuid, Vec<Source>> = HashMap::new();
+    for s in sources {
+        out.entry(s.extra_id).or_default().push(Source {
+            snapshots: snapshots.remove(&s.id).unwrap_or_default(),
+            id: s.id,
+            platform: s.platform,
+            external_id: s.external_id,
+        });
+    }
+    Ok(out)
+}
+
+/// The snapshots of these sources, newest first, by source.
+async fn snapshots_of(conn: &mut PgConnection, source_ids: Vec<Uuid>) -> sqlx::Result<HashMap<Uuid, Vec<Snapshot>>> {
+    let rows = sqlx::query!(
         r#"
         SELECT id, source_id, captured_at, data FROM source_snapshots
         WHERE source_id = ANY($1)
@@ -434,26 +472,15 @@ pub async fn list_for(conn: &mut PgConnection, owner_id: Uuid) -> sqlx::Result<V
     )
     .fetch_all(&mut *conn)
     .await?;
-
-    // Group snapshots by source.
     let mut by_source: HashMap<Uuid, Vec<Snapshot>> = HashMap::new();
-    for snap in snapshots {
+    for snap in rows {
         by_source.entry(snap.source_id).or_default().push(Snapshot {
             id: snap.id,
             captured_at: snap.captured_at,
             data: snap.data,
         });
     }
-
-    Ok(sources
-        .into_iter()
-        .map(|s| Source {
-            snapshots: by_source.remove(&s.id).unwrap_or_default(),
-            id: s.id,
-            platform: s.platform,
-            external_id: s.external_id,
-        })
-        .collect())
+    Ok(by_source)
 }
 
 /// A file's origin: the snapshot it points at, with its source's platform and id.

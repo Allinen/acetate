@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.extra_id AS \"extra_id!\", s.kind AS \"kind!\", s.id AS \"id!\", s.title AS \"title!\" FROM (\n               SELECT DISTINCT ON (l.extra_id, COALESCE(t.id, al.id, a.id, l.grouping_id))\n                      l.extra_id,\n                      CASE WHEN l.track_id IS NOT NULL THEN 'track' WHEN l.album_id IS NOT NULL THEN 'album'\n                           WHEN l.artist_id IS NOT NULL THEN 'artist' ELSE 'grouping' END AS kind,\n                      COALESCE(t.id, al.id, a.id, l.grouping_id) AS id,\n                      COALESCE(t.title, al.title, a.name, g.name) AS title, l.id AS link\n               FROM extra_links l\n               -- Merged since: the one it went into.\n               LEFT JOIN tracks t ON t.id = final_track(l.track_id)\n               LEFT JOIN albums al ON al.id = final_album(l.album_id)\n               LEFT JOIN artists a ON a.id = final_artist(l.artist_id)\n               LEFT JOIN groupings g ON g.id = l.grouping_id\n               WHERE l.extra_id = ANY($1) AND COALESCE(t.id, al.id, a.id, g.id) IS NOT NULL\n               ORDER BY l.extra_id, COALESCE(t.id, al.id, a.id, l.grouping_id), l.id\n           ) s ORDER BY s.link",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "extra_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "extra_links",
+            "name": "extra_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "78a1e546dd9c9b47b535e0b87500a628d5abe3208c6b14ad952524472da4de5c"
+}

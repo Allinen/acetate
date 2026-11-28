@@ -5,6 +5,8 @@
 //! are made and undone; everything is logged (`extra_log`). Extras that are one thing are
 //! merged (`merge`): the old one goes to the trash, and coming out undoes it (`unmerge`).
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -937,60 +939,88 @@ pub async fn file_blob(conn: &mut PgConnection, file: Uuid) -> sqlx::Result<Opti
 
 /// One extra.
 pub async fn get(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Extra>> {
-    let Some(row) = sqlx::query!(
-        r#"SELECT e.id, e.name, e.kind, e.description, e.source, e.from_track_id, e.is_restricted,
-                  e.hidden_at IS NOT NULL AS "hidden!", e.merged_into, e.created_at, u.username AS "created_by?", e.lost
-           FROM extras e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = $1"#,
-        id
+    Ok(get_many(conn, &[id]).await?.pop())
+}
+
+/// Extras by id, each as `get` gives it, in the order asked; those that aren't there (or the
+/// user can't see) are left out. One query per part for all of them, not per extra: an
+/// artist's page can have hundreds.
+pub async fn get_many(conn: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Vec<Extra>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows = sqlx::query!(
+        r#"SELECT e.id AS "id!", e.name AS "name!", e.kind AS "kind!", e.description AS "description!",
+                  e.source AS "source!", e.from_track_id, e.is_restricted AS "is_restricted!",
+                  e.hidden_at IS NOT NULL AS "hidden!", e.merged_into, e.created_at AS "created_at!",
+                  u.username AS "created_by?", e.lost
+           FROM extras e LEFT JOIN users u ON u.id = e.created_by WHERE e.id = ANY($1)"#,
+        ids
     )
-    .fetch_optional(&mut *conn)
-    .await?
-    else {
-        return Ok(None);
-    };
-    let made_track = sqlx::query_scalar!(
-        r#"SELECT t.id AS "id!" FROM extra_log l JOIN tracks t ON t.id = (l.details->>'track')::uuid
-           WHERE l.extra_id = $1 AND l.what = 'made a track' AND t.became_extra_id IS NULL AND t.merged_into IS NULL
-           ORDER BY l.id DESC LIMIT 1"#,
-        id
-    )
-    .fetch_optional(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(Some(Extra {
-        id: row.id,
-        name: row.name,
-        kind: row.kind,
-        description: row.description,
-        source: row.source,
-        from_track: row.from_track_id,
-        made_track,
-        is_restricted: row.is_restricted,
-        groups: groups(conn, id).await?,
-        hidden: row.hidden,
-        merged_into: row.merged_into,
-        created_at: row.created_at,
-        created_by: row.created_by,
-        files: files(conn, id).await?,
-        links: links(conn, id).await?,
-        sources: if row.lost.is_some() { super::sources::list_for(conn, id).await? } else { Vec::new() },
-        // Written by `create`/`edit` only, from a `Lost`.
-        lost: row.lost.and_then(|l| serde_json::from_value(l).ok()),
-    }))
+    let made: HashMap<Uuid, Uuid> = sqlx::query!(
+        r#"SELECT DISTINCT ON (l.extra_id) l.extra_id AS "extra_id!", t.id AS "track!"
+           FROM extra_log l JOIN tracks t ON t.id = (l.details->>'track')::uuid
+           WHERE l.extra_id = ANY($1) AND l.what = 'made a track' AND t.became_extra_id IS NULL AND t.merged_into IS NULL
+           ORDER BY l.extra_id, l.id DESC"#,
+        ids
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| (r.extra_id, r.track))
+    .collect();
+    let mut groups = groups_of(conn, ids).await?;
+    let mut files = files_of(conn, ids).await?;
+    let mut links = links_of(conn, ids).await?;
+    let lost: Vec<Uuid> = rows.iter().filter(|r| r.lost.is_some()).map(|r| r.id).collect();
+    let mut sources = super::sources::list_for_extras(conn, &lost).await?;
+    let mut by_id: HashMap<Uuid, Extra> = rows
+        .into_iter()
+        .map(|row| {
+            let extra = Extra {
+                id: row.id,
+                name: row.name,
+                kind: row.kind,
+                description: row.description,
+                source: row.source,
+                from_track: row.from_track_id,
+                made_track: made.get(&row.id).copied(),
+                is_restricted: row.is_restricted,
+                groups: groups.remove(&row.id).unwrap_or_default(),
+                hidden: row.hidden,
+                merged_into: row.merged_into,
+                created_at: row.created_at,
+                created_by: row.created_by,
+                files: files.remove(&row.id).unwrap_or_default(),
+                links: links.remove(&row.id).unwrap_or_default(),
+                sources: sources.remove(&row.id).unwrap_or_default(),
+                // Written by `create`/`edit` only, from a `Lost`.
+                lost: row.lost.and_then(|l| serde_json::from_value(l).ok()),
+            };
+            (row.id, extra)
+        })
+        .collect();
+    Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
 /// The extras linked to a track, album, artist or grouping (taken-off ones too, flagged), by name.
 /// Those linked to a track, album or artist include those linked to ones merged into it (links stay where they were
-/// made: undoing the merge needs nothing).
+/// made: undoing the merge needs nothing). Found through the links' indexes from what was merged into it
+/// (`merged_tracks` and the others), not by resolving every link there is.
 pub async fn linked_to(conn: &mut PgConnection, to: Link) -> sqlx::Result<Vec<Extra>> {
     let (track, album, artist, grouping) = to.ids();
     let ids = sqlx::query_scalar!(
         r#"SELECT e.id FROM extras e
            WHERE e.merged_into IS NULL
-             AND EXISTS (SELECT 1 FROM extra_links l WHERE l.extra_id = e.id
-                         AND (($1::uuid IS NOT NULL AND l.track_id IS NOT NULL AND final_track(l.track_id) = $1)
-                              OR ($2::uuid IS NOT NULL AND l.album_id IS NOT NULL AND final_album(l.album_id) = $2)
-                              OR ($3::uuid IS NOT NULL AND l.artist_id IS NOT NULL AND final_artist(l.artist_id) = $3)
-                              OR ($4::uuid IS NOT NULL AND l.grouping_id = $4)))
+             AND e.id IN (SELECT l.extra_id FROM merged_tracks($1) m(id) JOIN extra_links l ON l.track_id = m.id AND l.track_id IS NOT NULL
+                          UNION ALL
+                          SELECT l.extra_id FROM merged_albums($2) m(id) JOIN extra_links l ON l.album_id = m.id AND l.album_id IS NOT NULL
+                          UNION ALL
+                          SELECT l.extra_id FROM merged_artists($3) m(id) JOIN extra_links l ON l.artist_id = m.id AND l.artist_id IS NOT NULL
+                          UNION ALL
+                          SELECT l.extra_id FROM extra_links l WHERE l.grouping_id = $4)
            ORDER BY lower(e.name), e.id"#,
         track,
         album,
@@ -999,13 +1029,7 @@ pub async fn linked_to(conn: &mut PgConnection, to: Link) -> sqlx::Result<Vec<Ex
     )
     .fetch_all(&mut *conn)
     .await?;
-    let mut out = Vec::with_capacity(ids.len());
-    for id in ids {
-        if let Some(extra) = get(conn, id).await? {
-            out.push(extra);
-        }
-    }
-    Ok(out)
+    get_many(conn, &ids).await
 }
 
 /// An extra's log, newest first.
@@ -1020,31 +1044,66 @@ pub async fn history(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Vec<LogE
     .await
 }
 
-async fn groups(conn: &mut PgConnection, extra: Uuid) -> sqlx::Result<Vec<Group>> {
-    sqlx::query_as!(Group, "SELECT g.id, g.name FROM extra_access a JOIN groups g ON g.id = a.group_id WHERE a.extra_id = $1 ORDER BY g.name", extra)
-        .fetch_all(conn)
-        .await
+async fn groups_of(conn: &mut PgConnection, extras: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Vec<Group>>> {
+    let rows = sqlx::query!(
+        r#"SELECT a.extra_id AS "extra_id!", g.id, g.name FROM extra_access a JOIN groups g ON g.id = a.group_id
+           WHERE a.extra_id = ANY($1) ORDER BY g.name"#,
+        extras
+    )
+    .fetch_all(conn)
+    .await?;
+    let mut out: HashMap<Uuid, Vec<Group>> = HashMap::new();
+    for r in rows {
+        out.entry(r.extra_id).or_default().push(Group { id: r.id, name: r.name });
+    }
+    Ok(out)
 }
 
-async fn files(conn: &mut PgConnection, extra: Uuid) -> sqlx::Result<Vec<ExtraFile>> {
-    sqlx::query_as!(
-        ExtraFile,
-        r#"SELECT id, name, sha256, size_bytes, container, codec, sample_rate, channels, bit_depth, duration_ms,
+async fn files_of(conn: &mut PgConnection, extras: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Vec<ExtraFile>>> {
+    let rows = sqlx::query!(
+        r#"SELECT extra_id, id, name, sha256, size_bytes, container, codec, sample_rate, channels, bit_depth, duration_ms,
                   width, height, frame_rate, video_codec,
                   left(CASE WHEN width IS NOT NULL AND video_codec IS NULL THEN sha256 ELSE thumb_sha256 END, 16) AS thumb,
                   hidden_at IS NOT NULL AS "hidden!", added_at
-           FROM extra_files WHERE extra_id = $1 ORDER BY lower(name), id"#,
-        extra
+           FROM extra_files WHERE extra_id = ANY($1) ORDER BY lower(name), id"#,
+        extras
     )
     .fetch_all(conn)
-    .await
+    .await?;
+    let mut out: HashMap<Uuid, Vec<ExtraFile>> = HashMap::new();
+    for r in rows {
+        out.entry(r.extra_id).or_default().push(ExtraFile {
+            id: r.id,
+            name: r.name,
+            sha256: r.sha256,
+            size_bytes: r.size_bytes,
+            container: r.container,
+            codec: r.codec,
+            sample_rate: r.sample_rate,
+            channels: r.channels,
+            bit_depth: r.bit_depth,
+            duration_ms: r.duration_ms,
+            width: r.width,
+            height: r.height,
+            frame_rate: r.frame_rate,
+            video_codec: r.video_codec,
+            thumb: r.thumb,
+            hidden: r.hidden,
+            added_at: r.added_at,
+        });
+    }
+    Ok(out)
 }
 
 async fn links(conn: &mut PgConnection, extra: Uuid) -> sqlx::Result<Vec<Linked>> {
-    sqlx::query_as!(
-        Linked,
-        r#"SELECT s.kind AS "kind!", s.id AS "id!", s.title AS "title!" FROM (
-               SELECT DISTINCT ON (COALESCE(t.id, al.id, a.id, l.grouping_id))
+    Ok(links_of(conn, &[extra]).await?.remove(&extra).unwrap_or_default())
+}
+
+async fn links_of(conn: &mut PgConnection, extras: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Vec<Linked>>> {
+    let rows = sqlx::query!(
+        r#"SELECT s.extra_id AS "extra_id!", s.kind AS "kind!", s.id AS "id!", s.title AS "title!" FROM (
+               SELECT DISTINCT ON (l.extra_id, COALESCE(t.id, al.id, a.id, l.grouping_id))
+                      l.extra_id,
                       CASE WHEN l.track_id IS NOT NULL THEN 'track' WHEN l.album_id IS NOT NULL THEN 'album'
                            WHEN l.artist_id IS NOT NULL THEN 'artist' ELSE 'grouping' END AS kind,
                       COALESCE(t.id, al.id, a.id, l.grouping_id) AS id,
@@ -1055,13 +1114,18 @@ async fn links(conn: &mut PgConnection, extra: Uuid) -> sqlx::Result<Vec<Linked>
                LEFT JOIN albums al ON al.id = final_album(l.album_id)
                LEFT JOIN artists a ON a.id = final_artist(l.artist_id)
                LEFT JOIN groupings g ON g.id = l.grouping_id
-               WHERE l.extra_id = $1 AND COALESCE(t.id, al.id, a.id, g.id) IS NOT NULL
-               ORDER BY COALESCE(t.id, al.id, a.id, l.grouping_id), l.id
+               WHERE l.extra_id = ANY($1) AND COALESCE(t.id, al.id, a.id, g.id) IS NOT NULL
+               ORDER BY l.extra_id, COALESCE(t.id, al.id, a.id, l.grouping_id), l.id
            ) s ORDER BY s.link"#,
-        extra
+        extras
     )
     .fetch_all(conn)
-    .await
+    .await?;
+    let mut out: HashMap<Uuid, Vec<Linked>> = HashMap::new();
+    for r in rows {
+        out.entry(r.extra_id).or_default().push(Linked { kind: r.kind, id: r.id, title: r.title });
+    }
+    Ok(out)
 }
 
 // ---- A track becoming an extra, and back ----

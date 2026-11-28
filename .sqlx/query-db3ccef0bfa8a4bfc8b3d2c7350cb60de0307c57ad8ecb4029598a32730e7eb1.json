@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.id FROM extras e\n           WHERE e.kind = 'lost_song' AND e.hidden_at IS NULL AND e.merged_into IS NULL\n             AND ($2::text IS NULL OR e.lost ->> 'status' = $2)\n             AND ($1::uuid IS NULL OR e.id IN (SELECT l.extra_id FROM merged_artists($1) m(id)\n                                               JOIN extra_links l ON l.artist_id = m.id AND l.artist_id IS NOT NULL))\n           ORDER BY lower(e.name), e.id\n           LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "extras",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "db3ccef0bfa8a4bfc8b3d2c7350cb60de0307c57ad8ecb4029598a32730e7eb1"
+}
