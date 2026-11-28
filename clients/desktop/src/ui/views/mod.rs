@@ -29,6 +29,7 @@ pub mod review;
 pub mod review_bulk;
 pub mod review_proposal;
 pub mod review_lost;
+pub mod review_accounts;
 pub mod unlinked_extras;
 pub mod credited_as;
 pub mod credited_as_line;

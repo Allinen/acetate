@@ -111,6 +111,24 @@ pub async fn flag_ambiguous_artist(
     Ok(())
 }
 
+/// Flags a track ingest put in `grouping` when that's a reposter's or a label's: their name
+/// isn't credited (the account isn't who made the song), so who did is for a person, or a
+/// tool's proposal, to say. One open flag per track.
+pub async fn flag_reposted(conn: &mut PgConnection, track_id: Uuid, grouping: Uuid) -> sqlx::Result<()> {
+    sqlx::query!(
+        r#"INSERT INTO review_flags (kind, track_id, related)
+           SELECT 'reposted', $1, jsonb_build_object('grouping_id', g.id, 'name', g.name, 'grouping_kind', g.kind)
+           FROM groupings g
+           WHERE g.id = $2 AND g.kind IN ('reposter', 'label')
+             AND NOT EXISTS (SELECT 1 FROM review_flags WHERE track_id = $1 AND kind = 'reposted' AND resolved_at IS NULL)"#,
+        track_id,
+        grouping
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// A hand edit changed how a track credits the candidates of its open ambiguous-artist
 /// flags (`before` → `after`: its shown version's credits): someone decided who the name
 /// is, so each such flag is settled, saying who's credited now. Edits that leave the

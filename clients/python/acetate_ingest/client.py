@@ -164,6 +164,13 @@ class _Client:
                 items += answer.get(key, [])
         return done
 
+    def _propose_account(self, artist_id: str, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
+        return (yield _Call("POST", f"/api/artists/{artist_id}/account-proposals", json_body={"proposal": proposal, "preview": preview}))
+
+    def _account_proposals(self, resolved: bool, artist_id: str | None, platform: str | None, account: str | None) -> _Operation[list[dict[str, Any]]]:
+        params = {"resolved": "true" if resolved else None, "artist": artist_id, "platform": platform, "account": account, "limit": 1000}
+        return (yield from self._search("/api/account-proposals", **params))
+
     def _catalog(self) -> _Operation[dict[str, Any]]:
         return _rows(dict((yield _Call("GET", "/api/catalog"))))
 
@@ -427,7 +434,8 @@ class Acetate(_Client):
     def accounts(self, platform: str, ids: list[str] | None = None) -> list[dict[str, Any]]:
         """The artists and groupings with one of these accounts on `platform` (by the
         id field of their source, e.g. SoundCloud's `artist_id`): `{"kind": "artist" |
-        "grouping", "id", "name", "account"}`. Without `ids`: every account on it."""
+        "grouping", "id", "name", "account", "grouping_kind"?}` (a grouping's kind:
+        "collective", "reposter", "label"…). Without `ids`: every account on it."""
         return self._run(self._accounts(platform, ids))
 
     # ---- Changing things ----
@@ -445,6 +453,22 @@ class Acetate(_Client):
         `db::review::Proposal`). The same `key` again while it's open adds nothing. Answers
         as `edit_tracks`."""
         return self.edit_tracks({"tracks": [{"track_id": track_id, "flags": {"add": [{"proposal": proposal}]}}]}, preview=preview)
+
+    def propose_account(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+        """Proposes something about one of an artist's accounts for a person to adopt or
+        reject on the Review page: that an account is the artist's own (`"change": "add"`),
+        or that one it holds isn't and goes elsewhere (`"move"`, `"to"`: `{"artist_id"}`,
+        `{"grouping_id"}` or `{"new_grouping": {"kind", "name"}}`, with the `tracks` that came
+        from it). `proposal`: `{"key", "agent", "job_id"?, "platform", "data", "change", "to"?,
+        "tracks"?, "reason", "evidence"?}` (see the server's `db::account_proposals::Proposal`).
+        Answers `{"added": bool}`: false if one with the same key is open."""
+        return self._run(self._propose_account(artist_id, proposal, preview))
+
+    def account_proposals(self, *, resolved: bool = False, artist_id: str | None = None, platform: str | None = None, account: str | None = None) -> list[dict[str, Any]]:
+        """Account proposals, newest first: open ones, or settled ones (`resolved`, with their
+        `resolution`: a rejection's says why). Of one artist, or about one account
+        (`platform` and `account` together)."""
+        return self._run(self._account_proposals(resolved, artist_id, platform, account))
 
     def review_flags(self, *, kind: str | None = None, resolved: bool = False, track_id: str | None = None) -> list[dict[str, Any]]:
         """Review flags, newest first: open ones, or settled ones (`resolved`, with their
@@ -665,6 +689,14 @@ class AsyncAcetate(_Client):
     async def propose(self, track_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """As `Acetate.propose`."""
         return await self.edit_tracks({"tracks": [{"track_id": track_id, "flags": {"add": [{"proposal": proposal}]}}]}, preview=preview)
+
+    async def propose_account(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+        """As `Acetate.propose_account`."""
+        return await self._run(self._propose_account(artist_id, proposal, preview))
+
+    async def account_proposals(self, *, resolved: bool = False, artist_id: str | None = None, platform: str | None = None, account: str | None = None) -> list[dict[str, Any]]:
+        """As `Acetate.account_proposals`."""
+        return await self._run(self._account_proposals(resolved, artist_id, platform, account))
 
     async def review_flags(self, *, kind: str | None = None, resolved: bool = False, track_id: str | None = None) -> list[dict[str, Any]]:
         """As `Acetate.review_flags`."""

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT s.artist_id, s.grouping_id, s.external_id AS \"account!\", COALESCE(a.name, g.name) AS \"name!\"\n        FROM sources s\n        LEFT JOIN artists a ON a.id = s.artist_id\n        LEFT JOIN groupings g ON g.id = s.grouping_id\n        WHERE s.platform = $1 AND s.external_id IS NOT NULL AND s.trashed_at IS NULL\n          AND (a.id IS NOT NULL OR g.id IS NOT NULL)\n        ORDER BY s.id\n        ",
+  "query": "\n        SELECT s.artist_id, s.grouping_id, s.external_id AS \"account!\", COALESCE(a.name, g.name) AS \"name!\", g.kind AS \"grouping_kind?\"\n        FROM sources s\n        LEFT JOIN artists a ON a.id = s.artist_id\n        LEFT JOIN groupings g ON g.id = s.grouping_id\n        WHERE s.platform = $1 AND s.external_id = ANY($2) AND s.trashed_at IS NULL\n          AND (s.artist_id IS NOT NULL OR s.grouping_id IS NOT NULL)\n        ORDER BY s.id\n        ",
   "describe": {
     "columns": [
       {
@@ -41,19 +41,32 @@
         "name": "name!",
         "type_info": "Text",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "grouping_kind?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "groupings",
+            "name": "kind"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Text",
+        "TextArray"
       ]
     },
     "nullable": [
       true,
       true,
       true,
-      null
+      null,
+      false
     ]
   },
-  "hash": "12bd5b8cf42859aad61f22ae2124b49c2fef1a625b0b9fb63a83e557055963e2"
+  "hash": "a97e1f1d06d1620764f21872f13dc3e747d3cf9bd200308b1047889be0b27ff0"
 }

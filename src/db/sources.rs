@@ -737,6 +737,9 @@ pub struct AccountOwner {
     pub name: String,
     /// Which of the ids asked for it has.
     pub account: String,
+    /// A grouping's kind ("collective", "reposter", "label"…); none for an artist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grouping_kind: Option<String>,
 }
 
 /// The artists and groupings with an account on `platform` whose id (its source's id
@@ -744,7 +747,7 @@ pub struct AccountOwner {
 pub async fn accounts(conn: &mut PgConnection, platform: &str, ids: &[String]) -> sqlx::Result<Vec<AccountOwner>> {
     let rows = sqlx::query!(
         r#"
-        SELECT s.artist_id, s.grouping_id, s.external_id AS "account!", COALESCE(a.name, g.name) AS "name!"
+        SELECT s.artist_id, s.grouping_id, s.external_id AS "account!", COALESCE(a.name, g.name) AS "name!", g.kind AS "grouping_kind?"
         FROM sources s
         LEFT JOIN artists a ON a.id = s.artist_id
         LEFT JOIN groupings g ON g.id = s.grouping_id
@@ -760,8 +763,8 @@ pub async fn accounts(conn: &mut PgConnection, platform: &str, ids: &[String]) -
     Ok(rows
         .into_iter()
         .filter_map(|r| match (r.artist_id, r.grouping_id) {
-            (Some(id), _) => Some(AccountOwner { kind: "artist", id, name: r.name, account: r.account }),
-            (None, Some(id)) => Some(AccountOwner { kind: "grouping", id, name: r.name, account: r.account }),
+            (Some(id), _) => Some(AccountOwner { kind: "artist", id, name: r.name, account: r.account, grouping_kind: None }),
+            (None, Some(id)) => Some(AccountOwner { kind: "grouping", id, name: r.name, account: r.account, grouping_kind: r.grouping_kind }),
             _ => None,
         })
         .collect())
@@ -772,7 +775,7 @@ pub async fn accounts(conn: &mut PgConnection, platform: &str, ids: &[String]) -
 pub async fn all_accounts(conn: &mut PgConnection, platform: &str) -> sqlx::Result<Vec<AccountOwner>> {
     let rows = sqlx::query!(
         r#"
-        SELECT s.artist_id, s.grouping_id, s.external_id AS "account!", COALESCE(a.name, g.name) AS "name!"
+        SELECT s.artist_id, s.grouping_id, s.external_id AS "account!", COALESCE(a.name, g.name) AS "name!", g.kind AS "grouping_kind?"
         FROM sources s
         LEFT JOIN artists a ON a.id = s.artist_id
         LEFT JOIN groupings g ON g.id = s.grouping_id
@@ -787,8 +790,8 @@ pub async fn all_accounts(conn: &mut PgConnection, platform: &str) -> sqlx::Resu
     Ok(rows
         .into_iter()
         .filter_map(|r| match (r.artist_id, r.grouping_id) {
-            (Some(id), _) => Some(AccountOwner { kind: "artist", id, name: r.name, account: r.account }),
-            (None, Some(id)) => Some(AccountOwner { kind: "grouping", id, name: r.name, account: r.account }),
+            (Some(id), _) => Some(AccountOwner { kind: "artist", id, name: r.name, account: r.account, grouping_kind: None }),
+            (None, Some(id)) => Some(AccountOwner { kind: "grouping", id, name: r.name, account: r.account, grouping_kind: r.grouping_kind }),
             _ => None,
         })
         .collect())

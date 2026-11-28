@@ -6,6 +6,7 @@
 //! connection it wraps.
 
 pub mod access;
+pub mod account_proposals;
 pub mod album_merges;
 pub mod annotations;
 pub mod blobs;
@@ -39,6 +40,8 @@ pub mod vocabulary;
 
 #[cfg(test)]
 mod rls_tests;
+#[cfg(test)]
+mod account_proposals_tests;
 #[cfg(test)]
 mod vocabulary_tests;
 #[cfg(test)]

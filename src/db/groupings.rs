@@ -22,7 +22,7 @@ fn invalid(message: impl Into<String>) -> anyhow::Error {
 }
 
 /// A kind is lowercase letters (and `_`): "collective", "era", "project".
-fn check(kind: &str, name: &str) -> anyhow::Result<()> {
+pub(crate) fn check(kind: &str, name: &str) -> anyhow::Result<()> {
     let valid_kind = kind.starts_with(|c: char| c.is_ascii_lowercase()) && kind.chars().all(|c| c.is_ascii_lowercase() || c == '_');
     if !valid_kind {
         return Err(invalid(format!("\"{kind}\" isn't a kind of grouping (lowercase letters: collective, era, project…)")));

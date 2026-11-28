@@ -22,6 +22,9 @@ refused or failed on, which you can fix as drafts and import.
   field, a whole new version, sources) instead of making them, with where it found them.
 - **Lost songs:** *lost song found*. The track has a platform id (the same SoundCloud song,
   say) that a [lost song](editing/artist-page.md#lost-songs) has.
+- **Reposts:** *reposted*. Ingest put the track in a reposter's or a label's grouping: the
+  file came from their account, so nobody is credited as them, and who made the song is for
+  you (or a tool's proposal) to say. Settled once the track's credits are edited.
 
 ## Proposals
 
@@ -40,6 +43,30 @@ version's), and adopting it is refused as stale only if the track's status chang
 its own, and answers which were `adopted`, `stale` (left open), `refused` and `missing`. A
 track's single (the album it's alone on) gets the date, title or artists adopted too, as with
 any edit.
+
+## Accounts
+
+A tool can also propose whose a platform account is. These are listed above the tracks,
+under *Proposed accounts*. Either an account is an artist's own, and **Adopt** adds it to
+the artist, or an account the artist holds isn't its own: a reposter's, a label's, a
+collective's, or another artist's. Then **Adopt** moves it to the trash on that artist (so
+ingest doesn't bring it back there) and onto the right artist or a grouping. A grouping
+made for it gets the tracks that came from the account. Each proposal says why, with what
+the tool found. **Reject** takes a reason, which the tool reads before it proposes about
+that account again. **Adopt all** adopts every one shown; one that no longer fits (the
+account has moved since) stays, with why.
+
+Once a reposter's or a label's grouping holds an account, ingest puts that account's songs
+in the grouping instead of crediting its name, and flags them *reposted*.
+
+Tools send them to `POST /api/artists/{id}/account-proposals`
+`{"proposal": {key, agent, job_id?, platform, data, change: "add" | "move", to?, tracks?, reason, evidence?}, "preview"?}`.
+For a move, `to` is `{"artist_id"}`, `{"grouping_id"}` or `{"new_grouping": {kind, name}}`.
+An artist has at most one open proposal per `key`. `GET /api/account-proposals`
+(`?resolved=true`, `&artist=`, `&platform=&account=`) lists them,
+`POST /api/account-proposals/{id}/adopt` and `POST /api/account-proposals/adopt`
+`{"ids": [...]}` adopt them, and `POST /api/account-proposals/{id}/resolve`
+`{"resolution"}` rejects one.
 
 ## Lost songs
 

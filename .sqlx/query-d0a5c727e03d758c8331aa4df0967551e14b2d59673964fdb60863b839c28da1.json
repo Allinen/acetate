@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO review_flags (kind, track_id, related)\n           SELECT 'reposted', $1, jsonb_build_object('grouping_id', g.id, 'name', g.name, 'grouping_kind', g.kind)\n           FROM groupings g\n           WHERE g.id = $2 AND g.kind IN ('reposter', 'label')\n             AND NOT EXISTS (SELECT 1 FROM review_flags WHERE track_id = $1 AND kind = 'reposted' AND resolved_at IS NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d0a5c727e03d758c8331aa4df0967551e14b2d59673964fdb60863b839c28da1"
+}
