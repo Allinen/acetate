@@ -183,7 +183,8 @@ fn field_name(field: &str) -> &str {
     }
 }
 
-/// A metadata value for people: credits by the artists' names.
+/// A metadata value for people: credits by the artists' names (a credit by name, which
+/// adopting matches to an artist, says whether it would be a new one).
 fn shown(shell: &Shell, value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Null => "(none)".into(),
@@ -192,13 +193,31 @@ fn shown(shell: &Shell, value: &serde_json::Value) -> String {
         serde_json::Value::Array(items) => {
             let parts: Vec<String> = items
                 .iter()
-                .map(|item| match item.get("artist_id").and_then(|a| a.as_str()).and_then(|a| a.parse::<Uuid>().ok()) {
-                    Some(artist) => {
-                        let name = shell.catalog.value.as_ref().and_then(|c| c.artist_label(artist)).unwrap_or_else(|| artist.to_string());
-                        let role = item.get("role").and_then(|r| r.as_str()).unwrap_or("");
-                        if role.is_empty() || role == "primary" { name } else { format!("{name} ({role})") }
+                .map(|item| {
+                    let role = item.get("role").and_then(|r| r.as_str()).filter(|r| !r.is_empty() && *r != "primary");
+                    let with_role = |name: String, note: Option<&str>| match (note, role) {
+                        (None, None) => name,
+                        (None, Some(role)) => format!("{name} ({role})"),
+                        (Some(note), None) => format!("{name} ({note})"),
+                        (Some(note), Some(role)) => format!("{name} ({note}, {role})"),
+                    };
+                    match (item.get("artist_id").and_then(|a| a.as_str()).and_then(|a| a.parse::<Uuid>().ok()), item.get("name").and_then(|n| n.as_str())) {
+                        (Some(artist), _) => with_role(shell.catalog.value.as_ref().and_then(|c| c.artist_label(artist)).unwrap_or_else(|| artist.to_string()), None),
+                        // A credit by name: adopting it matches the name to an artist, or makes one.
+                        (None, Some(name)) => {
+                            let lower = name.trim().to_lowercase();
+                            let artists = shell.catalog.value.as_ref().map_or(0, |c| {
+                                c.artists.iter().filter(|a| a.name.to_lowercase() == lower || a.aliases.iter().any(|x| x.to_lowercase() == lower)).count()
+                            });
+                            let note = match artists {
+                                0 => Some("new artist"),
+                                1 => None,
+                                _ => Some("more than one artist: credit it by hand"),
+                            };
+                            with_role(name.to_string(), note)
+                        }
+                        (None, None) => shown(shell, item),
                     }
-                    None => shown(shell, item),
                 })
                 .collect();
             if parts.is_empty() { "(none)".into() } else { parts.join(", ") }

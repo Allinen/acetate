@@ -44,6 +44,14 @@ its own, and answers which were `adopted`, `stale` (left open), `refused` and `m
 track's single (the album it's alone on) gets the date, title or artists adopted too, as with
 any edit.
 
+A credit in a `patch` can name the artist instead of giving its id, `{"name", "role"}`, for
+a tool that found who made a track (a reposted one's title, say) without knowing the
+artist. The proposal shows it as *Name (new artist)* when nobody in the library has the
+name. Adopting it matches the name as ingest matches a tag's: the artist with that name or
+alias (any case; a different case is added as an alias), a new artist if nobody has it,
+and refused while several artists have it (credit it by hand then). Proposals adopted
+together that name the same newcomer make one artist.
+
 ## Accounts
 
 A tool can also propose whose a platform account is. These are listed above the tracks,

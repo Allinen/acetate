@@ -962,3 +962,78 @@ async fn a_proposed_status_is_the_tracks_and_stale_only_if_the_status_changed(_:
     assert_eq!(state(&mut conn, lib.o).await?.4.status, "unreleased");
     Ok(())
 }
+
+/// Credits by name in proposals (a tool that read who made a track from its title, the
+/// artist maybe not in the library yet): checked when proposed; adopted, a name nobody has
+/// makes one artist however many proposals adopted together name it, a name an artist has
+/// credits it (another case as an alias), a name several artists have is refused and left
+/// open. The credits edited settle a `reposted` flag.
+#[sqlx::test]
+async fn credits_by_name_are_matched_when_adopted(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::review::Proposal;
+    use serde_json::json;
+    let lib = setup(connect).await?;
+    let mut conn = lib.owner.acquire().await?;
+    for _ in 0..2 {
+        db::ingest::create_named_artist(&mut conn, "Twin").await?;
+    }
+    sqlx::query("INSERT INTO review_flags (kind, track_id) VALUES ('reposted', $1)").bind(lib.o).execute(&mut *conn).await?;
+    let propose = |track: Uuid, related: serde_json::Value| {
+        let app = lib.app.clone();
+        let bob = lib.bob;
+        async move {
+            let proposal: Proposal = serde_json::from_value(related)?;
+            let mut tx = db::begin(&app, Some(bob)).await?;
+            db::review::propose(&mut tx, track, &proposal).await?;
+            let id: Uuid = sqlx::query_scalar("SELECT id FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND related ->> 'key' = $2 AND resolved_at IS NULL")
+                .bind(track)
+                .bind(&proposal.key)
+                .fetch_one(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            anyhow::Ok(id)
+        }
+    };
+    let credits = |agent: &str, key: &str, base: Uuid, credits: serde_json::Value| json!({ "key": key, "agent": agent, "base_revision_id": base, "patch": { "credits": credits } });
+    let (o, v, h) = (state(&mut conn, lib.o).await?.1, state(&mut conn, lib.v).await?.1, state(&mut conn, lib.h).await?.1);
+
+    for bad in [
+        json!([{ "name": " ", "role": "primary" }]),
+        json!([{ "name": "Newcomer", "role": "nobody" }]),
+        json!([{ "name": "Newcomer" }]),
+        json!([{ "name": "Newcomer", "role": "primary", "alias": "N" }]),
+        json!([{ "name": "Newcomer", "role": "primary" }, { "name": "newcomer", "role": "primary" }]),
+    ] {
+        assert!(propose(lib.o, credits("credits", "bad", o, bad.clone())).await.is_err(), "{bad}");
+    }
+
+    let on_o = propose(lib.o, credits("credits", "o", o, json!([{ "name": "Newcomer", "role": "primary" }, { "name": "both", "role": "featured" }]))).await?;
+    let on_v = propose(lib.v, credits("credits", "v", v, json!([{ "name": "newcomer", "role": "primary" }]))).await?;
+    // Another tool's (an edit of its own in a bulk adopt): the same newcomer still.
+    let on_h = propose(lib.h, credits("other", "h", h, json!([{ "name": "Newcomer", "role": "primary" }, { "artist_id": lib.x, "role": "featured" }]))).await?;
+    let twin = propose(lib.o, credits("credits", "twin", o, json!([{ "name": "Twin", "role": "primary" }]))).await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let done = db::review_bulk::adopt_proposals(&mut tx, &[on_o, on_v, on_h, twin], ALL, describe).await?;
+    tx.commit().await?;
+    assert_eq!(done.adopted, [on_o, on_v, on_h], "{done:?}");
+    assert_eq!(done.refused.iter().map(|r| r.flag_id).collect::<Vec<_>>(), [twin]);
+    assert!(done.refused[0].message.contains("“Twin” is more than one artist"), "{}", done.refused[0].message);
+
+    let newcomers: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM artists WHERE name_lower = 'newcomer'").fetch_all(&mut *conn).await?;
+    assert_eq!(newcomers.len(), 1, "one artist for the name");
+    let newcomer = newcomers[0];
+    let alias: Uuid = sqlx::query_scalar("SELECT id FROM artist_aliases WHERE artist_id = $1 AND alias = 'both'").bind(lib.both).fetch_one(&mut *conn).await?;
+    let mut credited = async |track: Uuid| -> anyhow::Result<Vec<(Uuid, String, Option<Uuid>)>> {
+        Ok(state(&mut conn, track).await?.2.credits.into_iter().map(|c| (c.artist_id, c.role, c.alias_id)).collect())
+    };
+    assert_eq!(credited(lib.o).await?, [(newcomer, "primary".to_string(), None), (lib.both, "featured".to_string(), Some(alias))]);
+    assert_eq!(credited(lib.v).await?, [(newcomer, "primary".to_string(), None)]);
+    assert_eq!(credited(lib.h).await?, [(newcomer, "primary".to_string(), None), (lib.x, "featured".to_string(), None)]);
+
+    let reposted: String = sqlx::query_scalar("SELECT resolution FROM review_flags WHERE track_id = $1 AND kind = 'reposted'").bind(lib.o).fetch_one(&lib.owner).await?;
+    assert_eq!(reposted, "credited");
+    let open: bool = sqlx::query_scalar("SELECT resolved_at IS NULL FROM review_flags WHERE id = $1").bind(twin).fetch_one(&lib.owner).await?;
+    assert!(open, "the refused one is left open");
+    Ok(())
+}

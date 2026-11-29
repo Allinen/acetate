@@ -583,6 +583,98 @@ pub struct Evidence {
 /// The metadata fields a proposal's `patch` may change.
 const PATCHABLE: &[&str] = &["title", "release_date", "genres", "comment", "credits"];
 
+/// A credit in a `patch` by the artist's name instead of its id (`{"name", "role"}`): for a
+/// tool that found who made a track without them being in the library, or without knowing
+/// which artist the name is. Adopting it matches the name as ingest matches a tag's
+/// (`ingest::artists_named`): nobody has it, a new artist; one artist has it (its name or a
+/// listed alias, any case), that artist; several do, adopting is refused (a person picks).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedCredit {
+    name: String,
+    role: String,
+}
+
+/// `entry` of a patch's credits, if it's by name (it has no `artist_id`).
+fn named(entry: &serde_json::Value) -> Option<Result<NamedCredit, serde_json::Error>> {
+    (entry.is_object() && entry.get("artist_id").is_none()).then(|| serde_json::from_value(entry.clone()))
+}
+
+/// The id a new artist made for a credit by name stands in under in the adopting edit: the
+/// same name (any case) gives the same one, so proposals adopted together that name the
+/// same newcomer make one artist, not one each.
+fn stand_in(name: &str) -> Uuid {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    name.trim().to_lowercase().hash(&mut h);
+    Uuid::from_u128(0xACE7_A000_0000_4000_8000_0000_0000_0000 | h.finish() as u128)
+}
+
+/// Checks a patch's credits by name (a name, a known role, none twice) and puts a stand-in
+/// in place of each, so the rest is checked as metadata.
+async fn check_named(conn: &mut PgConnection, patch: &mut serde_json::Map<String, serde_json::Value>) -> anyhow::Result<()> {
+    let invalid = |msg: String| -> anyhow::Error { EditRejected::Invalid(format!("proposal: {msg}")).into() };
+    let Some(credits) = patch.get_mut("credits").and_then(|c| c.as_array_mut()) else {
+        return Ok(());
+    };
+    let mut seen = Vec::new();
+    for entry in credits.iter_mut() {
+        let Some(credit) = named(entry) else { continue };
+        let credit = credit.map_err(|e| invalid(format!("a credit by name is {{\"name\", \"role\"}}: {e}")))?;
+        let name = credit.name.trim();
+        if name.is_empty() {
+            return Err(invalid("a credit by name needs a `name`".into()));
+        }
+        let known = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM vocabulary WHERE list = 'credit_role' AND word = $1) AS "known!""#, credit.role)
+            .fetch_one(&mut *conn)
+            .await?;
+        if !known {
+            return Err(invalid(format!("“{}” isn't a credit role", credit.role)));
+        }
+        let key = (name.to_lowercase(), credit.role.clone());
+        if seen.contains(&key) {
+            return Err(invalid(format!("“{name}” is credited as {} twice", credit.role)));
+        }
+        seen.push(key);
+        *entry = json!({ "artist_id": stand_in(name), "role": credit.role });
+    }
+    Ok(())
+}
+
+/// A patch's credits by name made into credits by id (see `NamedCredit`), the new artists
+/// they need added to `new_artists`. A name that differs from the artist's only in case is
+/// added to it as an alias, as ingest does, so the spelling proposed is kept.
+async fn credit_named(conn: &mut PgConnection, patch: &mut serde_json::Map<String, serde_json::Value>, new_artists: &mut Vec<super::track_edits::NewArtist>) -> anyhow::Result<()> {
+    let Some(credits) = patch.get_mut("credits").and_then(|c| c.as_array_mut()) else {
+        return Ok(());
+    };
+    for entry in credits.iter_mut() {
+        let Some(credit) = named(entry) else { continue };
+        let credit = credit?;
+        let name = credit.name.trim();
+        let matches = super::ingest::artists_named(conn, name).await?;
+        let mut ids: Vec<Uuid> = matches.iter().map(|m| m.artist_id).collect();
+        ids.sort();
+        ids.dedup();
+        let credited = match (ids.len(), matches.first()) {
+            (0, _) | (_, None) => {
+                let id = stand_in(name);
+                if !new_artists.iter().any(|a| a.id == id) {
+                    new_artists.push(super::track_edits::NewArtist { id, name: name.to_string() });
+                }
+                Credit { artist_id: id, role: credit.role, alias_id: None }
+            }
+            (1, Some(best)) => {
+                let alias_id = if best.exact { best.alias_id } else { Some(super::revisions::ensure_alias(conn, best.artist_id, name, super::revisions::Source::Edit, "spelling from a proposal").await?) };
+                Credit { artist_id: best.artist_id, role: credit.role, alias_id }
+            }
+            _ => return Err(EditRejected::Invalid(format!("“{name}” is more than one artist: credit it by hand")).into()),
+        };
+        *entry = serde_json::to_value(credited)?;
+    }
+    Ok(())
+}
+
 /// Flags `track_id` with a proposal, unless it has an open one with the same key. Checked
 /// first: the patch applies to its base revision (which is the track's), the new version
 /// and the sources are well formed. Stored with `variant_id` (the base revision's) and
@@ -617,7 +709,9 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
             .ok_or_else(|| invalid("`base_revision_id` isn't one of this track's revisions".into()))?;
         let mut data = row.data;
         let object = data.as_object_mut().ok_or_else(|| anyhow::anyhow!("revision {base} isn't a JSON object"))?;
-        for (key, value) in patch {
+        let mut patch = patch.clone();
+        check_named(conn, &mut patch).await?;
+        for (key, value) in patch.iter() {
             object.insert(key.clone(), value.clone());
         }
         serde_json::from_value::<crate::model::TrackMetadata>(data).map_err(|e| invalid(format!("`patch` doesn't make valid metadata: {e}")))?;
@@ -697,12 +791,15 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
         facts_base = object.remove("facts_revision_id").and_then(|v| v.as_str().and_then(|v| v.parse::<Uuid>().ok()));
     }
     let proposal: Proposal = serde_json::from_value(related)?;
+    let mut new_artists = Vec::new();
     let meta = if let Some(patch) = &proposal.patch {
         let base = proposal.base_revision_id.ok_or_else(|| anyhow::anyhow!("proposal {flag_id} has a patch without a base"))?;
         let base_row = sqlx::query!(r#"SELECT variant_id AS "variant_id!", data FROM track_revisions WHERE id = $1"#, base).fetch_one(&mut *conn).await?;
+        let mut patch = patch.clone();
+        credit_named(conn, &mut patch, &mut new_artists).await?;
         let mut data = base_row.data;
         if let Some(object) = data.as_object_mut() {
-            object.extend(patch.clone());
+            object.extend(patch);
         }
         Some(MetaEdit { variant_id: Some(base_row.variant_id), base_revision_id: Some(base), new_variant: None, label: None, data: serde_json::from_value(data)? })
     } else {
@@ -741,7 +838,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
     };
     let edit = Edit {
         reason: format!("adopted a proposal from {}", proposal.agent),
-        new_artists: Vec::new(),
+        new_artists,
         new_albums: Vec::new(),
         new_groupings: Vec::new(),
         artist_sources: Vec::new(),

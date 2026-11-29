@@ -370,20 +370,44 @@ pub async fn adopt_proposals(
         if !seen.insert(flag) {
             continue;
         }
-        let Some((edit, _)) = super::review::adoption(conn, flag).await? else {
-            done.missing.push(flag);
-            continue;
+        let edit = match super::review::adoption(conn, flag).await {
+            Ok(Some((edit, _))) => edit,
+            Ok(None) => {
+                done.missing.push(flag);
+                continue;
+            }
+            // A credit by name that's several artists now, say: that one is left open.
+            Err(err) if err.downcast_ref::<EditRejected>().is_some() => {
+                done.refused.push(RefusedProposal { flag_id: flag, message: err.to_string() });
+                continue;
+            }
+            Err(err) => return Err(err),
         };
         match groups.iter_mut().find(|(group, _)| group.reason == edit.reason) {
             Some((group, ids)) => {
+                for artist in edit.new_artists {
+                    if !group.new_artists.iter().any(|a| a.id == artist.id) {
+                        group.new_artists.push(artist);
+                    }
+                }
                 group.tracks.extend(edit.tracks);
                 ids.push(flag);
             }
             None => groups.push((edit, vec![flag])),
         }
     }
-    for (edit, ids) in groups {
+    // New artists by stand-in (`review::stand_in`, one per name) that an earlier tool's edit
+    // made: a later one credits them instead of making the name again.
+    let mut made: std::collections::HashMap<Uuid, Uuid> = std::collections::HashMap::new();
+    for (mut edit, ids) in groups {
+        edit.new_artists.retain(|a| !made.contains_key(&a.id));
+        for credit in edit.tracks.iter_mut().filter_map(|t| t.meta.as_mut()).flat_map(|m| m.data.credits.iter_mut()) {
+            if let Some(&artist) = made.get(&credit.artist_id) {
+                credit.artist_id = artist;
+            }
+        }
         let edited = track_edits::edit(conn, &edit, may, &describe).await?;
+        made.extend(edited.artists.iter().map(|(&stand_in, &artist)| (stand_in, artist)));
         for (flag, track) in ids.into_iter().zip(edited.tracks) {
             match track.error {
                 None => done.adopted.push(flag),

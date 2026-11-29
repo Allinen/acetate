@@ -470,8 +470,11 @@ class Acetate(_Client):
         """Proposes changes to a track for a person to adopt or reject on the Review page,
         instead of making them. `proposal`: `{"key", "agent", "job_id"?, "base_revision_id"?,
         "patch"?, "new_variant"?, "status"?, "sources"?, "evidence"?}` (see the server's
-        `db::review::Proposal`). The same `key` again while it's open adds nothing. Answers
-        as `edit_tracks`."""
+        `db::review::Proposal`). A credit in `patch["credits"]` may be by name,
+        `{"name", "role"}`, for an artist the library may not have: adopting it credits the
+        artist with that name or alias (any case), makes one if nobody has it, and is
+        refused while several have it. The same `key` again while it's open adds nothing.
+        Answers as `edit_tracks`."""
         return self.edit_tracks({"tracks": [{"track_id": track_id, "flags": {"add": [{"proposal": proposal}]}}]}, preview=preview)
 
     def propose_account(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
