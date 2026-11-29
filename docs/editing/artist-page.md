@@ -112,4 +112,6 @@ artists_shown?, release_date?, duration_ms?}, description?, sources?, preview?}`
 refused (409) if a track already has one of its platform ids (`already_held`) or another lost
 song does (`already_lost`), and the answer gives the `id` of whichever has it.
 `GET /api/lost-songs?artist=&status=` lists them, and `POST /api/lookup/sources` finds them
-as `{"kind": "lost_song"}`.
+as `{"kind": "lost_song"}`. A tool that finds more of a lost song it lists (another upload of
+it, its date) proposes it for the [Review](../review.md#lost-songs) page
+(`POST /api/lost-songs/{id}/proposals`).

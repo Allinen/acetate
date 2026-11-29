@@ -73,6 +73,33 @@ fn change(item: &Value) -> String {
     }
 }
 
+/// A proposal's reason, the evidence for it (links and the words quoted) and who proposed it:
+/// shown alike for proposals about accounts and about lost songs.
+pub fn why(ui: &mut egui::Ui, proposal: &Value) {
+    if let Some(reason) = text(proposal, &["reason"]).filter(|r| !r.is_empty()) {
+        ui.label(RichText::new(reason).color(P.muted));
+    }
+    for e in proposal.get("evidence").and_then(Value::as_array).into_iter().flatten() {
+        ui.horizontal_wrapped(|ui| {
+            let label = text(e, &["label"]).unwrap_or("?");
+            match text(e, &["url"]) {
+                Some(url) => {
+                    ui.hyperlink_to(label, url).on_hover_text(url);
+                }
+                None => {
+                    ui.label(RichText::new(label).small());
+                }
+            }
+            if let Some(quote) = text(e, &["quote"]) {
+                ui.label(RichText::new(format!("“{quote}”")).color(P.faint).italics().small());
+            }
+        });
+    }
+    if let Some(agent) = text(proposal, &["agent"]) {
+        ui.label(RichText::new(format!("by {agent}")).font(font(11.5, medium())).color(P.faint));
+    }
+}
+
 impl AccountProposals {
     /// Asks the server again the next time the page is shown.
     pub fn opened(&mut self) {
@@ -170,28 +197,7 @@ impl AccountProposals {
             ui.label(RichText::new(change(item)).color(P.text));
         });
         let proposal = item.get("proposal").cloned().unwrap_or_default();
-        if let Some(reason) = text(&proposal, &["reason"]).filter(|r| !r.is_empty()) {
-            ui.label(RichText::new(reason).color(P.muted));
-        }
-        for e in proposal.get("evidence").and_then(Value::as_array).into_iter().flatten() {
-            ui.horizontal_wrapped(|ui| {
-                let label = text(e, &["label"]).unwrap_or("?");
-                match text(e, &["url"]) {
-                    Some(url) => {
-                        ui.hyperlink_to(label, url).on_hover_text(url);
-                    }
-                    None => {
-                        ui.label(RichText::new(label).small());
-                    }
-                }
-                if let Some(quote) = text(e, &["quote"]) {
-                    ui.label(RichText::new(format!("“{quote}”")).color(P.faint).italics().small());
-                }
-            });
-        }
-        if let Some(agent) = text(&proposal, &["agent"]) {
-            ui.label(RichText::new(format!("by {agent}")).font(font(11.5, medium())).color(P.faint));
-        }
+        why(ui, &proposal);
         ui.horizontal(|ui| {
             if ui.add_enabled(!busy, egui::Button::new("Adopt")).clicked() {
                 self.error = None;

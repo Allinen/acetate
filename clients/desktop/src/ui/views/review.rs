@@ -16,7 +16,8 @@
 //! A proposal (changes a tool suggests) shows what it would change and why, to adopt or
 //! reject (`review_proposal`). A track that may be a lost song shows that lost song, to say
 //! whether it is; lost songs a tool proposed are listed above (`review_lost`).
-//! So are a tool's proposals about whose an account is (`review_accounts`).
+//! So are a tool's proposals about whose an account is (`review_accounts`), and of what a
+//! lost song lacks (`review_lost_proposals`).
 //!
 //! Keys: Ctrl+Enter saves; then, if the server says nothing's missing anymore, "fix
 //! later" is marked done and the next track comes. Ctrl+↓/↑ next/previous (anywhere);
@@ -153,12 +154,15 @@ pub struct Review {
     proposed_lost: super::review_lost::ProposedLost,
     /// Tools' proposals about whose an account is.
     accounts: super::review_accounts::AccountProposals,
+    /// Tools' proposals of what a lost song lacks.
+    lost_proposals: super::review_lost_proposals::LostSongProposals,
 }
 
 impl Review {
     pub fn opened(&mut self) {
         self.asked_flags = false;
         self.accounts.opened();
+        self.lost_proposals.opened();
         self.asked_not_imported = false;
         self.focus_first = true;
     }
@@ -281,6 +285,7 @@ impl Review {
         });
         ui.add_space(4.0);
         self.proposed_lost.show(ui, shell, catalog);
+        self.lost_proposals.show(ui, shell);
         self.accounts.show(ui, shell);
         if self.showing_unlinked {
             ui.add_space(6.0);

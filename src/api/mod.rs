@@ -13,6 +13,7 @@ mod covers;
 mod lyrics;
 mod notes;
 mod extras;
+mod lost_song_proposals;
 mod catalog;
 mod changes;
 mod groupings;
@@ -300,6 +301,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/extras/{id}/sources", require(&[EditSources], post(sources::add_extra_source)))
         .route("/api/lost-songs", require(&[Browse], get(extras::lost_songs)).merge(require(&[EditMetadata], post(extras::create_lost_song))))
         .route("/api/lost-songs/proposed", require(&[EditMetadata], post(extras::answer_proposed)))
+        .route("/api/lost-songs/{id}/proposals", require(&[EditMetadata, EditSources], post(lost_song_proposals::propose)))
+        .route("/api/lost-song-proposals", require(&[EditMetadata], get(lost_song_proposals::list)))
+        .route("/api/lost-song-proposals/adopt", require(&[EditMetadata, EditSources], post(lost_song_proposals::adopt_many)))
+        .route("/api/lost-song-proposals/{id}/adopt", require(&[EditMetadata, EditSources], post(lost_song_proposals::adopt)))
+        .route("/api/lost-song-proposals/{id}/resolve", require(&[EditMetadata], post(lost_song_proposals::resolve)))
         .route("/api/extras/{id}/to-track", require(&[EditMetadata], post(extras::to_track)))
         .route("/api/extras/{id}/undo-track", require(&[EditMetadata], post(extras::undo_track)))
         .route("/api/extras/{id}/back-to-track", require(&[EditMetadata], post(extras::back_to_track)))

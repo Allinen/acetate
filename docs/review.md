@@ -94,6 +94,26 @@ each one's page can bring it back). Each one also opens its page, where you can 
 or take it off alone. (`POST /api/lost-songs/proposed`, with `{"ids", "accept"}`, does the
 same for up to 1,000 at a time.)
 
+A tool can also propose what a lost song the library lists already lacks: more places it
+was (the artist's own deleted upload, say, or a copy of it still up), and the release date
+and length one of them shows. These are listed above the tracks, under *Lost song
+proposals*, each with the sources it adds, the date and length as they are and would be,
+and why. **Adopt** adds them to the lost song; it's refused, and the proposal stays, when
+someone has changed that date or length since. **Reject** takes a reason, which the tool
+reads before it proposes about that lost song again. **Adopt all** adopts every one shown.
+
+Tools send them to `POST /api/lost-songs/{id}/proposals`
+`{"proposal": {key, agent, job_id?, sources?, release_date?, duration_ms?, reason, evidence?}, "preview"?}`.
+What the lost song has already is left out of what's stored, and one with nothing new in
+it is refused. One whose source a track or another lost song has is refused (409) with
+`already_held` or `already_lost` and that one's `id`: it's a duplicate, to merge. A lost
+song has at most one open proposal per `key`. `GET /api/lost-song-proposals`
+(`?resolved=true`, `&artist=`, `&lost_song=`) lists them, with the lost song's `name`,
+`artists`, and `facts_was` (the date and length when it was proposed);
+`POST /api/lost-song-proposals/{id}/adopt` and `POST /api/lost-song-proposals/adopt`
+`{"ids": [...]}` adopt them, and `POST /api/lost-song-proposals/{id}/resolve`
+`{"resolution"}` rejects one.
+
 ## Keys
 
 | Key | |

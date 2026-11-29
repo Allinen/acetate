@@ -194,6 +194,13 @@ class _Client:
         body = {"name": name, "artist_ids": artist_ids, "lost": lost, "description": description, "sources": sources, "reason": reason, "preview": preview}
         return (yield _Call("POST", "/api/lost-songs", json_body=body))
 
+    def _propose_lost_song(self, lost_song_id: str, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
+        return (yield _Call("POST", f"/api/lost-songs/{lost_song_id}/proposals", json_body={"proposal": proposal, "preview": preview}))
+
+    def _lost_song_proposals(self, resolved: bool, lost_song_id: str | None, artist_id: str | None) -> _Operation[list[dict[str, Any]]]:
+        params = {"resolved": "true" if resolved else None, "lost_song": lost_song_id, "artist": artist_id, "limit": 1000}
+        return (yield from self._search("/api/lost-song-proposals", **params))
+
     def _add_extra_files(self, extra_id: str, files: list[AudioFile | tuple[str, AudioFile]], reason: str) -> _Operation[dict[str, Any]]:
         parts: list[_Part] = [_Part("reason", None, reason.encode())] if reason else []
         for n, file in enumerate(files):
@@ -541,6 +548,22 @@ class Acetate(_Client):
         each as `GET /api/extras/{id}` answers it (`lost`, `sources`, `files`, `links`…)."""
         return self._run(self._search("/api/lost-songs", artist=artist_id, status=status, limit=limit))
 
+    def propose_lost_song(self, lost_song_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+        """Proposes what a lost song lacks, for a person to adopt or reject on the Review
+        page: more places it was (`sources`, track-shaped) and the `release_date` and
+        `duration_ms` one of them shows. `proposal`: `{"key", "agent", "job_id"?, "sources"?,
+        "release_date"?, "duration_ms"?, "reason", "evidence"?}` (see the server's
+        `db::lost_song_proposals::Proposal`); what the lost song has already is left out of
+        it. Answers `{"added": bool}`: false if one with the same key is open. Raises
+        `AlreadyKnown` if a track or another lost song has one of its sources (a duplicate,
+        to merge), and `ServerError` if there's nothing new in it."""
+        return self._run(self._propose_lost_song(lost_song_id, proposal, preview))
+
+    def lost_song_proposals(self, *, resolved: bool = False, lost_song_id: str | None = None, artist_id: str | None = None) -> list[dict[str, Any]]:
+        """Lost song proposals, newest first: open ones, or settled ones (`resolved`, with
+        their `resolution`: a rejection's says why). Of one lost song, or on one artist's."""
+        return self._run(self._lost_song_proposals(resolved, lost_song_id, artist_id))
+
     def add_extra_files(self, extra_id: str, files: list[AudioFile | tuple[str, AudioFile]], *, reason: str = "") -> dict[str, Any]:
         """Adds files (images, a snippet…) to an extra, such as a lost song: paths, or
         `(name, bytes or file)` for those without a name of their own. Answers
@@ -761,6 +784,14 @@ class AsyncAcetate(_Client):
     async def lost_songs(self, *, artist_id: str | None = None, status: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
         """See `Acetate.lost_songs`."""
         return await self._run(self._search("/api/lost-songs", artist=artist_id, status=status, limit=limit))
+
+    async def propose_lost_song(self, lost_song_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+        """See `Acetate.propose_lost_song`."""
+        return await self._run(self._propose_lost_song(lost_song_id, proposal, preview))
+
+    async def lost_song_proposals(self, *, resolved: bool = False, lost_song_id: str | None = None, artist_id: str | None = None) -> list[dict[str, Any]]:
+        """See `Acetate.lost_song_proposals`."""
+        return await self._run(self._lost_song_proposals(resolved, lost_song_id, artist_id))
 
     async def add_extra_files(self, extra_id: str, files: list[AudioFile | tuple[str, AudioFile]], *, reason: str = "") -> dict[str, Any]:
         """See `Acetate.add_extra_files`."""

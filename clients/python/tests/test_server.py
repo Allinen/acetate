@@ -270,6 +270,41 @@ class AgainstAServer(unittest.TestCase):
         self.assertEqual((found["track_id"], found["extra_id"]), (track_id, made["id"]))
         self.assertEqual(self.acetate.lookup_sources([("netease", str(song_id + 1))])[0]["owners"], [{"kind": "track", "id": track_id}])
 
+    def test_a_lost_song_proposal_adds_what_it_lacks(self):
+        song_id = uuid.uuid4().int % 10**12
+        description = Description(origin=NetEaseTrack(song_id=song_id), flag="from the Python library's tests")
+        path = os.path.join(AUDIO, "lantern demo.mp3")
+        report = self.acetate.ingest(path, description)
+        with open(path, "rb") as f:
+            sha256 = hashlib.sha256(f.read()).hexdigest()
+        track_id = report.track_id or self.acetate.lookup_files([sha256])[0]["tracks"][0]["track_id"]
+        artist_id = self.acetate.track(track_id)["credits"][0]["artist_id"]
+        gone = {"platform": "netease", "data": {"song_id": song_id + 10}}
+        made = self.acetate.create_lost_song("Gone", [artist_id], {"status": "lost"}, sources=[gone], reason="tests")
+        more = {"platform": "netease", "data": {"song_id": song_id + 11}}
+        proposal = {"key": f"tests:{song_id}", "agent": "tests", "sources": [gone, more], "release_date": "2019-05",
+                    "reason": "from the Python library's tests", "evidence": [{"label": "a test"}]}
+
+        self.assertTrue(self.acetate.propose_lost_song(made["id"], proposal, preview=True)["preview"])
+        self.assertEqual(self.acetate.lost_song_proposals(lost_song_id=made["id"]), [], "nothing kept")
+        self.assertTrue(self.acetate.propose_lost_song(made["id"], proposal)["added"])
+        self.assertFalse(self.acetate.propose_lost_song(made["id"], proposal)["added"], "the same key again")
+        [listed] = self.acetate.lost_song_proposals(lost_song_id=made["id"])
+        self.assertEqual(listed["proposal"]["sources"], [more], "less what it has already")
+
+        adopted = self.acetate._request("POST", f"/api/lost-song-proposals/{listed['id']}/adopt", json_body={})
+        self.assertEqual((adopted["sources_added"], adopted["facts_changed"]), (1, True))
+        [hit] = self.acetate.lookup_sources([("netease", str(song_id + 11))])
+        self.assertEqual(hit["owners"], [{"kind": "lost_song", "id": made["id"]}])
+        with self.assertRaises(ServerError) as nothing:
+            self.acetate.propose_lost_song(made["id"], {**proposal, "key": f"tests:{song_id}:again"})
+        self.assertIn("nothing new", nothing.exception.message)
+
+        other = self.acetate.create_lost_song("Other", [artist_id], {"status": "lost"}, reason="tests")
+        with self.assertRaises(AlreadyKnown) as known:
+            self.acetate.propose_lost_song(other["id"], {**proposal, "key": f"tests:{song_id}:other", "sources": [more]})
+        self.assertEqual((known.exception.code, known.exception.id), ("already_lost", made["id"]))
+
 
 if __name__ == "__main__":
     unittest.main()

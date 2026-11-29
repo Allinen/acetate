@@ -19,6 +19,7 @@ pub mod ingest;
 pub mod library;
 pub mod lookup;
 pub mod lost_songs;
+pub mod lost_song_proposals;
 pub mod playlists;
 pub mod review;
 pub mod review_bulk;
@@ -92,6 +93,8 @@ mod changes_tests;
 mod lookup_tests;
 #[cfg(test)]
 mod lost_songs_tests;
+#[cfg(test)]
+mod lost_song_proposals_tests;
 
 use std::time::Duration;
 

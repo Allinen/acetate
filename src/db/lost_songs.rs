@@ -82,7 +82,7 @@ pub async fn create(conn: &mut PgConnection, new: &NewLostSong, reason: &str) ->
 }
 
 /// A visible track or live lost song with this platform id.
-async fn known(conn: &mut PgConnection, platform: &str, external_id: &str) -> sqlx::Result<Option<Known>> {
+pub(super) async fn known(conn: &mut PgConnection, platform: &str, external_id: &str) -> sqlx::Result<Option<Known>> {
     let row = sqlx::query!(
         r#"SELECT final_track(s.track_id) AS track_id, s.extra_id
            FROM sources s
