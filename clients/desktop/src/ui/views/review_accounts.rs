@@ -133,11 +133,14 @@ impl AccountProposals {
             if let Some(err) = &self.error {
                 ui.label(RichText::new(err.as_str()).color(P.danger).small());
             }
-            for item in self.items.clone() {
-                let Some(id) = id_of(&item) else { continue };
-                ui.separator();
-                self.row(ui, shell, &item, id, busy);
-            }
+            // Scrolls within a part of the page, so a long list leaves the rest reachable.
+            egui::ScrollArea::vertical().id_salt("review-proposed-accounts-list").max_height(super::review_lost::folded_list_height(ui)).auto_shrink([false, true]).show(ui, |ui| {
+                for item in self.items.clone() {
+                    let Some(id) = id_of(&item) else { continue };
+                    ui.separator();
+                    self.row(ui, shell, &item, id, busy);
+                }
+            });
         });
         ui.add_space(4.0);
     }

@@ -101,16 +101,24 @@ pub fn proposed(ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog) {
     songs.sort_by_key(|e| e.name.to_lowercase());
     egui::CollapsingHeader::new(RichText::new(format!("Proposed lost songs ({})", songs.len())).font(font(14.0, semibold()))).id_salt("review-proposed-lost").show(ui, |ui| {
         ui.label(RichText::new("Songs a tool found that aren't here: open one to accept it or take it off.").color(P.faint).small());
-        for e in songs {
-            let lost = e.lost.as_ref();
-            let mut line = vec![e.name.clone()];
-            line.extend(lost.map(|l| l.artists_shown.clone()).filter(|a| !a.is_empty()));
-            line.extend(lost.and_then(|l| l.release_date.clone()));
-            let row = ui.add(egui::Label::new(RichText::new(line.join("  ·  ")).color(P.text)).sense(Sense::click()));
-            if row.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                shell.act(Action::Go(Page::Extra(e.id)));
+        egui::ScrollArea::vertical().id_salt("review-proposed-lost-list").max_height(folded_list_height(ui)).auto_shrink([false, true]).show(ui, |ui| {
+            for e in songs {
+                let lost = e.lost.as_ref();
+                let mut line = vec![e.name.clone()];
+                line.extend(lost.map(|l| l.artists_shown.clone()).filter(|a| !a.is_empty()));
+                line.extend(lost.and_then(|l| l.release_date.clone()));
+                let row = ui.add(egui::Label::new(RichText::new(line.join("  ·  ")).color(P.text)).sense(Sense::click()));
+                if row.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    shell.act(Action::Go(Page::Extra(e.id)));
+                }
             }
-        }
+        });
     });
     ui.add_space(4.0);
+}
+
+/// How tall a list folded out above the Review page's flags may grow before it scrolls:
+/// a third of the room left, so the flags below stay on screen.
+pub fn folded_list_height(ui: &egui::Ui) -> f32 {
+    (ui.available_height() / 3.0).max(120.0)
 }
