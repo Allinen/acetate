@@ -6,12 +6,24 @@
 //! - **the queue** (manual): tracks queued by hand (`q` at its end, Shift+Q at its
 //!   start). They play before the list goes on, and stay when another list is played.
 //!
+//! When the list ends it starts over, or playback stops (`PlayOrder::list_end`). In its
+//! own order, or shuffled with the same order every round, it starts over from the top. A
+//! shuffled list that gets a new order every round has the next round added to its end
+//! as the last track of a round plays, and the round before it is dropped once the new
+//! one plays (kept until then for Previous). Shuffled fully at random, the list is what
+//! played (the last `HISTORY`), what plays, and one track picked ahead. Adding ahead of
+//! time keeps what comes next known, so it can be loaded for gapless playback.
+//!
 //! Nothing here plays anything: the controller asks what comes next, hands it to the
 //! audio thread, and tells the queue when it plays.
 
 use std::sync::Arc;
 
-use super::QueueItem;
+use super::{ListEnd, PlayOrder, QueueItem, ShuffleStyle};
+
+/// Shuffled fully at random, how many of the tracks played before are kept (for Previous
+/// and the Queue page).
+const HISTORY: usize = 100;
 
 /// What plays, and whether it came from the queue (else from the list, at `list_index`).
 #[derive(Debug, Clone)]
@@ -49,6 +61,13 @@ pub struct Queue {
     original: Option<(Vec<usize>, Arc<Vec<QueueItem>>)>,
     pub queued: Arc<Vec<QueueItem>>,
     pub current: Option<Current>,
+    order: PlayOrder,
+    /// Where in the list the round that plays begins (before it: the round before, kept
+    /// for Previous). Looping in place starts over from here.
+    round_start: usize,
+    /// Where the tracks added ahead of time begin (the next round, or a random pick),
+    /// until playback reaches them.
+    ahead: Option<usize>,
 }
 
 impl Queue {
@@ -56,10 +75,19 @@ impl Queue {
     /// order). The queue stays. Returns the track to play.
     pub fn play_list(&mut self, items: Vec<QueueItem>, start: usize, shuffled: bool) -> Option<QueueItem> {
         let start = start.min(items.len().checked_sub(1)?);
+        self.round_start = 0;
+        self.ahead = None;
         if shuffled {
-            let mut order: Vec<usize> = (0..items.len()).filter(|&i| i != start).collect();
-            super::shuffle(&mut order);
-            order.insert(0, start);
+            let order: Vec<usize> = match self.order.shuffle_style {
+                ShuffleStyle::Rounds => {
+                    let mut order: Vec<usize> = (0..items.len()).filter(|&i| i != start).collect();
+                    super::shuffle(&mut order);
+                    order.insert(0, start);
+                    order
+                }
+                // The rest is picked as it goes.
+                ShuffleStyle::Random => vec![start],
+            };
             self.list = Arc::new(order.iter().map(|&i| items[i].clone()).collect());
             self.original = Some((order, Arc::new(items)));
             self.list_index = 0;
@@ -69,6 +97,41 @@ impl Queue {
             self.list_index = start;
         }
         self.play(Place::List(self.list_index))
+    }
+
+    /// Brings back a list kept from an earlier run, at `index`. Shuffled, it's shuffled
+    /// again from there: its own order wasn't kept. (A track it holds twice, from the round
+    /// after added ahead, is kept once.)
+    pub fn restore_list(&mut self, items: Vec<QueueItem>, index: usize, shuffled: bool) -> Option<QueueItem> {
+        if !shuffled {
+            return self.play_list(items, index, false);
+        }
+        let current = items.get(index).map(|i| i.track_id);
+        let mut seen = std::collections::HashSet::new();
+        let items: Vec<QueueItem> = items.into_iter().filter(|i| seen.insert(i.track_id)).collect();
+        let index = items.iter().position(|i| Some(i.track_id) == current).unwrap_or(0);
+        self.play_list(items, index, false);
+        self.set_shuffled(true);
+        self.current.as_ref().map(|c| c.item.clone())
+    }
+
+    /// The choices about looping and shuffling. Changed while shuffled, the rest of the
+    /// list is shuffled again the new way.
+    pub fn set_order(&mut self, order: PlayOrder) {
+        if order == self.order {
+            return;
+        }
+        let reshuffle = self.original.is_some() && order.shuffle_style != self.order.shuffle_style;
+        if reshuffle {
+            self.set_shuffled(false);
+        }
+        self.retract();
+        self.order = order;
+        if reshuffle {
+            self.set_shuffled(true);
+        } else {
+            self.extend();
+        }
     }
 
     /// What comes after the current track.
@@ -83,7 +146,110 @@ impl Queue {
             return Some(Upcoming::Again);
         }
         let queued = self.queued.iter().position(&playable).map(Upcoming::Queued);
-        queued.or_else(|| (self.list_index + 1..self.list.len()).find(|&i| playable(&self.list[i])).map(Upcoming::List))
+        queued.or_else(|| self.list_after(playable).map(Upcoming::List))
+    }
+
+    /// The list's track after the current one (queued tracks aside): past the end, the
+    /// start of the round when the list loops.
+    pub fn list_next(&self) -> Option<usize> {
+        self.list_after(|_| true)
+    }
+
+    /// Where playback is in the round that plays, and how many tracks a round has (None:
+    /// shuffled fully at random, there are no rounds).
+    pub fn round_place(&self) -> Option<(usize, usize)> {
+        if self.original.is_some() && self.order.shuffle_style == ShuffleStyle::Random {
+            return None;
+        }
+        let len = self.original.as_ref().map_or(self.list.len(), |(_, o)| o.len());
+        // Rounds are each a whole list long, the one before too.
+        let at = (self.list_index as isize - self.round_start as isize).rem_euclid(len.max(1) as isize) as usize;
+        Some((at, len))
+    }
+
+    fn list_after(&self, playable: impl Fn(&QueueItem) -> bool) -> Option<usize> {
+        if self.list.is_empty() {
+            return None;
+        }
+        let last = self.list_index.min(self.list.len() - 1);
+        (last + 1..self.list.len())
+            .find(|&i| playable(&self.list[i]))
+            .or_else(|| if self.loops() { (self.round_start.min(last)..=last).find(|&i| playable(&self.list[i])) } else { None })
+    }
+
+    /// Whether the list starts over when it ends.
+    fn loops(&self) -> bool {
+        match self.order.list_end {
+            ListEnd::Loop => true,
+            ListEnd::Stop => false,
+            ListEnd::LoopUnlessSingle => self.original.as_ref().map_or(self.list.len(), |(_, o)| o.len()) > 1,
+        }
+    }
+
+    /// At the end of a shuffled list, adds what comes next to it: the next round (a new
+    /// order, not starting with the track that ends this one), or a random pick.
+    fn extend(&mut self) {
+        if self.ahead.is_some() || self.list_index + 1 < self.list.len() {
+            return;
+        }
+        let loops = self.loops();
+        let PlayOrder { list_end, shuffle_style, same_order_each_round } = self.order;
+        let Some((order, original)) = self.original.as_mut() else { return };
+        let len = original.len();
+        let last = order.get(self.list_index).copied();
+        let picks: Vec<usize> = match shuffle_style {
+            ShuffleStyle::Random if len > 1 || (len == 1 && list_end == ListEnd::Loop) => {
+                let mut pick = super::random_index(len - 1);
+                if len > 1 && last.is_some_and(|last| pick >= last) {
+                    pick += 1;
+                }
+                vec![pick]
+            }
+            ShuffleStyle::Rounds if loops && !same_order_each_round && len > 0 => {
+                let mut round: Vec<usize> = (0..len).collect();
+                super::shuffle(&mut round);
+                if len > 1 && Some(round[0]) == last {
+                    round.swap(0, len - 1);
+                }
+                round
+            }
+            _ => return,
+        };
+        self.ahead = Some(self.list.len());
+        Arc::make_mut(&mut self.list).extend(picks.iter().map(|&i| original[i].clone()));
+        order.extend(picks);
+    }
+
+    /// Takes back what `extend` added that hasn't played (to add it again after a change).
+    fn retract(&mut self) {
+        if let Some(ahead) = self.ahead.take() {
+            Arc::make_mut(&mut self.list).truncate(ahead);
+            if let Some((order, _)) = self.original.as_mut() {
+                order.truncate(ahead);
+            }
+        }
+    }
+
+    /// Playback moved to `list_index`: into what was added ahead, it's part of the list
+    /// now (the round before the one that ended is dropped, or what played beyond
+    /// `HISTORY`), and what comes after it is added.
+    fn reached(&mut self) {
+        if let Some(ahead) = self.ahead.filter(|&a| self.list_index >= a) {
+            self.ahead = None;
+            let drop = match self.order.shuffle_style {
+                ShuffleStyle::Random => self.list_index.saturating_sub(HISTORY),
+                ShuffleStyle::Rounds => std::mem::replace(&mut self.round_start, ahead),
+            };
+            if drop > 0 {
+                Arc::make_mut(&mut self.list).drain(..drop);
+                if let Some((order, _)) = self.original.as_mut() {
+                    order.drain(..drop);
+                }
+                self.list_index -= drop;
+                self.round_start = self.round_start.saturating_sub(drop);
+            }
+        }
+        self.extend();
     }
 
     pub fn item(&self, upcoming: Upcoming) -> Option<&QueueItem> {
@@ -115,6 +281,7 @@ impl Queue {
                 let item = self.list.get(i)?.clone();
                 self.list_index = i;
                 self.current = Some(Current { item: item.clone(), queued: false });
+                self.reached();
                 item
             }
             Place::Queued(i) => {
@@ -159,20 +326,42 @@ impl Queue {
                 Arc::make_mut(&mut self.queued).remove(i);
                 true
             }
-            Place::List(i) if i < self.list.len() && !(i == self.list_index && self.playing_from_list()) => {
-                Arc::make_mut(&mut self.list).remove(i);
-                if let Some((order, original)) = self.original.as_mut() {
-                    let gone = order.remove(i);
-                    Arc::make_mut(original).remove(gone);
-                    for o in order.iter_mut() {
-                        if *o > gone {
-                            *o -= 1;
-                        }
+            Place::List(i) if i < self.list.len() && !(self.same_track(i, self.list_index) && self.playing_from_list()) => {
+                let Some((order, _)) = self.original.as_ref() else {
+                    Arc::make_mut(&mut self.list).remove(i);
+                    if i < self.list_index {
+                        self.list_index -= 1;
+                    }
+                    return true;
+                };
+                // Shuffled, the track goes from the list everywhere it is in it (the
+                // next round, what played at random), and from the list's own order.
+                let gone = order[i];
+                self.retract();
+                let Some((order, original)) = self.original.as_mut() else { return true };
+                let (mut kept, mut list_index, mut round_start) = (0, self.list_index, self.round_start);
+                let list = Arc::make_mut(&mut self.list);
+                for j in 0..order.len() {
+                    if order[j] == gone {
+                        list_index -= usize::from(j < self.list_index);
+                        round_start -= usize::from(j < self.round_start);
+                    } else {
+                        order[kept] = order[j];
+                        list.swap(kept, j);
+                        kept += 1;
                     }
                 }
-                if i < self.list_index {
-                    self.list_index -= 1;
+                order.truncate(kept);
+                list.truncate(kept);
+                Arc::make_mut(original).remove(gone);
+                for o in order.iter_mut() {
+                    if *o > gone {
+                        *o -= 1;
+                    }
                 }
+                self.list_index = list_index.min(kept.saturating_sub(1));
+                self.round_start = round_start;
+                self.extend();
                 true
             }
             _ => false,
@@ -201,16 +390,38 @@ impl Queue {
     /// Shuffles the rest of the list (what's played and playing stays), or puts it back
     /// in its own order, from where playback is in it.
     pub fn set_shuffled(&mut self, on: bool) {
+        self.retract();
+        self.round_start = 0;
         if on {
+            if self.original.is_some() {
+                return;
+            }
             let fixed = (self.list_index + 1).min(self.list.len());
-            let mut order: Vec<usize> = (0..self.list.len()).collect();
-            super::shuffle(&mut order[fixed..]);
+            let order: Vec<usize> = match self.order.shuffle_style {
+                ShuffleStyle::Rounds => {
+                    let mut order: Vec<usize> = (0..self.list.len()).collect();
+                    super::shuffle(&mut order[fixed..]);
+                    order
+                }
+                // What played stays; the rest is picked as it goes.
+                ShuffleStyle::Random => (0..fixed).collect(),
+            };
             let list = self.list.clone();
             self.list = Arc::new(order.iter().map(|&i| list[i].clone()).collect());
             self.original = Some((order, list));
+            self.extend();
         } else if let Some((order, original)) = self.original.take() {
             self.list_index = order.get(self.list_index).copied().unwrap_or(0);
             self.list = original;
+        }
+    }
+
+    /// Whether two places of the list hold the same track of the list's own (shuffled, a
+    /// track can be in it twice).
+    fn same_track(&self, a: usize, b: usize) -> bool {
+        match &self.original {
+            Some((order, _)) => order.get(a).is_some() && order.get(a) == order.get(b),
+            None => a == b,
         }
     }
 
@@ -247,6 +458,33 @@ pub(crate) mod tests {
         items.iter().map(|i| i.title.clone()).collect()
     }
 
+    /// A queue that stops at the end of the list.
+    fn stops() -> Queue {
+        with(ListEnd::Stop, ShuffleStyle::Rounds, false)
+    }
+
+    fn with(list_end: ListEnd, shuffle_style: ShuffleStyle, same_order_each_round: bool) -> Queue {
+        let mut q = Queue::default();
+        q.set_order(PlayOrder { list_end, shuffle_style, same_order_each_round });
+        q
+    }
+
+    /// Plays `n` more tracks (fewer if it ends); the titles of all played, the current first.
+    fn play_n(q: &mut Queue, n: usize) -> Vec<String> {
+        let mut played = vec![q.current.as_ref().unwrap().item.title.clone()];
+        for _ in 0..n {
+            let Some(next) = q.upcoming(false) else { break };
+            q.advance(next);
+            played.push(q.current.as_ref().unwrap().item.title.clone());
+        }
+        played
+    }
+
+    fn sorted(mut titles: Vec<String>) -> Vec<String> {
+        titles.sort_by_key(|t| t.parse::<u32>().unwrap());
+        titles
+    }
+
     /// Plays on to the end; the titles in the order they played.
     fn play_out(q: &mut Queue) -> Vec<String> {
         let mut played = vec![q.current.as_ref().unwrap().item.title.clone()];
@@ -259,7 +497,7 @@ pub(crate) mod tests {
 
     #[test]
     fn queued_tracks_play_before_the_list_goes_on() {
-        let mut q = Queue::default();
+        let mut q = stops();
         q.play_list(items(&[1, 2, 3]), 0, false);
         q.enqueue(items(&[10]), false); // q
         q.enqueue(items(&[11]), false); // q: after 10
@@ -269,7 +507,7 @@ pub(crate) mod tests {
 
     #[test]
     fn playing_another_list_keeps_the_queue() {
-        let mut q = Queue::default();
+        let mut q = stops();
         q.play_list(items(&[1, 2]), 0, false);
         q.enqueue(items(&[10]), false);
         q.play_list(items(&[5, 6, 7]), 1, false);
@@ -278,7 +516,7 @@ pub(crate) mod tests {
 
     #[test]
     fn previous_from_a_queued_track_goes_back_to_the_lists() {
-        let mut q = Queue::default();
+        let mut q = stops();
         q.play_list(items(&[1, 2, 3]), 1, false);
         q.enqueue(items(&[10]), false);
         q.advance(q.upcoming(false).unwrap()); // 10 plays
@@ -289,14 +527,14 @@ pub(crate) mod tests {
 
     #[test]
     fn with_nothing_playing_queueing_plays() {
-        let mut q = Queue::default();
+        let mut q = stops();
         assert_eq!(q.enqueue(items(&[10, 11]), false).map(|i| i.title), Some("10".into()));
         assert_eq!(titles(&q.queued), ["11"]);
     }
 
     #[test]
     fn the_queue_page_plays_removes_and_moves() {
-        let mut q = Queue::default();
+        let mut q = stops();
         q.play_list(items(&[1, 2, 3, 4]), 0, false);
         q.enqueue(items(&[10, 11, 12]), false);
         assert!(q.move_queued(2, 0)); // 12, 10, 11
@@ -311,7 +549,7 @@ pub(crate) mod tests {
 
     #[test]
     fn shuffle_mixes_the_rest_of_the_list_only_and_unshuffles_from_where_it_is() {
-        let mut q = Queue::default();
+        let mut q = stops();
         q.play_list(items(&(1..=50).collect::<Vec<_>>()), 9, false); // "10" plays
         q.enqueue(items(&[100]), false);
         q.set_shuffled(true);
@@ -329,7 +567,7 @@ pub(crate) mod tests {
 
     #[test]
     fn what_cant_play_is_passed_over() {
-        let mut q = Queue::default();
+        let mut q = stops();
         q.play_list(items(&[1, 2, 3, 4]), 0, false);
         q.enqueue(items(&[10, 11]), false);
         let playable = |i: &QueueItem| !["2", "10"].contains(&i.title.as_str());
@@ -342,5 +580,120 @@ pub(crate) mod tests {
         assert!(q.queued.is_empty(), "passed over is played past");
         // Looping stays on the track.
         assert_eq!(q.upcoming_where(true, |_| false), Some(Upcoming::Again));
+    }
+
+    #[test]
+    fn a_list_loops_and_a_single_track_stops() {
+        let mut q = with(ListEnd::LoopUnlessSingle, ShuffleStyle::Rounds, false);
+        q.play_list(items(&[1, 2, 3]), 1, false);
+        assert_eq!(play_n(&mut q, 5), ["2", "3", "1", "2", "3", "1"]);
+        assert_eq!(q.list.len(), 3, "looping in order adds nothing");
+        q.play_list(items(&[7]), 0, false);
+        assert_eq!(q.upcoming(false), None);
+        assert_eq!(q.list_next(), None);
+        // Always looping, a single track plays again; stopping, a list ends.
+        q.set_order(PlayOrder { list_end: ListEnd::Loop, ..Default::default() });
+        assert_eq!(q.upcoming(false), Some(Upcoming::List(0)));
+        q.set_order(PlayOrder { list_end: ListEnd::Stop, ..Default::default() });
+        q.play_list(items(&[1, 2]), 0, false);
+        assert_eq!(play_n(&mut q, 5), ["1", "2"]);
+    }
+
+    #[test]
+    fn queued_tracks_play_before_the_list_starts_over() {
+        let mut q = with(ListEnd::LoopUnlessSingle, ShuffleStyle::Rounds, false);
+        q.play_list(items(&[1, 2]), 1, false);
+        q.enqueue(items(&[10]), false);
+        assert_eq!(play_n(&mut q, 3), ["2", "10", "1", "2"]);
+    }
+
+    #[test]
+    fn each_shuffled_round_plays_every_track_once_in_a_new_order() {
+        let tracks: Vec<u128> = (1..=20).collect();
+        let all: Vec<String> = tracks.iter().map(|n| n.to_string()).collect();
+        let mut q = with(ListEnd::LoopUnlessSingle, ShuffleStyle::Rounds, false);
+        q.play_list(items(&tracks), 4, true);
+        let played = play_n(&mut q, 59);
+        assert_eq!(played[0], "5");
+        let rounds: Vec<&[String]> = played.chunks(20).collect();
+        for round in &rounds {
+            assert_eq!(sorted(round.to_vec()), all);
+        }
+        assert_ne!(rounds[0], rounds[1], "(1 in 20! that they're the same by chance)");
+        for pair in played.windows(2) {
+            assert_ne!(pair[0], pair[1], "a round never starts with the track that ended the one before");
+        }
+        assert!(q.list.len() <= 60, "only the round before is kept (and the next, added ahead)");
+        // Previous from a round's first track goes back into the round before.
+        let (index, before) = (q.list_index, q.list[q.list_index - 1].title.clone());
+        assert_eq!(q.previous(), Some(Place::List(index - 1)));
+        assert_eq!(before, played[played.len() - 2]);
+    }
+
+    #[test]
+    fn the_same_shuffled_order_every_round() {
+        let mut q = with(ListEnd::LoopUnlessSingle, ShuffleStyle::Rounds, true);
+        q.play_list(items(&(1..=10).collect::<Vec<_>>()), 0, true);
+        let played = play_n(&mut q, 29);
+        assert_eq!(played[..10], played[10..20]);
+        assert_eq!(played[10..20], played[20..30]);
+        assert_eq!(q.list.len(), 10);
+    }
+
+    #[test]
+    fn shuffled_at_random_never_ends_and_never_plays_a_track_twice_in_a_row() {
+        let mut q = with(ListEnd::Stop, ShuffleStyle::Random, false);
+        q.play_list(items(&[1, 2, 3]), 0, true);
+        let played = play_n(&mut q, 300);
+        assert_eq!(played.len(), 301, "it doesn't stop");
+        assert_eq!(sorted({ let mut p = played.clone(); p.dedup(); p.sort(); p.dedup(); p }), ["1", "2", "3"]);
+        assert!(played.windows(2).all(|p| p[0] != p[1]));
+        assert!(q.list.len() <= HISTORY + 2, "what played is kept up to HISTORY");
+        // A single track stops, unless looping always.
+        q.play_list(items(&[7]), 0, true);
+        assert_eq!(q.upcoming(false), None);
+    }
+
+    #[test]
+    fn changing_the_order_takes_back_what_was_added_ahead() {
+        let mut q = with(ListEnd::LoopUnlessSingle, ShuffleStyle::Rounds, false);
+        q.play_list(items(&[1, 2, 3]), 0, true);
+        play_n(&mut q, 2);
+        assert_eq!(q.list.len(), 6, "the next round, added as the last one plays");
+        q.set_order(PlayOrder { list_end: ListEnd::Stop, ..Default::default() });
+        assert_eq!(q.list.len(), 3);
+        assert_eq!(q.upcoming(false), None);
+        // Unshuffling from the second round: the own order, from the track playing.
+        q.set_order(PlayOrder::default());
+        q.advance(q.upcoming(false).unwrap());
+        let playing = q.current.as_ref().unwrap().item.title.clone();
+        q.set_shuffled(false);
+        assert_eq!(titles(&q.list), ["1", "2", "3"]);
+        assert_eq!(q.list[q.list_index].title, playing);
+    }
+
+    #[test]
+    fn removing_a_shuffled_track_takes_it_out_of_the_next_round_too() {
+        let mut q = with(ListEnd::LoopUnlessSingle, ShuffleStyle::Rounds, false);
+        q.play_list(items(&[1, 2, 3, 4]), 0, true);
+        play_n(&mut q, 3); // the last of the round plays; the next is added
+        let gone = (0..q.list_index).find(|&i| q.list[i].title != q.list[q.list_index].title).unwrap();
+        let title = q.list[gone].title.clone();
+        assert!(q.remove(Place::List(gone)));
+        assert!(titles(&q.list).iter().all(|t| *t != title));
+        let played = play_n(&mut q, 6);
+        assert!(played.iter().all(|t| *t != title));
+        assert!(!q.remove(Place::List(q.list_index)), "not the one playing");
+    }
+
+    #[test]
+    fn a_kept_shuffled_list_comes_back_shuffled_with_each_track_once() {
+        let mut q = with(ListEnd::LoopUnlessSingle, ShuffleStyle::Rounds, false);
+        // A list kept while the next round was added: 3 played, the round after.
+        let kept = items(&[3, 1, 2, 1, 3, 2]);
+        assert_eq!(q.restore_list(kept, 2, true).map(|i| i.title), Some("2".into()));
+        assert_eq!(sorted(titles(&q.list[..3])), ["1", "2", "3"]);
+        assert_eq!(q.list[q.list_index].title, "2");
+        assert_eq!(q.list.len(), 6, "it was the round's last: the next is added");
     }
 }

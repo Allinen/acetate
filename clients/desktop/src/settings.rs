@@ -36,11 +36,13 @@ pub struct Settings {
     pub theme: String,
     /// The themes the user made.
     pub custom_themes: Vec<crate::ui::theme::CustomTheme>,
+    /// Looping and shuffling: what happens at the end of a list, and how shuffle picks.
+    pub play_order: acetate_core::playback::PlayOrder,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 0.8, muted: false, output: None, table_columns: Default::default(), merge_along: true, show_remaining: false, stream_kbps: None, eq_enabled: false, eq_gains: [0.0; 10], share_listening: false, theme: crate::ui::theme::DEFAULT_THEME.to_string(), custom_themes: Vec::new() }
+        Settings { volume: 0.8, muted: false, output: None, table_columns: Default::default(), merge_along: true, show_remaining: false, stream_kbps: None, eq_enabled: false, eq_gains: [0.0; 10], share_listening: false, theme: crate::ui::theme::DEFAULT_THEME.to_string(), custom_themes: Vec::new(), play_order: Default::default() }
     }
 }
 

@@ -152,7 +152,11 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView) {
     let right_rect = Rect::from_min_max(Pos2::new(messages_right - width, full.top()), Pos2::new(messages_right, full.bottom()));
     if current.is_some() {
         // Where playback is: in the hand-made queue, or at a place in the list.
-        let place = if player.current_queued { "from the queue".to_string() } else { format!("{} of {}", player.list_index + 1, player.list.len()) };
+        let place = match player.round {
+            _ if player.current_queued => "from the queue".to_string(),
+            Some((at, len)) => format!("{} of {len}", at + 1),
+            None => "at random".to_string(),
+        };
         let queued = if player.queued.is_empty() { String::new() } else { format!("  ·  {} queued", player.queued.len()) };
         ui.painter().text(right_rect.right_center(), Align2::RIGHT_CENTER, format!("{place}{queued}"), font(12.0, medium()), P.faint);
     }

@@ -1,4 +1,5 @@
-//! Settings, Sound: the output, volume, streaming quality and the equalizer.
+//! Settings, Sound: the output, volume, streaming quality, the play order and the
+//! equalizer.
 
 
 use eframe::egui::{self, RichText};
@@ -91,6 +92,9 @@ impl SoundTab {
         hint(ui, "Copies are Opus, made by the server (and kept there). A lower quality downloads less; it applies from the next track.");
         hint(ui, "9 and 0 turn it down and up, m mutes, anywhere outside a text field.");
 
+        section(ui, "Play order");
+        play_order(ui, shell);
+
         section(ui, "Equalizer");
         self.equalizer(ui, shell);
     }
@@ -133,4 +137,49 @@ impl SoundTab {
         let note = if enabled && headroom < -0.05 { format!(" The sound is lowered by {:.0} dB to make room for the boosts, so they can't clip.", -headroom) } else { String::new() };
         hint(ui, &format!("Gain in dB per band (Hz); double-click a band to flatten it.{note}"));
     }
+}
+
+/// What happens at the end of a list, and how shuffle picks (repeat-one, `r`, and shuffle,
+/// `z`, are switched on the player).
+fn play_order(ui: &mut egui::Ui, shell: &mut Shell) {
+    use acetate_core::playback::{ListEnd, ShuffleStyle};
+    let mut order = shell.settings.play_order;
+    egui::Grid::new("play-order").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
+        ui.label(RichText::new("At the end of a list").color(P.muted));
+        let ends = [
+            (ListEnd::LoopUnlessSingle, "Start over; a single track stops"),
+            (ListEnd::Loop, "Start over, even a single track"),
+            (ListEnd::Stop, "Stop"),
+        ];
+        choice(ui, "list-end", &mut order.list_end, &ends);
+        ui.end_row();
+
+        ui.label(RichText::new("Shuffle").color(P.muted));
+        let styles = [
+            (ShuffleStyle::Rounds, "Every track once, then again"),
+            (ShuffleStyle::Random, "Fully random: a track can come twice before another once"),
+        ];
+        choice(ui, "shuffle-style", &mut order.shuffle_style, &styles);
+        ui.end_row();
+
+        ui.label(RichText::new("Shuffled lists that start over").color(P.muted));
+        let rounds = [(false, "A new order each time"), (true, "The same order each time")];
+        ui.add_enabled_ui(order.shuffle_style == ShuffleStyle::Rounds && order.list_end != ListEnd::Stop, |ui| {
+            choice(ui, "same-order", &mut order.same_order_each_round, &rounds);
+        });
+        ui.end_row();
+    });
+    hint(ui, "Looping the track that plays (r, or the player's loop button) comes first. Tracks queued by hand play once, before the list goes on.");
+    if order != shell.settings.play_order {
+        shell.act(Action::SetPlayOrder(order));
+    }
+}
+
+fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, options: &[(T, &str)]) {
+    let shown = options.iter().find(|(v, _)| v == value).map_or("", |(_, name)| *name);
+    egui::ComboBox::from_id_salt(id).selected_text(shown).width(320.0).show_ui(ui, |ui| {
+        for (v, name) in options {
+            ui.selectable_value(value, *v, *name);
+        }
+    });
 }

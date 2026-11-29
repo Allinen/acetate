@@ -431,6 +431,14 @@ impl Controller {
         self.next_changed(&mut state, before);
     }
 
+    /// The choices about looping and shuffling (see `PlayOrder`).
+    pub async fn set_order(&self, order: acetate_core::playback::PlayOrder) {
+        let mut state = self.state.lock().await;
+        let before = self.upcoming(&state);
+        state.queue.set_order(order);
+        self.next_changed(&mut state, before);
+    }
+
     /// Shuffles the rest of the list (not the hand-made queue), or puts it back in its
     /// own order from where playback is.
     pub async fn toggle_shuffle(&self) {
@@ -511,7 +519,7 @@ impl Controller {
         let item = {
             let mut state = self.state.lock().await;
             let q = &mut state.queue;
-            q.play_list(list, list_index, false);
+            q.restore_list(list, list_index, shuffle);
             q.queued = Arc::new(queued);
             if let Some(item) = current_queued {
                 q.current = Some(queue::Current { item, queued: true });
@@ -699,6 +707,8 @@ impl Controller {
                 current_queued: q.current.as_ref().is_some_and(|c| c.queued),
                 list: q.list.clone(),
                 list_index: q.list_index,
+                list_next: q.list_next(),
+                round: q.round_place(),
                 queued: q.queued.clone(),
                 position,
                 at,

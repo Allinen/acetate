@@ -36,6 +36,7 @@ class AcetateApp : Application() {
         model = Model(filesDir.path)
         model.context = this
         model.quality = Quality(this, model)
+        model.playOrder = PlayOrder(this, model)
         // A network coming up may be the way to the server: it's asked at once, not at
         // the probe's next turn.
         getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(
@@ -119,6 +120,7 @@ class Model(dataDir: String) : Listener {
 
     /** Set once the application exists (it needs a context). */
     lateinit var quality: Quality
+    lateinit var playOrder: PlayOrder
 
     fun post(work: () -> Unit) {
         main.post(work)

@@ -115,6 +115,7 @@ pub enum Action {
     SetOutput(Option<String>),
     /// Stream copies at this quality (kbps); None: as the server decides.
     SetStreamQuality(Option<u32>),
+    SetPlayOrder(acetate_core::playback::PlayOrder),
     /// The equalizer: on or off, and each band's gain (dB).
     SetEqualizer(bool, [f32; 10]),
     /// Loop the current track (or stop looping it).
@@ -1101,6 +1102,7 @@ impl App {
         shell.controller.set_volume(shell.settings.volume, shell.settings.muted);
         shell.runtime.block_on(shell.controller.set_quality(shell.settings.stream_kbps));
         shell.controller.set_equalizer(shell.settings.eq_enabled, shell.settings.eq_gains);
+        shell.runtime.block_on(shell.controller.set_order(shell.settings.play_order));
         if let Some(output) = shell.settings.output.clone() {
             let c = shell.controller.clone();
             shell.runtime.spawn(async move { c.set_output(Some(output)).await });
@@ -1375,6 +1377,12 @@ impl App {
                     if let Some(offline) = &self.shell.offline {
                         offline.set_quality(kbps);
                     }
+                }
+                Action::SetPlayOrder(order) => {
+                    self.shell.settings.play_order = order;
+                    self.shell.settings.save(&self.shell.data_dir);
+                    let c = self.shell.controller.clone();
+                    self.shell.runtime.spawn(async move { c.set_order(order).await });
                 }
                 Action::SetEqualizer(enabled, gains) => {
                     // Heard at once; saved a second after the last change, like the volume.

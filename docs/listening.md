@@ -34,6 +34,11 @@ empty line, closes the palette.
 - `Space` play/pause, `Ctrl+←`/`Ctrl+→` previous/next, `Shift+←`/`Shift+→` seek 10 s.
 - `r` loops the current track, `z` shuffles, `m` mutes, `9`/`0` volume.
 - With shuffle on, a Play button starts at a random track of the list; double-clicking a row still starts there.
+- When a list ends it starts over, but a single track played on its own stops after it. Shuffled,
+  every track plays once per round, and each new round gets a new order that never starts with
+  the track that just ended. All of this can be changed in **Settings → Sound → Play order**
+  (start over always, or stop; shuffle fully at random, where a track can come up twice before
+  another comes once; keep the same shuffled order every round). It's kept per device.
 - `Shift+S` stars what's playing. In a list, `s` stars the selected track and `+`/`−` change
   its rating by half a star.
 - `q` queues the selected track at the end; `Shift+Q` queues it first.

@@ -37,7 +37,9 @@ certificate).
   fuzzy search over everything.
 - **Playing:** gapless, with the notification, the lock screen and headset buttons. The queue
   (what you added by hand, then the list you play from) comes back as it was when you reopen
-  the app. Shuffle and repeat-one are on Now playing. Tap an artist's name anywhere to go to
+  the app. Shuffle and repeat-one are on Now playing; whether a list starts over at its end
+  and how shuffle picks are in **Settings → Sound → Play order** (as on the desktop, see
+  [Listening](listening.md)). Tap an artist's name anywhere to go to
   their page; tap a track's title on Now playing for the track's own page.
 - **Stars and ratings** (half stars) on tracks, albums and artists, kept on the server.
   Liked songs is the starred tracks.

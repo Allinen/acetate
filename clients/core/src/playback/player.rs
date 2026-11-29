@@ -239,6 +239,11 @@ impl Player {
         self.change(|s, _| s.repeat = !s.repeat);
     }
 
+    /// The choices about looping and shuffling (see `PlayOrder`).
+    pub fn set_order(&self, order: super::PlayOrder) {
+        self.change(|s, _| s.queue.set_order(order));
+    }
+
     pub fn toggle_shuffle(&self) {
         self.change(|s, _| {
             s.shuffle = !s.shuffle;
@@ -323,7 +328,7 @@ impl Player {
         self.change(|s, out| {
             s.repeat = repeat;
             s.shuffle = shuffle;
-            s.queue.play_list(list, list_index, false);
+            s.queue.restore_list(list, list_index, shuffle);
             s.queue.queued = Arc::new(queued);
             if let Some(item) = current_queued {
                 s.queue.current = Some(queue::Current { item, queued: true });
@@ -548,6 +553,8 @@ impl State {
             current_queued: q.current.as_ref().is_some_and(|c| c.queued),
             list: q.list.clone(),
             list_index: q.list_index,
+            list_next: q.list_next(),
+            round: q.round_place(),
             queued: q.queued.clone(),
             position: self.position,
             at: self.at,
@@ -662,6 +669,7 @@ mod tests {
     #[test]
     fn offline_what_isnt_on_the_device_is_passed_over() {
         let r = rig();
+        r.player.set_order(super::super::PlayOrder { list_end: super::super::ListEnd::Stop, ..Default::default() });
         let notices = Arc::new(Mutex::new(Vec::new()));
         let n = notices.clone();
         r.player.on_notice(Arc::new(move |text| n.lock().unwrap().push(text)));
@@ -688,6 +696,7 @@ mod tests {
     #[test]
     fn a_list_plays_and_the_next_slot_holds_what_follows() {
         let r = rig();
+        r.player.set_order(super::super::PlayOrder { list_end: super::super::ListEnd::Stop, ..Default::default() });
         r.player.play_list(items(&[1, 2, 3]), 0);
         assert_eq!(r.engine.took(), ["play 1 @0", &format!("next 2 {}", path(2))]);
         // The platform went on by itself: 2 plays, 3 is next, then nothing is.
@@ -700,8 +709,24 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_loops_has_its_start_in_the_slot_at_its_end() {
+        let r = rig();
+        r.player.play_list(items(&[1, 2]), 0);
+        r.player.on_transition();
+        assert_eq!(r.engine.took().last().unwrap(), &format!("next 1 {}", path(1)));
+        assert_eq!(r.player.view().next().map(|i| i.title.clone()), Some("1".into()));
+        r.player.on_transition();
+        assert_eq!(current(&r.player), "1");
+        r.engine.took();
+        // A single track stops after it.
+        r.player.play_list(items(&[5]), 0);
+        assert_eq!(r.engine.took(), ["play 5 @0"]);
+    }
+
+    #[test]
     fn next_goes_on_to_what_is_loaded() {
         let r = rig();
+        r.player.set_order(super::super::PlayOrder { list_end: super::super::ListEnd::Stop, ..Default::default() });
         r.player.play_list(items(&[1, 2, 3]), 0);
         r.engine.took();
         r.player.next();

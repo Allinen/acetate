@@ -151,6 +151,25 @@ pub struct SyncState {
     pub artists: u64,
 }
 
+/// What happens when the last track of a list ends (repeat-one off).
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum ListEnd {
+    /// The list starts over; a single track stops after it.
+    LoopUnlessSingle,
+    /// The list starts over, even a single track.
+    Loop,
+    Stop,
+}
+
+/// How shuffle picks what comes next.
+#[derive(Debug, Clone, Copy, uniffi::Enum)]
+pub enum ShuffleStyle {
+    /// Every track once in a random order; looping, another round.
+    Rounds,
+    /// Each next track at random from the whole list (it never ends).
+    Random,
+}
+
 /// What a star or rating is on.
 #[derive(Debug, Clone, Copy, uniffi::Enum)]
 pub enum MarkOn {
@@ -1930,6 +1949,24 @@ impl Playback {
 
     pub fn stop(&self) {
         self.player().stop();
+    }
+
+    /// Looping and shuffling: what happens at the end of a list, how shuffle picks, and
+    /// whether a shuffled list that starts over keeps its order.
+    pub fn set_play_order(&self, list_end: ListEnd, shuffle_style: ShuffleStyle, same_order_each_round: bool) {
+        use acetate_core::playback as p;
+        self.player().set_order(p::PlayOrder {
+            list_end: match list_end {
+                ListEnd::LoopUnlessSingle => p::ListEnd::LoopUnlessSingle,
+                ListEnd::Loop => p::ListEnd::Loop,
+                ListEnd::Stop => p::ListEnd::Stop,
+            },
+            shuffle_style: match shuffle_style {
+                ShuffleStyle::Rounds => p::ShuffleStyle::Rounds,
+                ShuffleStyle::Random => p::ShuffleStyle::Random,
+            },
+            same_order_each_round,
+        });
     }
 
     /// Streams copies at this quality (kbps; none: what the server gives), from the next track.

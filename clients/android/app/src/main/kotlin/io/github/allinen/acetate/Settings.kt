@@ -24,6 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import uniffi.acetate_ffi.ListEnd
+import uniffi.acetate_ffi.ShuffleStyle
 
 /** The settings page's tabs, like the desktop's (Settings, `Ctrl+,`). */
 private enum class SettingsTab(val title: String) {
@@ -65,6 +67,9 @@ private fun SoundTab(model: Model) {
     QualityChoice("On Wi-Fi", q.unmetered, q::chooseUnmetered)
     Spacer(Modifier.height(12.dp))
     QualityChoice("On mobile data", q.metered, q::chooseMetered)
+    Spacer(Modifier.height(20.dp))
+
+    PlayOrderSection(model.playOrder)
     Spacer(Modifier.height(20.dp))
 
     Text(
@@ -112,6 +117,40 @@ fun QualityChoice(title: String, chosen: Int, choose: (Int) -> Unit) {
     }
 }
 
+/** What happens at the end of a list, and how shuffle picks (repeat-one and shuffle are switched on the player). */
+@Composable
+private fun PlayOrderSection(order: PlayOrder) {
+    Text("Play order", style = MaterialTheme.typography.titleSmall)
+    Text("At the end of a list", style = MaterialTheme.typography.labelLarge)
+    Choices(
+        listOf(
+            ListEnd.LOOP_UNLESS_SINGLE to "Start over; a single track stops",
+            ListEnd.LOOP to "Start over, even a single track",
+            ListEnd.STOP to "Stop",
+        ),
+        order.listEnd, order::chooseListEnd,
+    )
+    Text("Shuffle", style = MaterialTheme.typography.labelLarge)
+    Choices(
+        listOf(ShuffleStyle.ROUNDS to "Every track once, then again", ShuffleStyle.RANDOM to "Fully random"),
+        order.shuffleStyle, order::chooseShuffleStyle,
+    )
+    if (order.shuffleStyle == ShuffleStyle.ROUNDS && order.listEnd != ListEnd.STOP) {
+        Text("Shuffled lists that start over", style = MaterialTheme.typography.labelLarge)
+        Choices(listOf(false to "A new order each time", true to "The same order each time"), order.sameOrderEachRound, order::chooseSameOrderEachRound)
+    }
+    Text(
+        "Fully random: a track can come twice before another comes once, and it never ends. Tracks queued by hand play once, before the list goes on.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+@Composable
+private fun <T> Choices(options: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.forEach { (value, name) -> FilterChip(chosen == value, { choose(value) }, { Text(name) }) }
+    }
+}
 
 @Composable
 fun EqualizerSection() {

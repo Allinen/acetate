@@ -72,6 +72,43 @@ pub fn queue_item(catalog: &crate::catalog::Catalog, i: u32) -> QueueItem {
     }
 }
 
+/// What happens when the last track of the list ends (with repeat-one off).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListEnd {
+    /// The list starts over; a list of a single track stops after it.
+    #[default]
+    LoopUnlessSingle,
+    /// The list starts over, even a single track.
+    Loop,
+    /// Playback stops.
+    Stop,
+}
+
+/// How shuffle picks what comes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShuffleStyle {
+    /// A random order with every track once; looping, another round.
+    #[default]
+    Rounds,
+    /// Each next track picked at random from the whole list: one can come twice before
+    /// another comes at all. It never ends.
+    Random,
+}
+
+/// The order things play in: the choices about looping and shuffling (kept by each
+/// device, see the settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PlayOrder {
+    pub list_end: ListEnd,
+    pub shuffle_style: ShuffleStyle,
+    /// A shuffled list that loops plays the same order every round (else a new one each
+    /// round, never starting with the track that just ended).
+    pub same_order_each_round: bool,
+}
+
 /// What the UI needs about playback.
 #[derive(Clone)]
 pub struct PlayerView {
@@ -82,6 +119,12 @@ pub struct PlayerView {
     /// The list played from, and where in it playback is.
     pub list: Arc<Vec<QueueItem>>,
     pub list_index: usize,
+    /// The list's track that plays after the current one (past the end: its start, when
+    /// it loops), queued tracks aside.
+    pub list_next: Option<usize>,
+    /// Where playback is in the list's round, and how many tracks a round has (the list
+    /// can hold the round before and after too). None: shuffled fully at random.
+    pub round: Option<(usize, usize)>,
     /// Tracks queued by hand, next up.
     pub queued: Arc<Vec<QueueItem>>,
     pub position: Duration,
@@ -104,6 +147,8 @@ impl Default for PlayerView {
             current_queued: false,
             list: Arc::default(),
             list_index: 0,
+            list_next: None,
+            round: None,
             queued: Arc::default(),
             position: Duration::ZERO,
             at: Instant::now(),
@@ -127,7 +172,7 @@ impl PlayerView {
         if self.repeat {
             return self.current();
         }
-        self.queued.first().or_else(|| self.list.get(self.list_index + 1))
+        self.queued.first().or_else(|| self.list.get(self.list_next?))
     }
 
     /// The position now, moved on smoothly since the last report while playing.
