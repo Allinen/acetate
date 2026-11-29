@@ -107,6 +107,33 @@ pub async fn lost_songs(State(state): State<AppState>, user: CurrentUser, axum::
     Ok(Json(db::lost_songs::list(&mut tx, q.artist, q.status, q.limit.unwrap_or(200).clamp(1, 1000)).await?))
 }
 
+/// How many proposed lost songs one answer may name: each is an edit with its log entry.
+const ANSWER_LIMIT: usize = 1_000;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerProposed {
+    ids: Vec<Uuid>,
+    /// True: they become lost songs; false: they're taken off (kept).
+    accept: bool,
+    #[serde(default)]
+    reason: String,
+}
+
+/// `POST /api/lost-songs/proposed`, JSON `{"ids": [...], "accept": true, "reason"}`: many
+/// proposed lost songs accepted or taken off at once, each as its page would. Answers
+/// `{"done": [...], "skipped": [...]}`; skipped ones weren't proposed lost songs the user
+/// can see, and are left as they are.
+pub async fn answer_proposed(State(state): State<AppState>, user: CurrentUser, Json(body): Json<AnswerProposed>) -> Result<Json<db::lost_songs::Answered>, AppError> {
+    if body.ids.len() > ANSWER_LIMIT {
+        return Err(AppError::BadRequest(format!("at most {ANSWER_LIMIT} at once")));
+    }
+    let mut tx = state.db(&user).await?;
+    let answered = db::lost_songs::answer_proposed(&mut tx, &body.ids, body.accept, &body.reason).await?;
+    tx.commit().await?;
+    Ok(Json(answered))
+}
+
 /// `GET /api/extras/{id}`.
 pub async fn get(State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>) -> Result<Json<Extra>, AppError> {
     let mut tx = state.db(&user).await?;

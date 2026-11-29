@@ -87,8 +87,12 @@ its page can bring it back). Anything else worth keeping from it, like images, c
 by hand first. **Not this song** settles the flag, and the same pair isn't flagged again.
 (`POST /api/review/{id}/found` does the first.)
 
-Lost songs a tool proposed are listed above the tracks, under *Proposed lost songs*. Each one
-opens its page, where you accept it or take it off.
+Lost songs a tool proposed are listed above the tracks, under *Proposed lost songs*. Mark
+the ones to answer (the filter narrows the list by title or artist, and **Mark all** marks
+what's shown), then **Accept** makes them lost songs and **Take off** takes them off (kept;
+each one's page can bring it back). Each one also opens its page, where you can accept it
+or take it off alone. (`POST /api/lost-songs/proposed`, with `{"ids", "accept"}`, does the
+same for up to 1,000 at a time.)
 
 ## Keys
 

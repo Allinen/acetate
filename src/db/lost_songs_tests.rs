@@ -184,3 +184,25 @@ async fn a_restricted_lost_songs_sources_are_hidden_with_it(_: PgPoolOptions, co
     assert_eq!(db::lookup::sources(&mut tx, &asked).await?[0].owners, json!([{ "kind": "lost_song", "id": id }]));
     Ok(())
 }
+
+#[sqlx::test]
+async fn proposed_lost_songs_are_accepted_or_taken_off_in_bulk(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let proposed = |name: &str| NewLostSong { lost: lost(LostStatus::Proposed), ..song(name, lib.x, vec![]) };
+    let (a, b) = (db::lost_songs::create(&mut tx, &proposed("A"), "").await?.unwrap(), db::lost_songs::create(&mut tx, &proposed("B"), "").await?.unwrap());
+    let known = db::lost_songs::create(&mut tx, &song("Known", lib.x, vec![]), "").await?.unwrap();
+
+    let answered = db::lost_songs::answer_proposed(&mut tx, &[a, known, a, lib.v], true, "bulk").await?;
+    assert_eq!(answered.done, [a]);
+    assert_eq!(answered.skipped.len(), 2);
+    let accepted = db::extras::get(&mut tx, a).await?.unwrap();
+    let facts = accepted.lost.unwrap();
+    assert_eq!((facts.status, facts.artists_shown.as_str(), facts.release_date.as_deref()), (LostStatus::Lost, "X ft. Both", Some("2019-05")));
+
+    let answered = db::lost_songs::answer_proposed(&mut tx, &[b, a], false, "").await?;
+    assert_eq!((answered.done, answered.skipped), (vec![b], vec![a]));
+    assert!(db::extras::get(&mut tx, b).await?.unwrap().hidden);
+    assert_eq!(db::lost_songs::list(&mut tx, None, Some(LostStatus::Proposed), 100).await?.len(), 0);
+    Ok(())
+}

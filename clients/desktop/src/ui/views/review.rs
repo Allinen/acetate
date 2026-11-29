@@ -150,6 +150,7 @@ pub struct Review {
     proposals: super::review_proposal::Proposals,
     /// Tracks that may be lost songs.
     lost_found: super::review_lost::LostFound,
+    proposed_lost: super::review_lost::ProposedLost,
     /// Tools' proposals about whose an account is.
     accounts: super::review_accounts::AccountProposals,
 }
@@ -279,7 +280,7 @@ impl Review {
             }
         });
         ui.add_space(4.0);
-        super::review_lost::proposed(ui, shell, catalog);
+        self.proposed_lost.show(ui, shell, catalog);
         self.accounts.show(ui, shell);
         if self.showing_unlinked {
             ui.add_space(6.0);

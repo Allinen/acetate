@@ -125,6 +125,51 @@ pub async fn list(conn: &mut PgConnection, artist: Option<Uuid>, status: Option<
     Ok(super::extras::get_many(conn, &ids).await?)
 }
 
+/// What became of lost songs a tool proposed, answered in bulk.
+#[derive(Debug, Default, Serialize)]
+pub struct Answered {
+    /// Accepted (now `lost`) or taken off.
+    pub done: Vec<Uuid>,
+    /// Not a proposed lost song the user can see (answered already, taken off, merged away,
+    /// or not one at all): left as they are.
+    pub skipped: Vec<Uuid>,
+}
+
+/// Answers proposed lost songs: `accept` makes each a lost song (status `lost`, the rest of
+/// what's known kept), else each is taken off (kept). Each is logged as one answered by
+/// itself, with `reason`. Ids named twice count once.
+pub async fn answer_proposed(conn: &mut PgConnection, ids: &[Uuid], accept: bool, reason: &str) -> anyhow::Result<Answered> {
+    let mut answered = Answered::default();
+    let mut seen = std::collections::HashSet::new();
+    for &id in ids {
+        if !seen.insert(id) {
+            continue;
+        }
+        let row: Option<(String, String, String, String, serde_json::Value)> = sqlx::query_as(
+            "SELECT name, kind, description, source, lost FROM extras
+             WHERE id = $1 AND kind = 'lost_song' AND hidden_at IS NULL AND merged_into IS NULL
+               AND lost ->> 'status' = 'proposed'
+             FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((name, kind, description, source, lost)) = row else {
+            answered.skipped.push(id);
+            continue;
+        };
+        if accept {
+            let mut lost: Lost = serde_json::from_value(lost)?;
+            lost.status = LostStatus::Lost;
+            super::extras::edit(conn, id, &name, &kind, &About { description, source }, Some(&lost), reason).await?;
+        } else {
+            super::extras::set_hidden(conn, id, true, reason).await?;
+        }
+        answered.done.push(id);
+    }
+    Ok(answered)
+}
+
 #[derive(Debug, Serialize)]
 pub struct Found {
     pub track_id: Uuid,
