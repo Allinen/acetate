@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM sources WHERE (artist_id IS NOT NULL OR grouping_id IS NOT NULL)\n                          AND platform = $1 AND external_id = $2 AND trashed_at IS NULL) AS \"held!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "held!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c4da1ffed6746d780a9a77d2c64c2f43c2fad3cac28474fe4eb054eb74f3974d"
+}

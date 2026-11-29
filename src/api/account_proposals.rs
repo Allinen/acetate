@@ -27,6 +27,16 @@ pub struct Propose {
 /// answers `{"added": bool}` (false: an open proposal with the same key is there already).
 /// 400 when it doesn't fit the library (the artist doesn't hold an account it would move…).
 pub async fn propose(State(state): State<AppState>, user: CurrentUser, Path(artist): Path<Uuid>, Json(body): Json<Propose>) -> Result<Json<serde_json::Value>, AppError> {
+    proposed(state, user, Some(artist), body).await
+}
+
+/// `POST /api/account-proposals`, JSON as above: a proposal on no artist, which is a
+/// `group` (an account nobody holds goes to a grouping).
+pub async fn propose_unheld(State(state): State<AppState>, user: CurrentUser, Json(body): Json<Propose>) -> Result<Json<serde_json::Value>, AppError> {
+    proposed(state, user, None, body).await
+}
+
+async fn proposed(state: AppState, user: CurrentUser, artist: Option<Uuid>, body: Propose) -> Result<Json<serde_json::Value>, AppError> {
     let mut tx = state.db(&user).await?;
     let added = db::account_proposals::propose(&mut tx, artist, &body.proposal).await?;
     if body.preview {

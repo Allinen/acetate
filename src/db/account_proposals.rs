@@ -1,5 +1,5 @@
-//! Account proposals (migration 0074): a tool's suggestion about whose a platform account is,
-//! for a person to adopt or reject on the Review page. Nothing changes until it's adopted;
+//! Account proposals (migrations 0074, 0075): a tool's suggestion about whose a platform
+//! account is, for a person to adopt or reject on the Review page. Nothing changes until it's adopted;
 //! adopting it is the same source and grouping changes a person could make by hand, in one
 //! transaction, as the user adopting it.
 
@@ -12,7 +12,8 @@ use super::review::Evidence;
 use super::revisions::EditRejected;
 use crate::model::sources::{self, Kind, NewSource, SourceOwner, ValidSource};
 
-/// What a tool proposes about one account on one artist (`account_proposals.proposal`).
+/// What a tool proposes about one account, on one artist or (`group`) on none
+/// (`account_proposals.proposal`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
@@ -26,10 +27,11 @@ pub struct Proposal {
     pub platform: String,
     pub data: serde_json::Value,
     pub change: Change,
-    /// For `move`: where the account goes.
+    /// For `move` and `group`: where the account goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Target>,
-    /// For a `move` to a grouping: the tracks that came from the account, to go in it.
+    /// For a `move` to a grouping, or a `group`: the tracks that came from the account, to go
+    /// in it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tracks: Vec<Uuid>,
     /// Why, in a sentence or two.
@@ -47,9 +49,13 @@ pub enum Change {
     /// The artist holds the account but it isn't its own: it goes to the trash there, and
     /// to `to`.
     Move,
+    /// Nobody holds the account, and it's a reposter's, a label's or a collective's: it
+    /// goes to the grouping `to` (a new one, or one there already), so that ingest puts its
+    /// songs there. Proposed on no artist.
+    Group,
 }
 
-/// Where a moved account goes: exactly one of these.
+/// Where a moved (or grouped) account goes: exactly one of these (a grouping, for `group`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
@@ -96,9 +102,21 @@ async fn held(conn: &mut PgConnection, artist: Uuid, source: &ValidSource) -> sq
     .await
 }
 
+/// Whether an artist or a grouping holds the account (not in the trash).
+async fn held_by_anyone(conn: &mut PgConnection, source: &ValidSource) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM sources WHERE (artist_id IS NOT NULL OR grouping_id IS NOT NULL)
+                          AND platform = $1 AND external_id = $2 AND trashed_at IS NULL) AS "held!""#,
+        source.platform,
+        source.external_id
+    )
+    .fetch_one(conn)
+    .await
+}
+
 /// Checks the proposal against the library as it is now (what `propose` stores, and
-/// `adopt` checks again).
-async fn check(conn: &mut PgConnection, artist: Uuid, proposal: &Proposal) -> anyhow::Result<(ValidSource, Option<Uuid>)> {
+/// `adopt` checks again). `artist`: the one it's on (none for `group`).
+async fn check(conn: &mut PgConnection, artist: Option<Uuid>, proposal: &Proposal) -> anyhow::Result<(ValidSource, Option<Uuid>)> {
     if proposal.key.trim().is_empty() || proposal.key.len() > 200 {
         return Err(invalid("`key` is 1–200 characters"));
     }
@@ -106,10 +124,21 @@ async fn check(conn: &mut PgConnection, artist: Uuid, proposal: &Proposal) -> an
         return Err(invalid("`agent` names who proposed it"));
     }
     let source = account(proposal)?;
-    if !super::sources::owner_exists(conn, SourceOwner::Artist(artist)).await? {
+    let artist = match (proposal.change, artist) {
+        (Change::Group, None) => None,
+        (Change::Group, Some(_)) => return Err(invalid("`group` is about an account no artist holds: it's proposed on no artist")),
+        (_, None) => return Err(invalid("`add` and `move` are about an artist's account: proposed on that artist")),
+        (_, Some(artist)) => Some(artist),
+    };
+    if let Some(artist) = artist
+        && !super::sources::owner_exists(conn, SourceOwner::Artist(artist)).await?
+    {
         return Err(EditRejected::NotFound("artist").into());
     }
-    let holding = held(conn, artist, &source).await?;
+    let holding = match artist {
+        Some(artist) => held(conn, artist, &source).await?,
+        None => None,
+    };
     match proposal.change {
         Change::Add => {
             if holding.is_some() {
@@ -126,7 +155,7 @@ async fn check(conn: &mut PgConnection, artist: Uuid, proposal: &Proposal) -> an
             let to = proposal.to.as_ref().ok_or_else(|| invalid("`move` needs `to`"))?;
             match (to.artist_id, to.grouping_id, &to.new_grouping) {
                 (Some(other), None, None) => {
-                    if other == artist {
+                    if Some(other) == artist {
                         return Err(invalid("`to` is the same artist"));
                     }
                     if !super::sources::owner_exists(conn, SourceOwner::Artist(other)).await? {
@@ -144,22 +173,37 @@ async fn check(conn: &mut PgConnection, artist: Uuid, proposal: &Proposal) -> an
                 (None, None, Some(new)) => super::groupings::check(&new.kind, &new.name)?,
                 _ => return Err(invalid("`to` is one of `artist_id`, `grouping_id`, `new_grouping`")),
             }
-            let tracks: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM tracks WHERE id = ANY($1)"#, &proposal.tracks).fetch_one(&mut *conn).await?;
-            if tracks != proposal.tracks.len() as i64 {
-                return Err(invalid("some of `tracks` aren't tracks (or listed twice)"));
+        }
+        Change::Group => {
+            if held_by_anyone(conn, &source).await? {
+                return Err(invalid("an artist or a grouping holds the account now"));
+            }
+            let to = proposal.to.as_ref().ok_or_else(|| invalid("`group` needs `to`"))?;
+            match (to.artist_id, to.grouping_id, &to.new_grouping) {
+                (None, Some(grouping), None) => {
+                    if !super::sources::owner_exists(conn, SourceOwner::Grouping(grouping)).await? {
+                        return Err(EditRejected::NotFound("grouping").into());
+                    }
+                }
+                (None, None, Some(new)) => super::groupings::check(&new.kind, &new.name)?,
+                _ => return Err(invalid("`group`'s `to` is one of `grouping_id`, `new_grouping`")),
             }
         }
+    }
+    let tracks: i64 = sqlx::query_scalar!(r#"SELECT count(*) AS "n!" FROM tracks WHERE id = ANY($1)"#, &proposal.tracks).fetch_one(&mut *conn).await?;
+    if tracks != proposal.tracks.len() as i64 {
+        return Err(invalid("some of `tracks` aren't tracks (or listed twice)"));
     }
     Ok((source, holding))
 }
 
-/// Stores a proposal on `artist`, unless it has an open one with the same key. Checked
-/// first. Returns whether it was added.
-pub async fn propose(conn: &mut PgConnection, artist: Uuid, proposal: &Proposal) -> anyhow::Result<bool> {
+/// Stores a proposal on `artist` (none: a `group`), unless one with the same key is open
+/// there. Checked first. Returns whether it was added.
+pub async fn propose(conn: &mut PgConnection, artist: Option<Uuid>, proposal: &Proposal) -> anyhow::Result<bool> {
     let (source, _) = check(conn, artist, proposal).await?;
     let added = sqlx::query!(
         "INSERT INTO account_proposals (artist_id, platform, account, proposal) VALUES ($1, $2, $3, $4)
-         ON CONFLICT (artist_id, (proposal ->> 'key')) WHERE resolved_at IS NULL DO NOTHING",
+         ON CONFLICT ((COALESCE(artist_id, '00000000-0000-0000-0000-000000000000'::uuid)), (proposal ->> 'key')) WHERE resolved_at IS NULL DO NOTHING",
         artist,
         source.platform,
         source.external_id,
@@ -174,8 +218,9 @@ pub async fn propose(conn: &mut PgConnection, artist: Uuid, proposal: &Proposal)
 #[derive(Debug, Serialize)]
 pub struct Listed {
     pub id: Uuid,
-    pub artist_id: Uuid,
-    pub artist_name: String,
+    /// None for a `group`: about an account no artist holds.
+    pub artist_id: Option<Uuid>,
+    pub artist_name: Option<String>,
     pub platform: String,
     pub account: String,
     pub proposal: serde_json::Value,
@@ -202,11 +247,11 @@ pub async fn list(conn: &mut PgConnection, filter: &Filter<'_>, limit: i64) -> s
     sqlx::query_as!(
         Listed,
         r#"
-        SELECT p.id, p.artist_id, a.name AS artist_name, p.platform, p.account, p.proposal,
+        SELECT p.id, p.artist_id AS "artist_id?", a.name AS "artist_name?", p.platform, p.account, p.proposal,
                COALESCE(ta.name, tg.name) AS to_name,
                p.created_at, p.resolved_at, u.username AS "resolved_by?", p.resolution
         FROM account_proposals p
-        JOIN artists a ON a.id = p.artist_id
+        LEFT JOIN artists a ON a.id = p.artist_id
         LEFT JOIN artists ta ON ta.id = (p.proposal #>> '{to,artist_id}')::uuid
         LEFT JOIN groupings tg ON tg.id = (p.proposal #>> '{to,grouping_id}')::uuid
         LEFT JOIN users u ON u.id = p.resolved_by
@@ -240,21 +285,24 @@ pub struct Adopted {
 /// when the library has changed so that it no longer fits (the account already moved,
 /// say): then it stays open, to reject.
 pub async fn adopt(conn: &mut PgConnection, id: Uuid) -> anyhow::Result<Adopted> {
-    let row = sqlx::query!("SELECT artist_id, proposal FROM account_proposals WHERE id = $1 AND resolved_at IS NULL FOR UPDATE", id)
+    let row = sqlx::query!(r#"SELECT artist_id AS "artist_id?", proposal FROM account_proposals WHERE id = $1 AND resolved_at IS NULL FOR UPDATE"#, id)
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(EditRejected::NotFound("open account proposal"))?;
     let proposal: Proposal = serde_json::from_value(row.proposal)?;
     let (source, holding) = check(conn, row.artist_id, &proposal).await?;
+    let artist = || row.artist_id.ok_or_else(|| anyhow::anyhow!("account proposal {id} has no artist"));
     let reason = format!("adopted {}'s account proposal: {}", proposal.agent, proposal.reason);
     let mut adopted = Adopted { id, grouping_id: None, tracks_added: 0 };
     match proposal.change {
         Change::Add => {
-            super::sources::add_snapshot(conn, SourceOwner::Artist(row.artist_id), &source).await?;
+            super::sources::add_snapshot(conn, SourceOwner::Artist(artist()?), &source).await?;
         }
-        Change::Move => {
-            let from = holding.expect("checked: a move's artist holds the account");
-            super::sources::trash(conn, from).await?;
+        Change::Move | Change::Group => {
+            if proposal.change == Change::Move {
+                let from = holding.expect("checked: a move's artist holds the account");
+                super::sources::trash(conn, from).await?;
+            }
             let to = proposal.to.clone().unwrap_or_default();
             if let Some(artist) = to.artist_id {
                 super::sources::add_snapshot(conn, SourceOwner::Artist(artist), &source).await?;
@@ -267,7 +315,7 @@ pub async fn adopt(conn: &mut PgConnection, id: Uuid) -> anyhow::Result<Adopted>
                         Some(&existing) => existing,
                         None => super::groupings::create(conn, &new.kind, &new.name, "", &reason).await?,
                     },
-                    (None, None) => unreachable!("checked: a move has a target"),
+                    (None, None) => unreachable!("checked: a move or a group has a target"),
                 };
                 super::sources::add_snapshot(conn, SourceOwner::Grouping(grouping), &source).await?;
                 let changed = super::groupings::add(conn, grouping, &proposal.tracks, &[], &reason).await?;

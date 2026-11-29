@@ -170,8 +170,9 @@ class _Client:
     def _add_artist_source(self, artist_id: str, source: dict[str, Any]) -> _Operation[dict[str, Any]]:
         return (yield _Call("POST", f"/api/artists/{artist_id}/sources", json_body=source))
 
-    def _propose_account(self, artist_id: str, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
-        return (yield _Call("POST", f"/api/artists/{artist_id}/account-proposals", json_body={"proposal": proposal, "preview": preview}))
+    def _propose_account(self, artist_id: str | None, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
+        path = "/api/account-proposals" if artist_id is None else f"/api/artists/{artist_id}/account-proposals"
+        return (yield _Call("POST", path, json_body={"proposal": proposal, "preview": preview}))
 
     def _account_proposals(self, resolved: bool, artist_id: str | None, platform: str | None, account: str | None) -> _Operation[list[dict[str, Any]]]:
         params = {"resolved": "true" if resolved else None, "artist": artist_id, "platform": platform, "account": account, "limit": 1000}
@@ -477,12 +478,14 @@ class Acetate(_Client):
         Answers as `edit_tracks`."""
         return self.edit_tracks({"tracks": [{"track_id": track_id, "flags": {"add": [{"proposal": proposal}]}}]}, preview=preview)
 
-    def propose_account(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+    def propose_account(self, artist_id: str | None, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """Proposes something about one of an artist's accounts for a person to adopt or
         reject on the Review page: that an account is the artist's own (`"change": "add"`),
         or that one it holds isn't and goes elsewhere (`"move"`, `"to"`: `{"artist_id"}`,
         `{"grouping_id"}` or `{"new_grouping": {"kind", "name"}}`, with the `tracks` that came
-        from it). `proposal`: `{"key", "agent", "job_id"?, "platform", "data", "change", "to"?,
+        from it). With `artist_id` None, about an account nobody holds: `"group"` puts it in a
+        grouping (`"to"`: `{"grouping_id"}` or `{"new_grouping"}`), so ingest files its songs
+        there. `proposal`: `{"key", "agent", "job_id"?, "platform", "data", "change", "to"?,
         "tracks"?, "reason", "evidence"?}` (see the server's `db::account_proposals::Proposal`).
         Answers `{"added": bool}`: false if one with the same key is open."""
         return self._run(self._propose_account(artist_id, proposal, preview))
@@ -721,7 +724,7 @@ class AsyncAcetate(_Client):
         """As `Acetate.propose`."""
         return await self.edit_tracks({"tracks": [{"track_id": track_id, "flags": {"add": [{"proposal": proposal}]}}]}, preview=preview)
 
-    async def propose_account(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+    async def propose_account(self, artist_id: str | None, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """As `Acetate.propose_account`."""
         return await self._run(self._propose_account(artist_id, proposal, preview))
 

@@ -261,7 +261,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/review/resolve", require(&[EditMetadata], post(review::resolve_many)))
         .route("/api/review/ambiguous", require(&[EditMetadata], post(review::settle_ambiguous)))
         .route("/api/review/merge-duplicates", require(&[EditMetadata], post(review::merge_duplicates)))
-        .route("/api/account-proposals", require(&[EditMetadata], get(account_proposals::list)))
+        .route("/api/account-proposals", require(&[EditMetadata], get(account_proposals::list)).merge(require(&[EditMetadata, EditSources], post(account_proposals::propose_unheld))))
         .route("/api/account-proposals/adopt", require(&[EditMetadata, EditSources], post(account_proposals::adopt_many)))
         .route("/api/account-proposals/{id}/adopt", require(&[EditMetadata, EditSources], post(account_proposals::adopt)))
         .route("/api/account-proposals/{id}/resolve", require(&[EditMetadata], post(account_proposals::resolve)))

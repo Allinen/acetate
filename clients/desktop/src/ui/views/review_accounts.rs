@@ -1,7 +1,8 @@
 //! Account proposals on the Review page: a tool's suggestions about whose a platform account
 //! is (`GET /api/account-proposals`). Either an account is an artist's own and goes on it, or
 //! an account an artist holds isn't its own (a reposter's, a label's…) and moves: off the
-//! artist, onto the right artist or a grouping, with the tracks that came from it. Folded
+//! artist, onto the right artist or a grouping, with the tracks that came from it; or an
+//! account nobody holds is a reposter's (a label's…) and goes to a grouping of its own. Folded
 //! under a heading above the tracks; each says why, with what the tool found. Adopt makes the
 //! change as you (`POST /api/account-proposals/{id}/adopt`); Reject settles it with a reason,
 //! which the tool reads back before proposing about the account again.
@@ -55,20 +56,19 @@ fn account_link(item: &Value) -> (String, Option<String>) {
 /// What adopting it does, in words.
 fn change(item: &Value) -> String {
     let proposal = item.get("proposal").cloned().unwrap_or_default();
+    let tracks = proposal.get("tracks").and_then(Value::as_array).map_or(0, Vec::len);
+    let with = if tracks > 0 { format!(", with the {tracks} tracks that came from it") } else { String::new() };
+    let to = if let Some(name) = text(item, &["to_name"]) {
+        format!("“{name}”")
+    } else if let Some(new) = proposal.pointer("/to/new_grouping") {
+        format!("a new {} grouping “{}”", text(new, &["kind"]).unwrap_or("?"), text(new, &["name"]).unwrap_or("?"))
+    } else {
+        "somewhere you can't see".into()
+    };
     match text(&proposal, &["change"]) {
         Some("add") => "is its own account: add it".into(),
-        Some("move") => {
-            let tracks = proposal.get("tracks").and_then(Value::as_array).map_or(0, Vec::len);
-            let with = if tracks > 0 { format!(", with the {tracks} tracks that came from it") } else { String::new() };
-            let to = if let Some(name) = text(item, &["to_name"]) {
-                format!("“{name}”")
-            } else if let Some(new) = proposal.pointer("/to/new_grouping") {
-                format!("a new {} grouping “{}”", text(new, &["kind"]).unwrap_or("?"), text(new, &["name"]).unwrap_or("?"))
-            } else {
-                "somewhere you can't see".into()
-            };
-            format!("isn't its own: move it to {to}{with}")
-        }
+        Some("move") => format!("isn't its own: move it to {to}{with}"),
+        Some("group") => format!("is nobody's in the library: put it in {to}{with}"),
         _ => "?".into(),
     }
 }
@@ -143,15 +143,18 @@ impl AccountProposals {
     }
 
     fn row(&mut self, ui: &mut egui::Ui, shell: &mut Shell, item: &Value, id: Uuid, busy: bool) {
-        let artist = text(item, &["artist_name"]).unwrap_or("?").to_string();
+        // None: a proposal about an account no artist holds (`group`).
+        let artist = text(item, &["artist_name"]).map(str::to_string);
         let artist_id = text(item, &["artist_id"]).and_then(|s| s.parse::<Uuid>().ok());
         let (account, url) = account_link(item);
         ui.horizontal_wrapped(|ui| {
-            let name = ui.add(egui::Label::new(RichText::new(artist).font(font(13.5, semibold())).color(P.accent)).sense(Sense::click()));
-            if let Some(artist_id) = artist_id
-                && name.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Its page").clicked()
-            {
-                shell.act(Action::Go(Page::Artist(artist_id)));
+            if let Some(artist) = artist {
+                let name = ui.add(egui::Label::new(RichText::new(artist).font(font(13.5, semibold())).color(P.accent)).sense(Sense::click()));
+                if let Some(artist_id) = artist_id
+                    && name.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Its page").clicked()
+                {
+                    shell.act(Action::Go(Page::Artist(artist_id)));
+                }
             }
             match &url {
                 Some(url) => {

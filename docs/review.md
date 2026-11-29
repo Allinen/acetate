@@ -70,6 +70,9 @@ in the grouping instead of crediting its name, and flags them *reposted*.
 Tools send them to `POST /api/artists/{id}/account-proposals`
 `{"proposal": {key, agent, job_id?, platform, data, change: "add" | "move", to?, tracks?, reason, evidence?}, "preview"?}`.
 For a move, `to` is `{"artist_id"}`, `{"grouping_id"}` or `{"new_grouping": {kind, name}}`.
+An account nobody in the library holds yet (a reposter's, judged from its uploads) is
+proposed on no artist, to `POST /api/account-proposals`, with `change: "group"` and `to`
+a grouping: adopting it puts the account there, so its songs are flagged when ingested.
 An artist has at most one open proposal per `key`. `GET /api/account-proposals`
 (`?resolved=true`, `&artist=`, `&platform=&account=`) lists them,
 `POST /api/account-proposals/{id}/adopt` and `POST /api/account-proposals/adopt`

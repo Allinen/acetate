@@ -58,11 +58,11 @@ async fn an_own_account_is_added_once_adopted(_: PgPoolOptions, connect: PgConne
     let lib = setup(connect).await?;
     let own = proposal("own:555", 555, Change::Add, None, Vec::new());
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
-    assert!(db::account_proposals::propose(&mut tx, lib.both, &own).await?);
-    assert!(!db::account_proposals::propose(&mut tx, lib.both, &own).await?, "the same key again: nothing new");
+    assert!(db::account_proposals::propose(&mut tx, Some(lib.both), &own).await?);
+    assert!(!db::account_proposals::propose(&mut tx, Some(lib.both), &own).await?, "the same key again: nothing new");
     let listed = db::account_proposals::list(&mut tx, &Filter::default(), 10).await?;
     assert_eq!(listed.len(), 1);
-    assert_eq!((listed[0].artist_name.as_str(), listed[0].account.as_str()), ("Both", "555"));
+    assert_eq!((listed[0].artist_name.as_deref().unwrap_or_default(), listed[0].account.as_str()), ("Both", "555"));
     tx.commit().await?;
     assert!(holders(&lib, 555).await?.is_empty(), "nothing changes until it's adopted");
 
@@ -79,7 +79,7 @@ async fn an_own_account_is_added_once_adopted(_: PgPoolOptions, connect: PgConne
 
     // It's the artist's now: proposing it again doesn't fit.
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
-    let again = db::account_proposals::propose(&mut tx, lib.both, &proposal("own:555:again", 555, Change::Add, None, Vec::new())).await;
+    let again = db::account_proposals::propose(&mut tx, Some(lib.both), &proposal("own:555:again", 555, Change::Add, None, Vec::new())).await;
     assert!(again.unwrap_err().to_string().contains("has the account already"));
     Ok(())
 }
@@ -92,7 +92,7 @@ async fn a_reposters_account_moves_to_a_grouping_of_its_own_with_its_tracks(_: P
     let moved = proposal("reposter:573", 573, Change::Move, Some(to.clone()), vec![lib.v, lib.o]);
 
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
-    assert!(db::account_proposals::propose(&mut tx, lib.both, &moved).await?);
+    assert!(db::account_proposals::propose(&mut tx, Some(lib.both), &moved).await?);
     let id = db::account_proposals::list(&mut tx, &Filter::default(), 10).await?[0].id;
     let adopted = db::account_proposals::adopt(&mut tx, id).await?;
     tx.commit().await?;
@@ -116,7 +116,7 @@ async fn a_reposters_account_moves_to_a_grouping_of_its_own_with_its_tracks(_: P
     // second one.
     hold(&lib, lib.x, 573).await?;
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
-    assert!(db::account_proposals::propose(&mut tx, lib.x, &proposal("reposter:573", 573, Change::Move, Some(to), vec![lib.h])).await?);
+    assert!(db::account_proposals::propose(&mut tx, Some(lib.x), &proposal("reposter:573", 573, Change::Move, Some(to), vec![lib.h])).await?);
     let id = db::account_proposals::list(&mut tx, &Filter { artist: Some(lib.x), ..Default::default() }, 10).await?[0].id;
     let again = db::account_proposals::adopt(&mut tx, id).await?;
     tx.commit().await?;
@@ -132,8 +132,8 @@ async fn an_account_that_moved_since_is_refused_and_stays_open(_: PgPoolOptions,
     hold(&lib, lib.x, 42).await?;
     let to_both = Target { artist_id: Some(lib.both), ..Default::default() };
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
-    assert!(db::account_proposals::propose(&mut tx, lib.x, &proposal("own:42:both", 42, Change::Move, Some(to_both.clone()), Vec::new())).await?);
-    assert!(db::account_proposals::propose(&mut tx, lib.x, &proposal("own:42:both:copy", 42, Change::Move, Some(to_both), Vec::new())).await?);
+    assert!(db::account_proposals::propose(&mut tx, Some(lib.x), &proposal("own:42:both", 42, Change::Move, Some(to_both.clone()), Vec::new())).await?);
+    assert!(db::account_proposals::propose(&mut tx, Some(lib.x), &proposal("own:42:both:copy", 42, Change::Move, Some(to_both), Vec::new())).await?);
     let ids: Vec<Uuid> = db::account_proposals::list(&mut tx, &Filter::default(), 10).await?.into_iter().map(|p| p.id).collect();
     let done = db::account_proposals::adopt_many(&mut tx, &ids).await?;
     tx.commit().await?;
@@ -158,10 +158,10 @@ async fn a_rejection_keeps_why_and_proposals_are_checked(_: PgPoolOptions, conne
         (proposal("k", 7, Change::Move, Some(Target { artist_id: Some(lib.x), ..Default::default() }), vec![lib.v]), "`tracks` go with"),
         (proposal("k", 9, Change::Add, None, vec![lib.v]), "takes no"),
     ] {
-        let err = db::account_proposals::propose(&mut tx, lib.both, &bad).await.unwrap_err();
+        let err = db::account_proposals::propose(&mut tx, Some(lib.both), &bad).await.unwrap_err();
         assert!(err.to_string().contains(why), "{err} (wanted {why})");
     }
-    assert!(db::account_proposals::propose(&mut tx, lib.both, &proposal("label:7", 7, Change::Move, Some(Target { new_grouping: Some(NewGrouping { kind: "label".into(), name: "Half Full Records".into() }), ..Default::default() }), Vec::new())).await?);
+    assert!(db::account_proposals::propose(&mut tx, Some(lib.both), &proposal("label:7", 7, Change::Move, Some(Target { new_grouping: Some(NewGrouping { kind: "label".into(), name: "Half Full Records".into() }), ..Default::default() }), Vec::new())).await?);
     let id = db::account_proposals::list(&mut tx, &Filter::default(), 10).await?[0].id;
     assert!(db::account_proposals::resolve(&mut tx, id, "it's the artist's own label, run by them").await?);
     assert!(!db::account_proposals::resolve(&mut tx, id, "again").await?, "settled already");
@@ -170,5 +170,75 @@ async fn a_rejection_keeps_why_and_proposals_are_checked(_: PgPoolOptions, conne
     assert_eq!(settled.len(), 1);
     assert_eq!((settled[0].resolution.as_str(), settled[0].resolved_by.as_deref()), ("it's the artist's own label, run by them", Some("alice")));
     assert_eq!(holders(&lib, 7).await?, [("artist".to_string(), lib.both)], "rejected: nothing moved");
+    Ok(())
+}
+
+/// An account nobody holds (a reposter's, judged before any of its songs were ingested):
+/// proposed on no artist, adopted as a grouping holding it (a new one, or one named), so
+/// ingest files its songs there; refused once an artist or a grouping holds it.
+#[sqlx::test]
+async fn an_account_nobody_holds_goes_to_a_grouping(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let new = Target { new_grouping: Some(NewGrouping { kind: "reposter".into(), name: "Some Archive".into() }), ..Default::default() };
+    let grouped = proposal("group:777", 777, Change::Group, Some(new.clone()), Vec::new());
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    for (artist, bad, why) in [
+        (Some(lib.both), grouped.clone(), "proposed on no artist"),
+        (None, proposal("own:777", 777, Change::Add, None, Vec::new()), "proposed on that artist"),
+        (None, proposal("group:777:x", 777, Change::Group, Some(Target { artist_id: Some(lib.x), ..Default::default() }), Vec::new()), "`grouping_id`, `new_grouping`"),
+        (None, proposal("group:777:none", 777, Change::Group, None, Vec::new()), "needs `to`"),
+    ] {
+        let err = db::account_proposals::propose(&mut tx, artist, &bad).await.unwrap_err().to_string();
+        assert!(err.contains(why), "{}: {err}", bad.key);
+    }
+    assert!(db::account_proposals::propose(&mut tx, None, &grouped).await?);
+    assert!(!db::account_proposals::propose(&mut tx, None, &grouped).await?, "the same key again: nothing new");
+    // The same key on an artist is another proposal.
+    hold(&lib, lib.x, 778).await?;
+    let on_x = proposal("group:777", 778, Change::Move, Some(new), Vec::new());
+    assert!(db::account_proposals::propose(&mut tx, Some(lib.x), &on_x).await?);
+    tx.commit().await?;
+
+    // Seen by anyone who may list them (it's about no artist); Carol can't see H, but this
+    // isn't about H.
+    let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
+    let listed = db::account_proposals::list(&mut tx, &Filter { account: Some(("soundcloud", "777")), ..Default::default() }, 10).await?;
+    tx.rollback().await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].artist_id, listed[0].artist_name.as_deref()), (None, None));
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let adopted = db::account_proposals::adopt(&mut tx, listed[0].id).await?;
+    tx.commit().await?;
+    let grouping = adopted.grouping_id.expect("a grouping was made");
+    assert_eq!(holders(&lib, 777).await?, [("grouping".to_string(), grouping)]);
+    let (kind, name): (String, String) = sqlx::query_as("SELECT kind, name FROM groupings WHERE id = $1").bind(grouping).fetch_one(&lib.owner).await?;
+    assert_eq!((kind.as_str(), name.as_str()), ("reposter", "Some Archive"));
+
+    // Into a grouping named, with the tracks that came from it.
+    let to_it = Target { grouping_id: Some(grouping), ..Default::default() };
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    assert!(db::account_proposals::propose(&mut tx, None, &proposal("group:779", 779, Change::Group, Some(to_it.clone()), vec![lib.o])).await?);
+    let id = db::account_proposals::list(&mut tx, &Filter { account: Some(("soundcloud", "779")), ..Default::default() }, 10).await?[0].id;
+    let adopted = db::account_proposals::adopt(&mut tx, id).await?;
+    tx.commit().await?;
+    assert_eq!((adopted.grouping_id, adopted.tracks_added), (Some(grouping), 1));
+    assert_eq!(holders(&lib, 779).await?, [("grouping".to_string(), grouping)]);
+
+    // Held since it was proposed (by an artist here): refused, and left open.
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    assert!(db::account_proposals::propose(&mut tx, None, &proposal("group:780", 780, Change::Group, Some(to_it.clone()), Vec::new())).await?);
+    tx.commit().await?;
+    hold(&lib, lib.both, 780).await?;
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let id = db::account_proposals::list(&mut tx, &Filter { account: Some(("soundcloud", "780")), ..Default::default() }, 10).await?[0].id;
+    let err = db::account_proposals::adopt(&mut tx, id).await.unwrap_err().to_string();
+    assert!(err.contains("holds the account now"), "{err}");
+    tx.rollback().await?;
+    // And so is a new one, once a grouping holds the account.
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let err = db::account_proposals::propose(&mut tx, None, &proposal("group:777:again", 777, Change::Group, Some(to_it), Vec::new())).await.unwrap_err().to_string();
+    assert!(err.contains("holds the account now"), "{err}");
     Ok(())
 }

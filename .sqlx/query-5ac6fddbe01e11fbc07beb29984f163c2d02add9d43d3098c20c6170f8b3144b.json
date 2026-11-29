@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT p.id, p.artist_id, a.name AS artist_name, p.platform, p.account, p.proposal,\n               COALESCE(ta.name, tg.name) AS to_name,\n               p.created_at, p.resolved_at, u.username AS \"resolved_by?\", p.resolution\n        FROM account_proposals p\n        JOIN artists a ON a.id = p.artist_id\n        LEFT JOIN artists ta ON ta.id = (p.proposal #>> '{to,artist_id}')::uuid\n        LEFT JOIN groupings tg ON tg.id = (p.proposal #>> '{to,grouping_id}')::uuid\n        LEFT JOIN users u ON u.id = p.resolved_by\n        WHERE (p.resolved_at IS NOT NULL) = $1\n          AND ($2::uuid IS NULL OR p.artist_id = $2)\n          AND ($3::text IS NULL OR (p.platform = $3 AND p.account = $4))\n        ORDER BY p.id DESC\n        LIMIT $5\n        ",
+  "query": "\n        SELECT p.id, p.artist_id AS \"artist_id?\", a.name AS \"artist_name?\", p.platform, p.account, p.proposal,\n               COALESCE(ta.name, tg.name) AS to_name,\n               p.created_at, p.resolved_at, u.username AS \"resolved_by?\", p.resolution\n        FROM account_proposals p\n        LEFT JOIN artists a ON a.id = p.artist_id\n        LEFT JOIN artists ta ON ta.id = (p.proposal #>> '{to,artist_id}')::uuid\n        LEFT JOIN groupings tg ON tg.id = (p.proposal #>> '{to,grouping_id}')::uuid\n        LEFT JOIN users u ON u.id = p.resolved_by\n        WHERE (p.resolved_at IS NOT NULL) = $1\n          AND ($2::uuid IS NULL OR p.artist_id = $2)\n          AND ($3::text IS NULL OR (p.platform = $3 AND p.account = $4))\n        ORDER BY p.id DESC\n        LIMIT $5\n        ",
   "describe": {
     "columns": [
       {
@@ -16,7 +16,7 @@
       },
       {
         "ordinal": 1,
-        "name": "artist_id",
+        "name": "artist_id?",
         "type_info": "Uuid",
         "origin": {
           "Table": {
@@ -27,7 +27,7 @@
       },
       {
         "ordinal": 2,
-        "name": "artist_name",
+        "name": "artist_name?",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -143,5 +143,5 @@
       false
     ]
   },
-  "hash": "90072cb06f52ac32a19fceb0b9d68762e82e4c47b382659ca52400b315e1072a"
+  "hash": "5ac6fddbe01e11fbc07beb29984f163c2d02add9d43d3098c20c6170f8b3144b"
 }
