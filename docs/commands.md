@@ -83,6 +83,7 @@ A track's page in edit mode, Review, Ctrl+E on a list.
 | &nbsp;&nbsp;↳ `whole:` |  | on, off | names that are an artist's kept whole |
 | &nbsp;&nbsp;↳ `keep:` |  | text | words kept in the title |
 | &nbsp;&nbsp;↳ `word:` |  | text | a word that credits: "beat by"=prod |
+| &nbsp;&nbsp;↳ `drop:` |  | text | words whose brackets are cut from the title: cdq,leak |
 | `single:` |  | nothing | a single of its own, for each |
 | `along:` |  | on, off | albums it's alone on: made to match it, or left as they are |
 | `why:` | `reason:` | text | kept with the change |

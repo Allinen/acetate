@@ -55,7 +55,7 @@
 //!   to that artist (a chip of its own: take it back for someone else's upload), the
 //!   track's source there and its artwork as a cover.
 //! * **Credits in the title**: `parse:feat prod [prod]` finds them with the rules typed
-//!   (and `split:`, `whole:`, `keep:`, `word:` after it; see `crate::title_credits`), each
+//!   (and `split:`, `whole:`, `keep:`, `word:`, `drop:` after it; see `crate::title_credits`), each
 //!   track its own result (`title_parse`): its title without them, and the names credited
 //!   (an artist's name or alias exactly, ignoring case; none: a new artist, made when it's
 //!   staged; more than one: chosen before applying). **The check** (`check`, in place of

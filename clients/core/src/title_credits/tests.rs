@@ -279,6 +279,9 @@ fn settings_read_back_the_same() {
         "prefix=primary,featured [producer,featured] +primary,featured",
         "prefix loose feat",
         "prefix=primary,featured loose",
+        "prefix drop:cdq,leak",
+        "drop:cdq",
+        "feat keep:tape drop:cdq word:vs=featured",
     ] {
         let s = setting(text);
         assert_eq!(setting(&s.to_text()), s, "{text} → {}", s.to_text());
@@ -306,10 +309,43 @@ fn settings_refused() {
         ("feat split:-y", "isn't split on by default"),
         ("feat keep:-nothing", "isn't one of the words"),
         ("feat whole:maybe", "on or off"),
+        ("feat drop", "which words"),
+        ("feat drop:", "which words"),
+        ("feat drop: split:-x", "which words"),
+        ("feat drop:,", "which words"),
+        ("feat drop:\"no tag\"", "one word each"),
+        ("feat drop:c.d.q", "one word each"),
     ] {
         let err = Setting::parse(text, &role).unwrap_err();
         assert!(err.contains(why), "{text}: {err}");
     }
+}
+
+#[test]
+fn dropped_tags() {
+    let r = "prefix drop:cdq,leak";
+    // Only those words, in any case and with anything but letters and digits between.
+    case(r, "Ann - Song [CDQ]", "Song", &[("Ann", M)]);
+    case(r, "Ann - Song (LEAK, CDQ)", "Song", &[("Ann", M)]);
+    case(r, "Ann - Song (leak/cdq) (Remix)", "Song (Remix)", &[("Ann", M)]);
+    case(r, "Ann - Song 【CDQ】", "Song", &[("Ann", M)]);
+    // Anything else in the bracket keeps it whole.
+    case(r, "Ann - Song (CDQ Remix)", "Song (CDQ Remix)", &[("Ann", M)]);
+    case(r, "Ann - Song [CDQ] (Remix)", "Song (Remix)", &[("Ann", M)]);
+    case(r, "Ann - Song [HQ]", "Song [HQ]", &[("Ann", M)]);
+    // Not in a bracket, or one never closed: stays.
+    case(r, "Ann - Song CDQ", "Song CDQ", &[("Ann", M)]);
+    case(r, "Ann - Song (CDQ", "Song (CDQ", &[("Ann", M)]);
+    // Brackets in brackets: the inner one, and the outer if that empties it.
+    case(r, "Ann - Song [(CDQ)]", "Song", &[("Ann", M)]);
+    case(r, "Ann - Song [(CDQ) (Leak)]", "Song", &[("Ann", M)]);
+    case(r, "Ann - Song [Remix (CDQ)]", "Song [Remix]", &[("Ann", M)]);
+    // After the credit rules: a bracket they emptied of a credit isn't one of its words.
+    case("feat drop:leak", "Song (feat. Ann) [Leak]", "Song", &[("Ann", F)]);
+    case("feat drop:leak", "Song (Leak feat. Ann)", "Song", &[("Ann", F)]);
+    // Alone, without credit rules.
+    case("drop:cdq", "Song [CDQ]", "Song", &[]);
+    assert!(warns(r, "Ann - Song [CDQ]").is_empty());
 }
 
 #[test]

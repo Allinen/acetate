@@ -9,8 +9,8 @@
 //!   rule found it), and warnings.
 //! * The rules run in a fixed order whatever order they're typed in: the keywords
 //!   (`prod`, `feat`, `w/`, `with`, `w`, `x`, `word:`), then `self`, then `+`, then bare
-//!   brackets, then `prefix`. So `[prod. Dee]` is always taken by `prod`, never by `[prod]` as a name
-//!   "prod. Dee".
+//!   brackets, then `prefix`, then `drop:`'s brackets. So `[prod. Dee]` is always taken by
+//!   `prod`, never by `[prod]` as a name "prod. Dee".
 //! * Where a credit ends (`find`): a keyword right after an opening bracket runs to its
 //!   closing bracket; elsewhere to the first of an opening bracket, another rule's keyword,
 //!   ` - ` or ` | `, the closing bracket around it, the end.
@@ -177,6 +177,18 @@ pub fn parse(title: &str, setting: &Setting, names: &NameTable, fixes: &Fixes) -
             text = cut_out(&text, f.cut.start, f.cut.end);
         }
     }
+    if !setting.drop.is_empty() {
+        let (groups, _) = find::groups(&text);
+        // Innermost ones only: "[(CDQ)]" is cut as "(CDQ)", and its emptied "[]" with it.
+        let dropped: Vec<&find::Group> = groups
+            .iter()
+            .filter(|g| g.closed && !groups.iter().any(|o| o.open > g.open && o.open < g.inner_end))
+            .filter(|g| only_words(&text[g.inner..g.inner_end], &setting.drop))
+            .collect();
+        for g in dropped.iter().rev() {
+            text = cut_out(&text, g.open, g.end);
+        }
+    }
     if text != title {
         text = text.trim_end_matches(|c: char| c.is_whitespace() || "-–—|,&+".contains(c)).to_string();
     }
@@ -242,6 +254,14 @@ fn cut_out(text: &str, mut a: usize, mut b: usize) -> String {
     let spaced = l.len() != left.len() || r.len() != right.len();
     let tight = l.chars().next_back().is_some_and(find::is_opener) || r.chars().next().is_some_and(find::is_closer);
     format!("{l}{}{r}", if spaced && !tight { " " } else { "" })
+}
+
+/// Whether a bracket's contents are `words` alone (at least one), whatever is between
+/// them that isn't a letter or a digit.
+fn only_words(contents: &str, words: &[String]) -> bool {
+    let lower = contents.to_lowercase();
+    let mut found = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
+    found.peek().is_some() && found.all(|w| words.iter().any(|d| d == w))
 }
 
 /// A credit's text split into names: at every separator, then pieces next to each other

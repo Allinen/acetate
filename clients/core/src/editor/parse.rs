@@ -6,7 +6,7 @@
 //! * Arguments: `role:`, `as:` and `n:` go with an artist (`artist:Ann role:featured
 //!   as:Annie n:2`), `kind:` and `n:` with an album (`album:X n:2-5`: disc 2, track 5;
 //!   `n:1+`: in order from 1), `kind:` with a grouping or related track, `n:` and `which:`
-//!   with a cover, `split:`, `whole:`, `keep:`, `word:` with `parse:`. After `source:`, any
+//!   with a cover, `split:`, `whole:`, `keep:`, `word:`, `drop:` with `parse:`. After `source:`, any
 //!   other `name:` is one of its fields (`source:distrokid album_uuid:… index:1`).
 //! * Places: the value is what, `n:` is where. `cover:3 n:1` makes the third cover the main
 //!   one, `-cover:2` puts the second in the trash, `source:1` corrects the first source,
@@ -58,6 +58,7 @@ const COMMANDS: &[Spec] = &[
         Spec::new("whole", Kind::Words(WHOLE), "names that are an artist's kept whole"),
         Spec::new("keep", Kind::Text, "words kept in the title"),
         Spec::new("word", Kind::Text, "a word that credits: \"beat by\"=prod"),
+        Spec::new("drop", Kind::Text, "words whose brackets are cut from the title: cdq,leak"),
     ])),
     Spec::new("single", Kind::Nothing, "a single of its own, for each"),
     Spec::new("along", Kind::Words(ALONG), "albums it's alone on: made to match it, or left as they are"),

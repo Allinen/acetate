@@ -985,7 +985,10 @@ pub fn choices(node: &Node, command: &Node, ctx: &Ctx, hits: &[u32], track_hits:
             let mut words: Vec<&str> = value.split_whitespace().collect();
             let typing = if value.is_empty() || node.value.ends_with(char::is_whitespace) { "" } else { words.pop().unwrap_or("") };
             // (`loose` only after `prefix`.)
-            let fits = |r: &str| r != "loose" || words.last().is_some_and(|w| w.to_lowercase().starts_with("prefix"));
+            let fits = |r: &str| {
+                let typed = |start: &str| words.iter().any(|w| w.to_lowercase().starts_with(start));
+                (r != "loose" || words.last().is_some_and(|w| w.to_lowercase().starts_with("prefix"))) && (r != "drop:" || !typed("drop:"))
+            };
             for (rule, what) in crate::title_credits::RULES.iter().filter(|(r, _)| !words.contains(r) && fits(r) && r.starts_with(&typing.to_lowercase())) {
                 let text = words.iter().copied().chain([*rule]).collect::<Vec<_>>().join(" ");
                 out.push(row(rule.to_string(), what.to_string(), Take::Raw(text)));

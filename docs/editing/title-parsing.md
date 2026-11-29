@@ -83,6 +83,7 @@ Add these after the rules:
 | Keeping names whole | `whole:off` | always split, even names your library has |
 | Version words | `keep:tape -live` | add a word that's never a name, or take one off the list |
 | Your own keyword | `word:vs=featured`, `word:"beat by"=producer` | works like `feat` |
+| Tags to drop | `drop:cdq,leak` | cut brackets holding only these words (`[CDQ]`, `(Leak, CDQ)`); they credit nobody. Tags stay unless you name them: `(CDQ Remix)` stays, and so does any word you didn't type |
 
 ```
 parse:prefix=primary,featured feat prod split:-x

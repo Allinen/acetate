@@ -19,6 +19,9 @@
 //!   default (`keep:-live`). `"…"` for more than one word.
 //! * `word:<keyword>=role`: a keyword of your own, working like the others
 //!   (`word:"beat by"=producer`).
+//! * `drop:` words whose brackets are cut from the title (`drop:cdq,leak`: `[CDQ]`,
+//!   `(Leak, CDQ)`), crediting nobody. Only the words typed: tags are kept unless asked,
+//!   and there's no list of them to take a "(Remix)" by surprise.
 
 /// The rules as they're offered while typing: (as typed, what it finds).
 pub const RULES: &[(&str, &str)] = &[
@@ -37,6 +40,7 @@ pub const RULES: &[(&str, &str)] = &[
     ("prefix", "Name - Title → primary"),
     ("loose", "after prefix: Name- Title, Name -Title too"),
     ("self", "prod. himself / me, (self-prod.) → the track's own artists"),
+    ("drop:", "drop:cdq,leak → [CDQ], (Leak) cut out"),
 ];
 
 /// Names that mean the track's own artists (with the `self` rule).
@@ -58,7 +62,9 @@ pub const KEEP: &[&str] = &[
     "alt", "alternate", "final", "session",
 ];
 
-const KEYS: &[&str] = &["split", "whole", "keep", "word"];
+const KEYS: &[&str] = &["split", "whole", "keep", "word", "drop"];
+
+const DROP_WHICH: &str = "drop: which words? (drop:cdq,leak)";
 
 /// A bracket's shape (the full-width ones count as theirs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +214,8 @@ pub struct Setting {
     pub whole: bool,
     /// Words that are never names in a bracket.
     pub keep: Vec<String>,
+    /// Words a bracket is cut out for, when they're all that's in it (lowercase).
+    pub drop: Vec<String>,
 }
 
 impl Setting {
@@ -230,11 +238,13 @@ impl Setting {
         let (mut only, mut without): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
         let mut whole = None;
         let (mut keep_add, mut keep_off): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+        let (mut drop, mut drop_typed): (Vec<String>, bool) = (Vec::new(), false);
         let mut key = None;
         for token in tokens(text) {
             let value = match token.split_once(':') {
                 Some((k, v)) if KEYS.contains(&k.to_lowercase().as_str()) => {
                     key = Some(k.to_lowercase());
+                    drop_typed |= key.as_deref() == Some("drop");
                     if v.is_empty() {
                         continue;
                     }
@@ -245,6 +255,7 @@ impl Setting {
             let lower = value.to_lowercase();
             match key.as_deref() {
                 // `loose` changes the `prefix` right before it.
+                None if lower == "drop" => return Err(DROP_WHICH.into()),
                 None if lower == "loose" => match rules.last_mut() {
                     Some(r) if r.kind == Kind::Prefix => r.kind = Kind::LoosePrefix,
                     _ => return Err("loose goes right after prefix (parse:prefix loose)".into()),
@@ -286,6 +297,16 @@ impl Setting {
                     }
                     _ => keep_add.push(spaced(&lower)),
                 },
+                Some("drop") => {
+                    for word in lower.split(',').map(str::trim).filter(|w| !w.is_empty()) {
+                        if !word.chars().all(char::is_alphanumeric) {
+                            return Err(format!("drop: “{word}”: one word each, letters and digits (drop:cdq,leak)"));
+                        }
+                        if !drop.iter().any(|d| d == word) {
+                            drop.push(word.to_string());
+                        }
+                    }
+                }
                 Some(_) => {
                     let (word, typed) = lower.rsplit_once('=').ok_or_else(|| format!("word:{value} needs a role: word:{value}=featured"))?;
                     let word = spaced(word);
@@ -300,7 +321,10 @@ impl Setting {
                 }
             }
         }
-        if rules.is_empty() {
+        if drop_typed && drop.is_empty() {
+            return Err(DROP_WHICH.into());
+        }
+        if rules.is_empty() && drop.is_empty() {
             return Err("which rules? feat, prod, with, w, x, +feat, [prod], prefix…".into());
         }
         if !only.is_empty() && !without.is_empty() {
@@ -319,7 +343,7 @@ impl Setting {
                 keep.push(w);
             }
         }
-        Ok(Setting { rules, split, whole: whole.unwrap_or(true), keep })
+        Ok(Setting { rules, split, whole: whole.unwrap_or(true), keep, drop })
     }
 
     /// As text that reads back the same: the rules, then what differs from the defaults.
@@ -342,6 +366,9 @@ impl Setting {
         let added: Vec<String> = self.keep.iter().filter(|k| !KEEP.contains(&k.as_str())).map(|k| quoted(k)).collect();
         if !off.is_empty() || !added.is_empty() {
             parts.push(format!("keep:{}", added.into_iter().chain(off).collect::<Vec<_>>().join(" ")));
+        }
+        if !self.drop.is_empty() {
+            parts.push(format!("drop:{}", self.drop.join(",")));
         }
         parts.extend(self.rules.iter().filter(|r| matches!(r.kind, Kind::Word(_))).map(Rule::token));
         parts.join(" ")
