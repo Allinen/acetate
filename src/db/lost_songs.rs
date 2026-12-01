@@ -145,23 +145,23 @@ pub async fn answer_proposed(conn: &mut PgConnection, ids: &[Uuid], accept: bool
         if !seen.insert(id) {
             continue;
         }
-        let row: Option<(String, String, String, String, serde_json::Value)> = sqlx::query_as(
-            "SELECT name, kind, description, source, lost FROM extras
-             WHERE id = $1 AND kind = 'lost_song' AND hidden_at IS NULL AND merged_into IS NULL
-               AND lost ->> 'status' = 'proposed'
-             FOR UPDATE",
+        let row = sqlx::query!(
+            r#"SELECT name, kind, description, source, lost AS "lost!" FROM extras
+               WHERE id = $1 AND kind = 'lost_song' AND hidden_at IS NULL AND merged_into IS NULL
+                 AND lost ->> 'status' = 'proposed'
+               FOR UPDATE"#,
+            id
         )
-        .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
-        let Some((name, kind, description, source, lost)) = row else {
+        let Some(row) = row else {
             answered.skipped.push(id);
             continue;
         };
         if accept {
-            let mut lost: Lost = serde_json::from_value(lost)?;
+            let mut lost: Lost = serde_json::from_value(row.lost)?;
             lost.status = LostStatus::Lost;
-            super::extras::edit(conn, id, &name, &kind, &About { description, source }, Some(&lost), reason).await?;
+            super::extras::edit(conn, id, &row.name, &row.kind, &About { description: row.description, source: row.source }, Some(&lost), reason).await?;
         } else {
             super::extras::set_hidden(conn, id, true, reason).await?;
         }

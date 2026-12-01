@@ -1,8 +1,8 @@
 //! Account proposals on the Review page: a tool's suggestions about whose a platform account
 //! is (`GET /api/account-proposals`). Either an account is an artist's own and goes on it, or
-//! an account an artist holds isn't its own (a reposter's, a label's…) and moves: off the
+//! an account an artist holds isn't its own (a label's, a collective's…) and moves: off the
 //! artist, onto the right artist or a grouping, with the tracks that came from it; or an
-//! account nobody holds is a reposter's (a label's…) and goes to a grouping of its own. Folded
+//! account nobody holds is a label's (a collective's…) and goes to a grouping of its own. Folded
 //! under a heading above the tracks; each says why, with what the tool found. Adopt makes the
 //! change as you (`POST /api/account-proposals/{id}/adopt`); Reject settles it with a reason,
 //! which the tool reads back before proposing about the account again.

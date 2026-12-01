@@ -87,10 +87,7 @@ pub struct Accounts {
 /// `ids`, all of those with an account on the platform.
 pub async fn accounts(State(state): State<AppState>, user: CurrentUser, Json(body): Json<Accounts>) -> Result<Json<Vec<db::sources::AccountOwner>>, AppError> {
     let mut tx = state.db(&user).await?;
-    Ok(Json(match &body.ids {
-        Some(ids) => db::sources::accounts(&mut tx, &body.platform, ids).await?,
-        None => db::sources::all_accounts(&mut tx, &body.platform).await?,
-    }))
+    Ok(Json(db::sources::accounts(&mut tx, &body.platform, body.ids.as_deref()).await?))
 }
 
 #[derive(Debug, serde::Deserialize)]

@@ -22,9 +22,6 @@ refused or failed on, which you can fix as drafts and import.
   field, a whole new version, sources) instead of making them, with where it found them.
 - **Lost songs:** *lost song found*. The track has a platform id (the same SoundCloud song,
   say) that a [lost song](editing/artist-page.md#lost-songs) has.
-- **Reposts:** *reposted*. Ingest put the track in a reposter's or a label's grouping: the
-  file came from their account, so nobody is credited as them, and who made the song is for
-  you (or a tool's proposal) to say. Settled once the track's credits are edited.
 
 ## Proposals
 
@@ -45,8 +42,8 @@ track's single (the album it's alone on) gets the date, title or artists adopted
 any edit.
 
 A credit in a `patch` can name the artist instead of giving its id, `{"name", "role"}`, for
-a tool that found who made a track (a reposted one's title, say) without knowing the
-artist. The proposal shows it as *Name (new artist)* when nobody in the library has the
+a tool that found who made a track (from its title or description, say) without knowing
+the artist. The proposal shows it as *Name (new artist)* when nobody in the library has the
 name. Adopting it matches the name as ingest matches a tag's: the artist with that name or
 alias (any case; a different case is added as an alias), a new artist if nobody has it,
 and refused while several artists have it (credit it by hand then). Proposals adopted
@@ -56,23 +53,29 @@ together that name the same newcomer make one artist.
 
 A tool can also propose whose a platform account is. These are listed above the tracks,
 under *Proposed accounts*. Either an account is an artist's own, and **Adopt** adds it to
-the artist, or an account the artist holds isn't its own: a reposter's, a label's, a
-collective's, or another artist's. Then **Adopt** moves it to the trash on that artist (so
-ingest doesn't bring it back there) and onto the right artist or a grouping. A grouping
-made for it gets the tracks that came from the account. Each proposal says why, with what
+the artist, or an account the artist holds isn't its own: a label's, a collective's, or
+another artist's. Then **Adopt** moves it to the trash on that artist (so ingest doesn't
+bring it back there) and onto the right artist or a grouping. A grouping made for it gets
+the tracks that came from the account. Each proposal says why, with what
 the tool found. **Reject** takes a reason, which the tool reads before it proposes about
 that account again. **Adopt all** adopts every one shown; one that no longer fits (the
 account has moved since) stays, with why.
 
-Once a reposter's or a label's grouping holds an account, ingest puts that account's songs
-in the grouping instead of crediting its name, and flags them *reposted*.
+Once a grouping holds an account, ingest puts that account's songs in the grouping instead
+of crediting its name.
 
 Tools send them to `POST /api/artists/{id}/account-proposals`
 `{"proposal": {key, agent, job_id?, platform, data, change: "add" | "move", to?, tracks?, reason, evidence?}, "preview"?}`.
 For a move, `to` is `{"artist_id"}`, `{"grouping_id"}` or `{"new_grouping": {kind, name}}`.
-An account nobody in the library holds yet (a reposter's, judged from its uploads) is
+An account nobody in the library holds yet (a label's, judged from its uploads) is
 proposed on no artist, to `POST /api/account-proposals`, with `change: "group"` and `to`
-a grouping: adopting it puts the account there, so its songs are flagged when ingested.
+a grouping: adopting it puts the account there, so its songs go there when ingested.
+
+An artist has at most one open proposal per `key`. `GET /api/account-proposals`
+(`?resolved=true`, `&artist=`, `&platform=&account=`) lists them,
+`POST /api/account-proposals/{id}/adopt` and `POST /api/account-proposals/adopt`
+`{"ids": [...]}` adopt them, and `POST /api/account-proposals/{id}/resolve`
+`{"resolution"}` rejects one.
 
 ## Artists
 
@@ -99,11 +102,6 @@ re-upload, a repost), not where the maker released it. Whoever adds a source say
 a proposal's `sources`); naming a source a track has already, with its data, sets the flag
 there. Not said is not the same as `false`, which says it's the maker's own. An account can
 post its own songs and other people's side by side, so it's said for each source.
-An artist has at most one open proposal per `key`. `GET /api/account-proposals`
-(`?resolved=true`, `&artist=`, `&platform=&account=`) lists them,
-`POST /api/account-proposals/{id}/adopt` and `POST /api/account-proposals/adopt`
-`{"ids": [...]}` adopt them, and `POST /api/account-proposals/{id}/resolve`
-`{"resolution"}` rejects one.
 
 ## Lost songs
 

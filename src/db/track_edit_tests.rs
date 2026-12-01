@@ -639,15 +639,15 @@ async fn artists_get_their_accounts_with_the_edit(_: PgPoolOptions, connect: PgC
     let made = done.artists[&new];
     // Found by them, as an import looks for them.
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
-    let found = db::sources::accounts(&mut tx, "soundcloud", &["77".into(), "78".into(), "79".into()]).await?;
+    let found = db::sources::accounts(&mut tx, "soundcloud", Some(&["77".into(), "78".into(), "79".into()])).await?;
     let found: Vec<(&str, Uuid, &str)> = found.iter().map(|o| (o.kind, o.id, o.account.as_str())).collect();
     assert_eq!(found, [("artist", made, "77"), ("artist", lib.x, "78")]);
     // Or all of a platform's, without the ids (tracks' sources aren't accounts).
     sqlx::query("INSERT INTO sources (track_id, platform, external_id) VALUES ($1, 'soundcloud', '5')").bind(lib.o).execute(&mut *conn).await?;
-    let all = db::sources::all_accounts(&mut tx, "soundcloud").await?;
+    let all = db::sources::accounts(&mut tx, "soundcloud", None).await?;
     let all: Vec<(&str, Uuid, &str)> = all.iter().map(|o| (o.kind, o.id, o.account.as_str())).collect();
     assert_eq!(all, [("artist", made, "77"), ("artist", lib.x, "78")]);
-    assert!(db::sources::all_accounts(&mut tx, "youtube").await?.is_empty());
+    assert!(db::sources::accounts(&mut tx, "youtube", None).await?.is_empty());
     Ok(())
 }
 
@@ -963,11 +963,79 @@ async fn a_proposed_status_is_the_tracks_and_stale_only_if_the_status_changed(_:
     Ok(())
 }
 
+/// A status proposal is stale when the track's status isn't the one it was proposed over,
+/// checked directly: adopting it alone is refused and it stays open; a status that went
+/// away and came back doesn't make it stale.
+#[sqlx::test]
+async fn a_proposed_status_is_stale_when_adopted_alone_after_the_status_changed(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::review::Proposal;
+    let lib = setup(connect).await?;
+    let mut conn = lib.owner.acquire().await?;
+    let proposal: Proposal = serde_json::from_value(serde_json::json!({ "key": "gone", "agent": "match", "status": "deleted" }))?;
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    db::review::propose(&mut tx, lib.o, &proposal).await?;
+    let flag: Uuid = sqlx::query_scalar("SELECT id FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND resolved_at IS NULL").bind(lib.o).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+
+    let by_hand = facts_edit(&mut conn, lib.o, |f| f.status = "unreleased".into()).await?;
+    assert!(run(&lib, lib.alice, &edit(vec![by_hand]), true).await?.tracks[0].error.is_none());
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let err = db::review::adoption(&mut tx, flag).await.expect_err("refused");
+    assert!(matches!(err.downcast_ref::<EditRejected>(), Some(EditRejected::Stale { .. })), "{err}");
+    tx.rollback().await?;
+    let open: bool = sqlx::query_scalar("SELECT resolved_at IS NULL FROM review_flags WHERE id = $1").bind(flag).fetch_one(&lib.owner).await?;
+    assert!(open);
+
+    // Back to the status it was proposed over: adopted.
+    let back = facts_edit(&mut conn, lib.o, |f| f.status = "released".into()).await?;
+    assert!(run(&lib, lib.alice, &edit(vec![back]), true).await?.tracks[0].error.is_none());
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let (adopt, _) = db::review::adoption(&mut tx, flag).await?.expect("open");
+    let edited = db::track_edits::edit(&mut tx, &adopt, ALL, describe).await?;
+    assert!(edited.tracks[0].error.is_none(), "{:?}", edited.tracks[0].error);
+    tx.commit().await?;
+    assert_eq!(state(&mut conn, lib.o).await?.4.status, "deleted");
+    Ok(())
+}
+
+/// A bulk adopt leaves nothing of a stale proposal behind: not the alias its credit by name
+/// (an existing artist's, in another case) would add, nor the artist a name nobody has
+/// would make.
+#[sqlx::test]
+async fn a_stale_proposal_in_a_bulk_adopt_leaves_no_alias_or_artist(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::review::Proposal;
+    let lib = setup(connect).await?;
+    let mut conn = lib.owner.acquire().await?;
+    let base = state(&mut conn, lib.o).await?.1;
+    let mut flags = Vec::new();
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    for (key, name) in [("case", "both"), ("new", "Brand New")] {
+        let proposal: Proposal = serde_json::from_value(serde_json::json!({
+            "key": key, "agent": "credits", "base_revision_id": base, "patch": { "credits": [{ "name": name, "role": "primary" }] }
+        }))?;
+        db::review::propose(&mut tx, lib.o, &proposal).await?;
+        flags.push(sqlx::query_scalar::<_, Uuid>("SELECT id FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND related ->> 'key' = $2").bind(lib.o).bind(key).fetch_one(&mut *tx).await?);
+    }
+    tx.commit().await?;
+    let by_hand = meta_edit(&mut conn, lib.o, |m| m.title = "Changed by hand".into()).await?;
+    assert!(run(&lib, lib.alice, &edit(vec![by_hand]), true).await?.tracks[0].error.is_none());
+
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let done = db::review_bulk::adopt_proposals(&mut tx, &flags, ALL, describe).await?;
+    tx.commit().await?;
+    assert_eq!((done.adopted.len(), done.stale.as_slice()), (0, flags.as_slice()), "{done:?}");
+    let aliases: i64 = sqlx::query_scalar("SELECT count(*) FROM artist_aliases WHERE artist_id = $1 AND lower(alias) = 'both'").bind(lib.both).fetch_one(&lib.owner).await?;
+    assert_eq!(aliases, 0, "no alias was added");
+    let made: i64 = sqlx::query_scalar("SELECT count(*) FROM artists WHERE name_lower = 'brand new'").fetch_one(&lib.owner).await?;
+    assert_eq!(made, 0, "no artist was made");
+    Ok(())
+}
+
 /// Credits by name in proposals (a tool that read who made a track from its title, the
 /// artist maybe not in the library yet): checked when proposed; adopted, a name nobody has
 /// makes one artist however many proposals adopted together name it, a name an artist has
 /// credits it (another case as an alias), a name several artists have is refused and left
-/// open. The credits edited settle a `reposted` flag.
+/// open.
 #[sqlx::test]
 async fn credits_by_name_are_matched_when_adopted(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     use crate::db::review::Proposal;
@@ -977,7 +1045,6 @@ async fn credits_by_name_are_matched_when_adopted(_: PgPoolOptions, connect: PgC
     for _ in 0..2 {
         db::ingest::create_named_artist(&mut conn, "Twin").await?;
     }
-    sqlx::query("INSERT INTO review_flags (kind, track_id) VALUES ('reposted', $1)").bind(lib.o).execute(&mut *conn).await?;
     let propose = |track: Uuid, related: serde_json::Value| {
         let app = lib.app.clone();
         let bob = lib.bob;
@@ -1024,15 +1091,16 @@ async fn credits_by_name_are_matched_when_adopted(_: PgPoolOptions, connect: PgC
     assert_eq!(newcomers.len(), 1, "one artist for the name");
     let newcomer = newcomers[0];
     let alias: Uuid = sqlx::query_scalar("SELECT id FROM artist_aliases WHERE artist_id = $1 AND alias = 'both'").bind(lib.both).fetch_one(&mut *conn).await?;
+    // The newcomer is the artist the first proposal made, found by name like any other: another
+    // case of the name is kept as an alias.
+    let lowercase: Uuid = sqlx::query_scalar("SELECT id FROM artist_aliases WHERE artist_id = $1 AND alias = 'newcomer'").bind(newcomer).fetch_one(&mut *conn).await?;
     let mut credited = async |track: Uuid| -> anyhow::Result<Vec<(Uuid, String, Option<Uuid>)>> {
         Ok(state(&mut conn, track).await?.2.credits.into_iter().map(|c| (c.artist_id, c.role, c.alias_id)).collect())
     };
     assert_eq!(credited(lib.o).await?, [(newcomer, "primary".to_string(), None), (lib.both, "featured".to_string(), Some(alias))]);
-    assert_eq!(credited(lib.v).await?, [(newcomer, "primary".to_string(), None)]);
+    assert_eq!(credited(lib.v).await?, [(newcomer, "primary".to_string(), Some(lowercase))]);
     assert_eq!(credited(lib.h).await?, [(newcomer, "primary".to_string(), None), (lib.x, "featured".to_string(), None)]);
 
-    let reposted: String = sqlx::query_scalar("SELECT resolution FROM review_flags WHERE track_id = $1 AND kind = 'reposted'").bind(lib.o).fetch_one(&lib.owner).await?;
-    assert_eq!(reposted, "credited");
     let open: bool = sqlx::query_scalar("SELECT resolved_at IS NULL FROM review_flags WHERE id = $1").bind(twin).fetch_one(&lib.owner).await?;
     assert!(open, "the refused one is left open");
     Ok(())

@@ -334,10 +334,6 @@ async fn write_internal_unchecked(
         if source == Source::Edit {
             let before = latest.map(|l| serde_json::from_value::<TrackMetadata>(l.data)).transpose()?.map(|m| m.credits).unwrap_or_default();
             super::review::settle_ambiguous_by_edit(conn, track_id, &before, &stored.credits).await?;
-            // Someone said who made a reposted track.
-            if before != stored.credits {
-                super::review::settle_kind(conn, track_id, "reposted", "credited").await?;
-            }
         }
     }
     Ok(Written {

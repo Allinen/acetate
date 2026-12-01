@@ -1347,7 +1347,6 @@ async fn create_track_rows(
         let reason = "imported: posted under the collective's account";
         let album: Vec<Uuid> = album_id.filter(|_| album_groupings.contains(&grouping)).into_iter().collect();
         db::groupings::add(conn, grouping, &[track_id], &album, reason).await?;
-        db::review::flag_reposted(conn, track_id, grouping).await?;
     }
 
     for (position, cover) in covers.iter().enumerate() {

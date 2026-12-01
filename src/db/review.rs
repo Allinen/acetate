@@ -111,24 +111,6 @@ pub async fn flag_ambiguous_artist(
     Ok(())
 }
 
-/// Flags a track ingest put in `grouping` when that's a reposter's or a label's: their name
-/// isn't credited (the account isn't who made the song), so who did is for a person, or a
-/// tool's proposal, to say. One open flag per track.
-pub async fn flag_reposted(conn: &mut PgConnection, track_id: Uuid, grouping: Uuid) -> sqlx::Result<()> {
-    sqlx::query!(
-        r#"INSERT INTO review_flags (kind, track_id, related)
-           SELECT 'reposted', $1, jsonb_build_object('grouping_id', g.id, 'name', g.name, 'grouping_kind', g.kind)
-           FROM groupings g
-           WHERE g.id = $2 AND g.kind IN ('reposter', 'label')
-             AND NOT EXISTS (SELECT 1 FROM review_flags WHERE track_id = $1 AND kind = 'reposted' AND resolved_at IS NULL)"#,
-        track_id,
-        grouping
-    )
-    .execute(conn)
-    .await?;
-    Ok(())
-}
-
 /// A hand edit changed how a track credits the candidates of its open ambiguous-artist
 /// flags (`before` → `after`: its shown version's credits): someone decided who the name
 /// is, so each such flag is settled, saying who's credited now. Edits that leave the
@@ -604,24 +586,25 @@ fn named(entry: &serde_json::Value) -> Option<Result<NamedCredit, serde_json::Er
     (entry.is_object() && entry.get("artist_id").is_none()).then(|| serde_json::from_value(entry.clone()))
 }
 
-/// The id a new artist made for a credit by name stands in under in the adopting edit: the
-/// same name (any case) gives the same one, so proposals adopted together that name the
-/// same newcomer make one artist, not one each.
-fn stand_in(name: &str) -> Uuid {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::hash::DefaultHasher::new();
-    name.trim().to_lowercase().hash(&mut h);
-    Uuid::from_u128(0xACE7_A000_0000_4000_8000_0000_0000_0000 | h.finish() as u128)
+/// The ids new artists made for credits by name stand in under in the adopting edit, by
+/// name (any case): a name credited twice in one proposal (as primary and as producer, say)
+/// is one new artist.
+type StandIns = std::collections::HashMap<String, Uuid>;
+
+/// The stand-in for the name, a fresh id the first time it's asked for.
+fn stand_in(stand_ins: &mut StandIns, name: &str) -> Uuid {
+    *stand_ins.entry(name.trim().to_lowercase()).or_insert_with(Uuid::now_v7)
 }
 
 /// Checks a patch's credits by name (a name, a known role, none twice) and puts a stand-in
-/// in place of each, so the rest is checked as metadata.
+/// in place of each (nothing is made), so the rest is checked as metadata.
 async fn check_named(conn: &mut PgConnection, patch: &mut serde_json::Map<String, serde_json::Value>) -> anyhow::Result<()> {
     let invalid = |msg: String| -> anyhow::Error { EditRejected::Invalid(format!("proposal: {msg}")).into() };
     let Some(credits) = patch.get_mut("credits").and_then(|c| c.as_array_mut()) else {
         return Ok(());
     };
     let mut seen = Vec::new();
+    let mut stand_ins = StandIns::new();
     for entry in credits.iter_mut() {
         let Some(credit) = named(entry) else { continue };
         let credit = credit.map_err(|e| invalid(format!("a credit by name is {{\"name\", \"role\"}}: {e}")))?;
@@ -640,7 +623,7 @@ async fn check_named(conn: &mut PgConnection, patch: &mut serde_json::Map<String
             return Err(invalid(format!("“{name}” is credited as {} twice", credit.role)));
         }
         seen.push(key);
-        *entry = json!({ "artist_id": stand_in(name), "role": credit.role });
+        *entry = json!({ "artist_id": stand_in(&mut stand_ins, name), "role": credit.role });
     }
     Ok(())
 }
@@ -652,6 +635,7 @@ async fn credit_named(conn: &mut PgConnection, patch: &mut serde_json::Map<Strin
     let Some(credits) = patch.get_mut("credits").and_then(|c| c.as_array_mut()) else {
         return Ok(());
     };
+    let mut stand_ins = StandIns::new();
     for entry in credits.iter_mut() {
         let Some(credit) = named(entry) else { continue };
         let credit = credit?;
@@ -662,7 +646,7 @@ async fn credit_named(conn: &mut PgConnection, patch: &mut serde_json::Map<Strin
         ids.dedup();
         let credited = match (ids.len(), matches.first()) {
             (0, _) | (_, None) => {
-                let id = stand_in(name);
+                let id = stand_in(&mut stand_ins, name);
                 if !new_artists.iter().any(|a| a.id == id) {
                     new_artists.push(super::track_edits::NewArtist { id, name: name.to_string() });
                 }
@@ -728,9 +712,8 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
         }
         fields.push("new_variant".into());
     }
-    // The status it was proposed over, and the facts revision that had it: adopting it checks
-    // only that this is still the status, so the track's albums or relations changing in
-    // between don't make it stale.
+    // The status it was proposed over: adopting it checks only that this is still the
+    // status, so the track's albums or relations changing in between don't make it stale.
     let mut status_was = None;
     if let Some(status) = &proposal.status {
         let known = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM vocabulary WHERE list = 'status' AND word = $1) AS "known!""#, status)
@@ -739,11 +722,11 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
         if !known {
             return Err(invalid(format!("“{status}” isn't a status")));
         }
-        let (revision, current) = current_status(conn, track_id).await?.ok_or_else(|| invalid("the track has no facts to change".into()))?;
+        let (_, current) = current_status(conn, track_id).await?.ok_or_else(|| invalid("the track has no facts to change".into()))?;
         if current == *status {
             return Err(invalid(format!("the track is “{status}” already")));
         }
-        status_was = Some((revision, current));
+        status_was = Some(current);
         fields.push("status".into());
     }
     for source in &proposal.sources {
@@ -758,9 +741,8 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
     if let Some(variant_id) = variant_id {
         related["variant_id"] = json!(variant_id);
     }
-    if let Some((revision, was)) = status_was {
+    if let Some(was) = status_was {
         related["status_was"] = json!(was);
-        related["facts_revision_id"] = json!(revision);
     }
     let made = sqlx::query!(
         "INSERT INTO review_flags (kind, track_id, related) VALUES ('proposal', $1, $2)
@@ -775,7 +757,7 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
 
 /// The edit that adopts the open proposal `flag_id` (None: there's no such open proposal
 /// the user can see): its patch applied to the revision it was made against (so a version
-/// changed since is refused as stale), or its new version, and its sources; the flag
+/// changed since is refused as stale, as is a status changed since), or its new version, and its sources; the flag
 /// settled with it. Also whether it makes a new version.
 pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<Option<(super::track_edits::Edit, bool)>> {
     use super::track_edits::{AddSource, Edit, FactsEdit, FlagsEdit, MetaEdit, SourcesEdit, TrackEdit};
@@ -786,13 +768,14 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
         return Ok(None);
     };
     let mut related = row.related;
-    let (mut status_was, mut facts_base) = (None, None);
+    let mut status_was = None;
     if let Some(object) = related.as_object_mut() {
         // Filled in by `propose`, not part of what was sent.
         object.remove("fields");
         object.remove("variant_id");
         status_was = object.remove("status_was").and_then(|v| v.as_str().map(String::from));
-        facts_base = object.remove("facts_revision_id").and_then(|v| v.as_str().and_then(|v| v.parse::<Uuid>().ok()));
+        // Stored by an earlier version of `propose`; not part of what was sent either.
+        object.remove("facts_revision_id");
     }
     let proposal: Proposal = serde_json::from_value(related)?;
     let mut new_artists = Vec::new();
@@ -815,11 +798,12 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("track {} has no facts revision", row.track_id))?;
             let mut data: crate::model::TrackFacts = serde_json::from_value(data)?;
-            // Its status changed since: made against the revision it was proposed over, the
-            // edit is refused as stale, like a patch of a version changed since.
-            let base = if status_was.as_deref() == Some(data.status.as_str()) { latest } else { facts_base.unwrap_or(latest) };
+            // Its status changed since: stale, like a patch of a version changed since.
+            if status_was.as_deref().is_some_and(|was| was != data.status) {
+                return Err(EditRejected::Stale { latest: Some(latest) }.into());
+            }
             data.status = status.clone();
-            Some(FactsEdit { base_revision_id: base, data })
+            Some(FactsEdit { base_revision_id: latest, data })
         }
         None => None,
     };

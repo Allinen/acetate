@@ -766,53 +766,28 @@ pub struct AccountOwner {
     pub name: String,
     /// Which of the ids asked for it has.
     pub account: String,
-    /// A grouping's kind ("collective", "reposter", "label"…); none for an artist.
+    /// A grouping's kind ("collective", "label"…); none for an artist.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grouping_kind: Option<String>,
 }
 
 /// The artists and groupings with an account on `platform` whose id (its source's id
-/// field, e.g. SoundCloud's `artist_id`, YouTube's `channel`) is one of `ids`.
-pub async fn accounts(conn: &mut PgConnection, platform: &str, ids: &[String]) -> sqlx::Result<Vec<AccountOwner>> {
+/// field, e.g. SoundCloud's `artist_id`, YouTube's `channel`) is one of `ids`; without
+/// `ids`, every one with an account on it (a tool going through all of them). Each account
+/// is listed once per owner.
+pub async fn accounts(conn: &mut PgConnection, platform: &str, ids: Option<&[String]>) -> sqlx::Result<Vec<AccountOwner>> {
     let rows = sqlx::query!(
         r#"
         SELECT s.artist_id, s.grouping_id, s.external_id AS "account!", COALESCE(a.name, g.name) AS "name!", g.kind AS "grouping_kind?"
         FROM sources s
         LEFT JOIN artists a ON a.id = s.artist_id
         LEFT JOIN groupings g ON g.id = s.grouping_id
-        WHERE s.platform = $1 AND s.external_id = ANY($2) AND s.trashed_at IS NULL
-          AND (s.artist_id IS NOT NULL OR s.grouping_id IS NOT NULL)
+        WHERE s.platform = $1 AND s.external_id IS NOT NULL AND ($2::text[] IS NULL OR s.external_id = ANY($2)) AND s.trashed_at IS NULL
+          AND (a.id IS NOT NULL OR g.id IS NOT NULL)
         ORDER BY s.id
         "#,
         platform,
         ids
-    )
-    .fetch_all(conn)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|r| match (r.artist_id, r.grouping_id) {
-            (Some(id), _) => Some(AccountOwner { kind: "artist", id, name: r.name, account: r.account, grouping_kind: None }),
-            (None, Some(id)) => Some(AccountOwner { kind: "grouping", id, name: r.name, account: r.account, grouping_kind: r.grouping_kind }),
-            _ => None,
-        })
-        .collect())
-}
-
-/// Every artist and grouping with an account on a platform, each account once per owner (a
-/// tool going through all of an artist's accounts, without knowing the ids).
-pub async fn all_accounts(conn: &mut PgConnection, platform: &str) -> sqlx::Result<Vec<AccountOwner>> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT s.artist_id, s.grouping_id, s.external_id AS "account!", COALESCE(a.name, g.name) AS "name!", g.kind AS "grouping_kind?"
-        FROM sources s
-        LEFT JOIN artists a ON a.id = s.artist_id
-        LEFT JOIN groupings g ON g.id = s.grouping_id
-        WHERE s.platform = $1 AND s.external_id IS NOT NULL AND s.trashed_at IS NULL
-          AND (a.id IS NOT NULL OR g.id IS NOT NULL)
-        ORDER BY s.id
-        "#,
-        platform
     )
     .fetch_all(conn)
     .await?;
@@ -841,7 +816,7 @@ pub struct AccountWithoutId {
     pub data: serde_json::Value,
 }
 
-/// The artists' and groupings' accounts on `platform` that have no id: those `all_accounts`
+/// The artists' and groupings' accounts on `platform` that have no id: those `accounts`
 /// can't list. A tool that finds the id gives it to the source with `add_snapshot` and
 /// the source's id.
 pub async fn accounts_without_id(conn: &mut PgConnection, platform: &str) -> sqlx::Result<Vec<AccountWithoutId>> {

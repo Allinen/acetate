@@ -29,7 +29,7 @@ async fn a_pasted_account_is_listed_until_it_gets_its_id(_: PgPoolOptions, conne
     assert_eq!(without.len(), 1);
     assert_eq!((without[0].kind, without[0].id, without[0].source_id), ("artist", lib.both, pasted.source_id));
     assert_eq!(without[0].data, json!({ "artist_permalinks": ["grimazraelarchive"] }));
-    assert_eq!(db::sources::all_accounts(&mut tx, "soundcloud").await?.len(), 1, "the listing by id doesn't have it");
+    assert_eq!(db::sources::accounts(&mut tx, "soundcloud", None).await?.len(), 1, "the listing by id doesn't have it");
     tx.commit().await?;
 
     // Its id found: the same source, now with the id, and listed by it
@@ -37,7 +37,7 @@ async fn a_pasted_account_is_listed_until_it_gets_its_id(_: PgPoolOptions, conne
     assert_eq!(given.source_id, pasted.source_id);
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
     assert!(db::sources::accounts_without_id(&mut tx, "soundcloud").await?.is_empty());
-    let owners = db::sources::accounts(&mut tx, "soundcloud", &["1033726462".to_string()]).await?;
+    let owners = db::sources::accounts(&mut tx, "soundcloud", Some(&["1033726462".to_string()])).await?;
     assert_eq!((owners.len(), owners[0].id), (1, lib.both));
     Ok(())
 }

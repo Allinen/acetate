@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT s.artist_id, s.grouping_id, s.external_id AS \"account!\", COALESCE(a.name, g.name) AS \"name!\", g.kind AS \"grouping_kind?\"\n        FROM sources s\n        LEFT JOIN artists a ON a.id = s.artist_id\n        LEFT JOIN groupings g ON g.id = s.grouping_id\n        WHERE s.platform = $1 AND s.external_id = ANY($2) AND s.trashed_at IS NULL\n          AND (s.artist_id IS NOT NULL OR s.grouping_id IS NOT NULL)\n        ORDER BY s.id\n        ",
+  "query": "\n        SELECT s.artist_id, s.grouping_id, s.external_id AS \"account!\", COALESCE(a.name, g.name) AS \"name!\", g.kind AS \"grouping_kind?\"\n        FROM sources s\n        LEFT JOIN artists a ON a.id = s.artist_id\n        LEFT JOIN groupings g ON g.id = s.grouping_id\n        WHERE s.platform = $1 AND s.external_id IS NOT NULL AND ($2::text[] IS NULL OR s.external_id = ANY($2)) AND s.trashed_at IS NULL\n          AND (a.id IS NOT NULL OR g.id IS NOT NULL)\n        ORDER BY s.id\n        ",
   "describe": {
     "columns": [
       {
@@ -68,5 +68,5 @@
       false
     ]
   },
-  "hash": "a97e1f1d06d1620764f21872f13dc3e747d3cf9bd200308b1047889be0b27ff0"
+  "hash": "45ee205c909b2a4ef1b75bbc29d33b5f66a73fadfb36fa9dbe08f1d7e067a11d"
 }

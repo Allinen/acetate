@@ -456,7 +456,7 @@ class Acetate(_Client):
         """The artists and groupings with one of these accounts on `platform` (by the
         id field of their source, e.g. SoundCloud's `artist_id`): `{"kind": "artist" |
         "grouping", "id", "name", "account", "grouping_kind"?}` (a grouping's kind:
-        "collective", "reposter", "label"…). Without `ids`: every account on it."""
+        "collective", "label"…). Without `ids`: every account on it."""
         return self._run(self._accounts(platform, ids))
 
     def accounts_without_id(self, platform: str) -> list[dict[str, Any]]:

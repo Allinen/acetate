@@ -49,7 +49,7 @@ pub enum Change {
     /// The artist holds the account but it isn't its own: it goes to the trash there, and
     /// to `to`.
     Move,
-    /// Nobody holds the account, and it's a reposter's, a label's or a collective's: it
+    /// Nobody holds the account, and it's a label's, a collective's or another artist's: it
     /// goes to the grouping `to` (a new one, or one there already), so that ingest puts its
     /// songs there. Proposed on no artist.
     Group,
@@ -65,7 +65,7 @@ pub struct Target {
     /// A grouping that has it already, or should.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grouping_id: Option<Uuid>,
-    /// A grouping made for it on adopting: a reposter's, a label's, a collective's.
+    /// A grouping made for it on adopting: a label's, a collective's, another artist's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_grouping: Option<NewGrouping>,
 }
@@ -310,7 +310,7 @@ pub async fn adopt(conn: &mut PgConnection, id: Uuid) -> anyhow::Result<Adopted>
                 let grouping = match (to.grouping_id, to.new_grouping) {
                     (Some(grouping), _) => grouping,
                     // One account, one grouping: another artist's proposal may have moved the
-                    // same reposter's account into one since this was proposed.
+                    // same account into one since this was proposed.
                     (None, Some(new)) => match super::groupings::with_platform_id(conn, &source.platform, source.external_id.as_deref().unwrap_or_default()).await?.first() {
                         Some(&existing) => existing,
                         None => super::groupings::create(conn, &new.kind, &new.name, "", &reason).await?,

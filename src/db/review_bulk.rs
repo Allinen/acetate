@@ -15,7 +15,7 @@
 //! the user can see.
 
 use serde::Serialize;
-use sqlx::PgConnection;
+use sqlx::{Acquire, PgConnection};
 use uuid::Uuid;
 
 use super::revisions::{self, EditRejected, Source};
@@ -353,10 +353,12 @@ pub struct Adopted {
 }
 
 /// Many proposals adopted at once, each as `review::adoption` makes it (a proposed new
-/// version isn't made the shown one): a track at a time, so one that fails leaves the
-/// others. The edits of one tool (`agent`, which the reason names) run as one, in the
-/// order given; a second proposal for a track the first one just changed is stale, as it
-/// would be adopted by itself.
+/// version isn't made the shown one). Each is adopted in a savepoint of its own, in the
+/// order given: one that fails (stale or refused) is rolled back whole, including an alias
+/// or an artist its credits by name made, and leaves the others. Each is built after the
+/// earlier ones are written, so an artist one made is found by name by the next, and a
+/// second proposal for a track the first one just changed is stale, as it would be adopted
+/// by itself.
 pub async fn adopt_proposals(
     conn: &mut PgConnection,
     flags: &[Uuid],
@@ -364,55 +366,47 @@ pub async fn adopt_proposals(
     describe: impl Fn(anyhow::Error) -> track_edits::Failure,
 ) -> anyhow::Result<Adopted> {
     let mut done = Adopted::default();
-    let mut groups: Vec<(track_edits::Edit, Vec<Uuid>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for &flag in flags {
         if !seen.insert(flag) {
             continue;
         }
-        let edit = match super::review::adoption(conn, flag).await {
+        let mut savepoint = conn.begin().await?;
+        let edit = match super::review::adoption(&mut savepoint, flag).await {
             Ok(Some((edit, _))) => edit,
             Ok(None) => {
+                savepoint.rollback().await?;
                 done.missing.push(flag);
                 continue;
             }
             // A credit by name that's several artists now, say: that one is left open.
-            Err(err) if err.downcast_ref::<EditRejected>().is_some() => {
-                done.refused.push(RefusedProposal { flag_id: flag, message: err.to_string() });
-                continue;
-            }
-            Err(err) => return Err(err),
-        };
-        match groups.iter_mut().find(|(group, _)| group.reason == edit.reason) {
-            Some((group, ids)) => {
-                for artist in edit.new_artists {
-                    if !group.new_artists.iter().any(|a| a.id == artist.id) {
-                        group.new_artists.push(artist);
-                    }
+            Err(err) => match err.downcast_ref::<EditRejected>() {
+                Some(EditRejected::Stale { .. }) => {
+                    savepoint.rollback().await?;
+                    done.stale.push(flag);
+                    continue;
                 }
-                group.tracks.extend(edit.tracks);
-                ids.push(flag);
+                Some(_) => {
+                    savepoint.rollback().await?;
+                    done.refused.push(RefusedProposal { flag_id: flag, message: err.to_string() });
+                    continue;
+                }
+                None => return Err(err),
+            },
+        };
+        let mut edited = track_edits::edit(&mut savepoint, &edit, may, &describe).await?;
+        match edited.tracks.remove(0).error {
+            None => {
+                savepoint.commit().await?;
+                done.adopted.push(flag);
             }
-            None => groups.push((edit, vec![flag])),
-        }
-    }
-    // New artists by stand-in (`review::stand_in`, one per name) that an earlier tool's edit
-    // made: a later one credits them instead of making the name again.
-    let mut made: std::collections::HashMap<Uuid, Uuid> = std::collections::HashMap::new();
-    for (mut edit, ids) in groups {
-        edit.new_artists.retain(|a| !made.contains_key(&a.id));
-        for credit in edit.tracks.iter_mut().filter_map(|t| t.meta.as_mut()).flat_map(|m| m.data.credits.iter_mut()) {
-            if let Some(&artist) = made.get(&credit.artist_id) {
-                credit.artist_id = artist;
-            }
-        }
-        let edited = track_edits::edit(conn, &edit, may, &describe).await?;
-        made.extend(edited.artists.iter().map(|(&stand_in, &artist)| (stand_in, artist)));
-        for (flag, track) in ids.into_iter().zip(edited.tracks) {
-            match track.error {
-                None => done.adopted.push(flag),
-                Some(failure) if failure.code == "stale" => done.stale.push(flag),
-                Some(failure) => done.refused.push(RefusedProposal { flag_id: flag, message: failure.message }),
+            Some(failure) => {
+                savepoint.rollback().await?;
+                if failure.code == "stale" {
+                    done.stale.push(flag);
+                } else {
+                    done.refused.push(RefusedProposal { flag_id: flag, message: failure.message });
+                }
             }
         }
     }

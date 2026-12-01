@@ -85,11 +85,11 @@ async fn an_own_account_is_added_once_adopted(_: PgPoolOptions, connect: PgConne
 }
 
 #[sqlx::test]
-async fn a_reposters_account_moves_to_a_grouping_of_its_own_with_its_tracks(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+async fn a_labels_account_moves_to_a_grouping_of_its_own_with_its_tracks(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     let lib = setup(connect).await?;
     hold(&lib, lib.both, 573).await?;
-    let to = Target { new_grouping: Some(NewGrouping { kind: "reposter".into(), name: "7xvn Archive".into() }), ..Default::default() };
-    let moved = proposal("reposter:573", 573, Change::Move, Some(to.clone()), vec![lib.v, lib.o]);
+    let to = Target { new_grouping: Some(NewGrouping { kind: "label".into(), name: "7xvn Archive".into() }), ..Default::default() };
+    let moved = proposal("label:573", 573, Change::Move, Some(to.clone()), vec![lib.v, lib.o]);
 
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
     assert!(db::account_proposals::propose(&mut tx, Some(lib.both), &moved).await?);
@@ -101,7 +101,7 @@ async fn a_reposters_account_moves_to_a_grouping_of_its_own_with_its_tracks(_: P
     assert_eq!(adopted.tracks_added, 2);
     assert_eq!(holders(&lib, 573).await?, [("grouping".to_string(), grouping)], "off the artist (in its trash), on the grouping");
     let (kind, name): (String, String) = sqlx::query_as("SELECT kind, name FROM groupings WHERE id = $1").bind(grouping).fetch_one(&lib.owner).await?;
-    assert_eq!((kind.as_str(), name.as_str()), ("reposter", "7xvn Archive"));
+    assert_eq!((kind.as_str(), name.as_str()), ("label", "7xvn Archive"));
     let tracks: Vec<Uuid> = sqlx::query_scalar("SELECT track_id FROM grouping_tracks WHERE grouping_id = $1 ORDER BY track_id").bind(grouping).fetch_all(&lib.owner).await?;
     let mut want = vec![lib.v, lib.o];
     want.sort();
@@ -116,12 +116,12 @@ async fn a_reposters_account_moves_to_a_grouping_of_its_own_with_its_tracks(_: P
     // second one.
     hold(&lib, lib.x, 573).await?;
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
-    assert!(db::account_proposals::propose(&mut tx, Some(lib.x), &proposal("reposter:573", 573, Change::Move, Some(to), vec![lib.h])).await?);
+    assert!(db::account_proposals::propose(&mut tx, Some(lib.x), &proposal("label:573", 573, Change::Move, Some(to), vec![lib.h])).await?);
     let id = db::account_proposals::list(&mut tx, &Filter { artist: Some(lib.x), ..Default::default() }, 10).await?[0].id;
     let again = db::account_proposals::adopt(&mut tx, id).await?;
     tx.commit().await?;
     assert_eq!(again.grouping_id, Some(grouping));
-    let groupings: i64 = sqlx::query_scalar("SELECT count(*) FROM groupings WHERE kind = 'reposter'").fetch_one(&lib.owner).await?;
+    let groupings: i64 = sqlx::query_scalar("SELECT count(*) FROM groupings WHERE kind = 'label'").fetch_one(&lib.owner).await?;
     assert_eq!(groupings, 1);
     Ok(())
 }
@@ -173,13 +173,13 @@ async fn a_rejection_keeps_why_and_proposals_are_checked(_: PgPoolOptions, conne
     Ok(())
 }
 
-/// An account nobody holds (a reposter's, judged before any of its songs were ingested):
+/// An account nobody holds (a label's, judged before any of its songs were ingested):
 /// proposed on no artist, adopted as a grouping holding it (a new one, or one named), so
 /// ingest files its songs there; refused once an artist or a grouping holds it.
 #[sqlx::test]
 async fn an_account_nobody_holds_goes_to_a_grouping(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     let lib = setup(connect).await?;
-    let new = Target { new_grouping: Some(NewGrouping { kind: "reposter".into(), name: "Some Archive".into() }), ..Default::default() };
+    let new = Target { new_grouping: Some(NewGrouping { kind: "label".into(), name: "Some Archive".into() }), ..Default::default() };
     let grouped = proposal("group:777", 777, Change::Group, Some(new.clone()), Vec::new());
 
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
@@ -214,7 +214,7 @@ async fn an_account_nobody_holds_goes_to_a_grouping(_: PgPoolOptions, connect: P
     let grouping = adopted.grouping_id.expect("a grouping was made");
     assert_eq!(holders(&lib, 777).await?, [("grouping".to_string(), grouping)]);
     let (kind, name): (String, String) = sqlx::query_as("SELECT kind, name FROM groupings WHERE id = $1").bind(grouping).fetch_one(&lib.owner).await?;
-    assert_eq!((kind.as_str(), name.as_str()), ("reposter", "Some Archive"));
+    assert_eq!((kind.as_str(), name.as_str()), ("label", "Some Archive"));
 
     // Into a grouping named, with the tracks that came from it.
     let to_it = Target { grouping_id: Some(grouping), ..Default::default() };

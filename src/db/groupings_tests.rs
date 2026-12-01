@@ -135,44 +135,6 @@ async fn a_collectives_account_takes_its_songs_instead_of_an_artist(_: PgPoolOpt
     // No one credited: the server's own check flags it, for Review.
     let flags: Vec<String> = sqlx::query_scalar("SELECT kind FROM review_flags WHERE track_id = $1 AND resolved_at IS NULL").bind(track).fetch_all(&lib.owner).await?;
     assert!(flags.iter().any(|k| k == "missing_artists"), "{flags:?}");
-    assert!(!flags.iter().any(|k| k == "reposted"), "a collective's members post their own songs: {flags:?}");
-    Ok(())
-}
-
-#[sqlx::test]
-async fn a_song_from_a_reposters_account_is_flagged_until_someone_credits_it(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
-    use crate::model::{Credit, TrackMetadata};
-    let lib = setup(connect).await?;
-    let dir = tempfile::tempdir()?;
-    let store = BlobStore::open(dir.path())?;
-    let mut tx = db::begin(&lib.owner, None).await?;
-    let archive = db::groupings::create(&mut tx, "reposter", "Mira Vale Archive", "", "").await?;
-    db::sources::add_snapshot(&mut tx, SourceOwner::Grouping(archive), &netease(Kind::Artist, "artist_id", 10)).await?;
-    tx.commit().await?;
-
-    let report = ingest_glass_harbor(&lib.owner, &store, "01 - Glass Harbor.flac", 1, 10).await?;
-    let track = report.track_id.unwrap();
-    assert!(report.artists.is_empty(), "no one credited as the reposter: {:?}", report.artists);
-    assert_eq!(in_grouping(&lib.owner, archive).await?.0, vec![track]);
-    let flagged: (String, serde_json::Value) =
-        sqlx::query_as("SELECT kind, related FROM review_flags WHERE track_id = $1 AND kind = 'reposted' AND resolved_at IS NULL").bind(track).fetch_one(&lib.owner).await?;
-    assert_eq!(flagged.1, json!({ "grouping_id": archive, "name": "Mira Vale Archive", "grouping_kind": "reposter" }));
-
-    // Someone says who made it: settled.
-    let (variant, data): (Uuid, serde_json::Value) = sqlx::query_as(
-        "SELECT r.variant_id, r.data FROM track_revisions r JOIN tracks t ON t.primary_variant_id = r.variant_id
-         WHERE t.id = $1 AND r.kind = 'internal' ORDER BY r.created_at DESC LIMIT 1",
-    )
-    .bind(track)
-    .fetch_one(&lib.owner)
-    .await?;
-    let mut meta: TrackMetadata = serde_json::from_value(data)?;
-    meta.credits = vec![Credit { artist_id: lib.both, role: "primary".into(), alias_id: None }];
-    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
-    db::revisions::write_internal(&mut tx, track, variant, None, &meta, db::revisions::Source::Edit, "", false).await?;
-    tx.commit().await?;
-    let resolution: String = sqlx::query_scalar("SELECT resolution FROM review_flags WHERE track_id = $1 AND kind = 'reposted'").bind(track).fetch_one(&lib.owner).await?;
-    assert_eq!(resolution, "credited");
     Ok(())
 }
 
