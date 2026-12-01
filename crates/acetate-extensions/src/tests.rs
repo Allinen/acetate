@@ -214,6 +214,7 @@ fn a_folder_adds_and_replaces_and_says_what_it_skipped() {
 fn the_built_in_ones_load() {
     let r = Registry::builtin();
     assert!(r.shape("youtube", "track").is_some() && r.shape("custom", "artist").is_some());
+    assert!(r.shape("vk", "track").is_some() && r.shape("spotify", "album").is_some());
 }
 
 #[test]

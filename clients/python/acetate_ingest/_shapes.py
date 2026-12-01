@@ -82,6 +82,10 @@ SHAPES: dict[tuple[str, str], Shape] = {
     ("spotify", "artist"): Shape(id_field="artist_id", fields={
         "artist_id": Field("str", required=True),
     }),
+    ("vk", "track"): Shape(id_field="song_id", fields={
+        "song_id": Field("str", required=True),
+        "song_upload_date": Field("str", required=False),
+    }),
     ("custom", "track"): Shape(id_field=None, fields={
         "label": Field("str", required=True),
         "description": Field("str", required=False),
@@ -277,6 +281,16 @@ class SpotifyArtist(ShapedSource):
 
 
 @dataclass(frozen=True, kw_only=True)
+class VkTrack(ShapedSource):
+    """A track's source on vk. Its id: `song_id`."""
+
+    platform: ClassVar[str] = "vk"
+    kind: ClassVar[str] = "track"
+    song_id: str
+    song_upload_date: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class CustomTrack(ShapedSource):
     """A track's source on custom. Its id: none: sources with the same data are the same."""
 
@@ -327,6 +341,7 @@ __all__ = [
     "SpotifyTrack",
     "SpotifyAlbum",
     "SpotifyArtist",
+    "VkTrack",
     "CustomTrack",
     "CustomAlbum",
     "CustomArtist",

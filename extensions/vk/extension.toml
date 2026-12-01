@@ -1,0 +1,14 @@
+[extension]
+name = "vk"
+title = "VK"
+api = 3
+
+# An audio is "<owner_id>_<audio_id>": the owner is a user (positive) or a group (negative), and audio ids repeat
+# across owners, so the pair is the id. The upload date is the uploader's, not a release date.
+[[shape]]
+kind = "track"
+id = "song_id"
+fields = [
+  { name = "song_id", type = "str", required = true },
+  { name = "song_upload_date", type = "str" },
+]
