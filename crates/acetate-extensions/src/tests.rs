@@ -240,3 +240,15 @@ fn the_built_in_ones_read_the_links_they_always_did() {
     assert_eq!(found(r, "https://music.163.com/#/song?id=1", "album"), None);
     assert!(r.reads_site_of("https://music.163.com/#/song?id=1") && !r.reads_site_of("https://drive.google.com/x"));
 }
+
+#[test]
+fn spotify_links_keep_only_the_id() {
+    let r = Registry::builtin();
+    let track = one("spotify", "song_id", "7v3rmoy5jcn4h5UqwQyCM3");
+    assert_eq!(found(r, "https://open.spotify.com/track/7v3rmoy5jcn4h5UqwQyCM3", "track"), track);
+    assert_eq!(found(r, "https://open.spotify.com/intl-fi/track/7v3rmoy5jcn4h5UqwQyCM3?si=abc123", "track"), track);
+    assert_eq!(found(r, "https://open.spotify.com/album/0kAsHnAa5NaKDJAX3jfVjn", "album"), one("spotify", "album_id", "0kAsHnAa5NaKDJAX3jfVjn"));
+    assert_eq!(found(r, "https://open.spotify.com/artist/67lytN32YpUxiSeWlKfHJ3", "artist"), one("spotify", "artist_id", "67lytN32YpUxiSeWlKfHJ3"));
+    assert_eq!(found(r, "https://open.spotify.com/track/tooshort", "track"), None);
+    assert_eq!(found(r, "https://open.spotify.com/track/7v3rmoy5jcn4h5UqwQyCM3", "album"), None);
+}

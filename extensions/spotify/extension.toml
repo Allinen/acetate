@@ -1,0 +1,50 @@
+[extension]
+name = "spotify"
+title = "Spotify"
+api = 3
+
+# Spotify ids are 22 base-62 characters.
+[[shape]]
+kind = "track"
+id = "song_id"
+fields = [
+  { name = "song_id", type = "str", required = true },
+  { name = "isrc", type = "str" },
+]
+
+[[shape]]
+kind = "album"
+id = "album_id"
+fields = [
+  { name = "album_id", type = "str", required = true },
+  { name = "upc", type = "str" },
+]
+
+[[shape]]
+kind = "artist"
+id = "artist_id"
+fields = [
+  { name = "artist_id", type = "str", required = true },
+]
+
+# Shared links carry a country prefix (/intl-fi/) and a ?si= share token at times; neither is kept.
+[[link]]
+kind = "track"
+open = "https://open.spotify.com/track/{song_id}"
+match = ["https://open.spotify.com/track/{song_id}", "https://open.spotify.com/intl-{country}/track/{song_id}"]
+set = { song_id = "{song_id}" }
+captures = { song_id = { class = "id", len = 22 } }
+
+[[link]]
+kind = "album"
+open = "https://open.spotify.com/album/{album_id}"
+match = ["https://open.spotify.com/album/{album_id}", "https://open.spotify.com/intl-{country}/album/{album_id}"]
+set = { album_id = "{album_id}" }
+captures = { album_id = { class = "id", len = 22 } }
+
+[[link]]
+kind = "artist"
+open = "https://open.spotify.com/artist/{artist_id}"
+match = ["https://open.spotify.com/artist/{artist_id}", "https://open.spotify.com/intl-{country}/artist/{artist_id}"]
+set = { artist_id = "{artist_id}" }
+captures = { artist_id = { class = "id", len = 22 } }

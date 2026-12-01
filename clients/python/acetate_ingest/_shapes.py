@@ -71,6 +71,17 @@ SHAPES: dict[tuple[str, str], Shape] = {
     ("youtube", "artist"): Shape(id_field="channel", fields={
         "channel": Field("str", required=True),
     }),
+    ("spotify", "track"): Shape(id_field="song_id", fields={
+        "song_id": Field("str", required=True),
+        "isrc": Field("str", required=False),
+    }),
+    ("spotify", "album"): Shape(id_field="album_id", fields={
+        "album_id": Field("str", required=True),
+        "upc": Field("str", required=False),
+    }),
+    ("spotify", "artist"): Shape(id_field="artist_id", fields={
+        "artist_id": Field("str", required=True),
+    }),
     ("custom", "track"): Shape(id_field=None, fields={
         "label": Field("str", required=True),
         "description": Field("str", required=False),
@@ -237,6 +248,35 @@ class YouTubeArtist(ShapedSource):
 
 
 @dataclass(frozen=True, kw_only=True)
+class SpotifyTrack(ShapedSource):
+    """A track's source on spotify. Its id: `song_id`."""
+
+    platform: ClassVar[str] = "spotify"
+    kind: ClassVar[str] = "track"
+    song_id: str
+    isrc: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpotifyAlbum(ShapedSource):
+    """A album's source on spotify. Its id: `album_id`."""
+
+    platform: ClassVar[str] = "spotify"
+    kind: ClassVar[str] = "album"
+    album_id: str
+    upc: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class SpotifyArtist(ShapedSource):
+    """A artist's source on spotify. Its id: `artist_id`."""
+
+    platform: ClassVar[str] = "spotify"
+    kind: ClassVar[str] = "artist"
+    artist_id: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class CustomTrack(ShapedSource):
     """A track's source on custom. Its id: none: sources with the same data are the same."""
 
@@ -284,6 +324,9 @@ __all__ = [
     "KuwoArtist",
     "YouTubeTrack",
     "YouTubeArtist",
+    "SpotifyTrack",
+    "SpotifyAlbum",
+    "SpotifyArtist",
     "CustomTrack",
     "CustomAlbum",
     "CustomArtist",

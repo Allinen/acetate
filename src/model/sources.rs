@@ -227,7 +227,7 @@ mod tests {
         // Not an object.
         assert!(validate(Kind::Track, new("netease", json!([]))).is_err());
         // Unknown platform / kind combination.
-        assert!(validate(Kind::Track, new("spotify", json!({}))).is_err());
+        assert!(validate(Kind::Track, new("napster", json!({}))).is_err());
         assert!(validate(Kind::Album, new("youtube", json!({}))).is_err());
     }
 
