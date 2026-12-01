@@ -21,6 +21,7 @@ root = Path(__file__).resolve().parent.parent
 PLACES = [
     ("Cargo.toml", r'^(version = ")([^"]+)(")', re.M),
     ("crates/acetate-extensions/Cargo.toml", r'^(version = ")([^"]+)(")', re.M),
+    ("crates/acetate-audioprint/Cargo.toml", r'^(version = ")([^"]+)(")', re.M),
     ("clients/core/Cargo.toml", r'^(version = ")([^"]+)(")', re.M),
     ("clients/desktop/Cargo.toml", r'^(version = ")([^"]+)(")', re.M),
     ("clients/android/rust/Cargo.toml", r'^(version = ")([^"]+)(")', re.M),

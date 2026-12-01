@@ -43,6 +43,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "acetate-audioprint"
+version = "0.4.8"
+dependencies = [
+ "clap",
+ "rustfft",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "acetate-extensions"
 version = "0.4.8"
 dependencies = [

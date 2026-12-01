@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/acetate-extensions"]
+members = [".", "crates/acetate-extensions", "crates/acetate-audioprint"]
 
 [package]
 name = "acetate"
@@ -52,6 +52,13 @@ debug = false
 
 # Password hashing is deliberately slow; unoptimized (debug builds) it's many times slower
 # still, making logins sluggish during development. Optimize just those crates.
+# Audio prints run FFTs over whole songs; unoptimized, a comparison takes minutes.
+[profile.dev.package.acetate-audioprint]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
 [profile.dev.package.argon2]
 opt-level = 3
 
