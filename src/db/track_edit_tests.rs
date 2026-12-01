@@ -433,7 +433,7 @@ async fn sources_added_made_the_origin_and_trashed_with_the_track(_: PgPoolOptio
         .await?;
     let stand_in = Uuid::from_u128(0x5);
     let sources = |trash: Vec<Uuid>, origin: Option<Uuid>| SourcesEdit {
-        add: vec![AddSource { id: Some(stand_in), platform: "netease".into(), data: serde_json::json!({ "song_id": 123 }) }],
+        add: vec![AddSource { id: Some(stand_in), platform: "netease".into(), secondary_source: None, data: serde_json::json!({ "song_id": 123 }) }],
         trash,
         origin,
         ..Default::default()
@@ -478,7 +478,7 @@ async fn every_source_replaced_with_one_on_many_tracks(_: PgPoolOptions, connect
     let mut tx = db::begin(&lib.owner, None).await?;
     let valid = crate::model::sources::validate(
         crate::model::sources::Kind::Track,
-        crate::model::sources::NewSource { platform: "custom".into(), source_id: None, captured_at: None, data: drive.clone() },
+        crate::model::sources::NewSource { platform: "custom".into(), source_id: None, captured_at: None, secondary_source: None, data: drive.clone() },
     )?;
     let had = db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.o), &valid).await?.source_id;
     tx.commit().await?;
@@ -487,7 +487,7 @@ async fn every_source_replaced_with_one_on_many_tracks(_: PgPoolOptions, connect
     for track in [lib.v, lib.o] {
         let old: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM sources WHERE track_id = $1").bind(track).fetch_all(&lib.owner).await?;
         let sources = SourcesEdit {
-            add: vec![AddSource { id: Some(stand_in), platform: "custom".into(), data: drive.clone() }],
+            add: vec![AddSource { id: Some(stand_in), platform: "custom".into(), secondary_source: None, data: drive.clone() }],
             trash: old,
             origin: Some(stand_in),
             ..Default::default()

@@ -94,7 +94,12 @@ impl Proposals {
         for source in related.get("sources").and_then(|s| s.as_array()).into_iter().flatten() {
             let platform = source.get("platform").and_then(|p| p.as_str()).unwrap_or("?");
             let data = source.get("data").map(|d| d.to_string()).unwrap_or_default();
-            ui.label(RichText::new(format!("Source: {platform} {data}")).color(P.muted).small());
+            let secondary = match source.get("secondary_source").and_then(|s| s.as_bool()) {
+                Some(true) => " (secondary: a copy someone else posted)",
+                Some(false) => " (the maker's own)",
+                None => "",
+            };
+            ui.label(RichText::new(format!("Source: {platform} {data}{secondary}")).color(P.muted).small());
         }
         let evidence = related.get("evidence").and_then(|e| e.as_array()).cloned().unwrap_or_default();
         if !evidence.is_empty() {

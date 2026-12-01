@@ -43,6 +43,7 @@ async fn navidrome_users_and_annotations_move_over(
         platform: "custom".into(),
         source_id: None,
         captured_at: None,
+        secondary_source: None,
         data: serde_json::json!({ "label": "test" }),
     })?;
     let options = IngestOptions {

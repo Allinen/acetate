@@ -208,7 +208,7 @@ async fn a_source_that_says_too_little_is_flagged(_: PgPoolOptions, connect: PgC
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
     let label_only = crate::model::sources::validate(
         crate::model::sources::Kind::Track,
-        crate::model::sources::NewSource { platform: "custom".into(), source_id: Some(source), captured_at: None, data: serde_json::json!({ "label": "test" }) },
+        crate::model::sources::NewSource { platform: "custom".into(), source_id: Some(source), captured_at: None, secondary_source: None, data: serde_json::json!({ "label": "test" }) },
     )?;
     db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.v), &label_only).await?;
     tx.commit().await?;
@@ -218,7 +218,7 @@ async fn a_source_that_says_too_little_is_flagged(_: PgPoolOptions, connect: PgC
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
     let netease = crate::model::sources::validate(
         crate::model::sources::Kind::Track,
-        crate::model::sources::NewSource { platform: "netease".into(), source_id: None, captured_at: None, data: serde_json::json!({ "song_id": 12345 }) },
+        crate::model::sources::NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: serde_json::json!({ "song_id": 12345 }) },
     )?;
     db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.v), &netease).await?;
     tx.commit().await?;

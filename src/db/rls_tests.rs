@@ -144,6 +144,7 @@ pub(super) async fn make_track(
             platform: "custom".into(),
             source_id: None,
             captured_at: None,
+            secondary_source: None,
             // With a description: a label alone would raise "source says too little".
             data: json!({ "label": "test", "description": "made by the tests" }),
         },

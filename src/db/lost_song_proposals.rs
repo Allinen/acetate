@@ -109,7 +109,7 @@ async fn check(conn: &mut PgConnection, extra: Uuid, proposal: &Proposal) -> any
             .collect();
     let mut lacking: Vec<(ValidSource, ProposedSource)> = Vec::new();
     for given in &proposal.sources {
-        let new = NewSource { platform: given.platform.clone(), source_id: None, captured_at: None, data: given.data.clone() };
+        let new = NewSource { platform: given.platform.clone(), source_id: None, captured_at: None, secondary_source: None, data: given.data.clone() };
         let valid = sources::validate(Kind::Track, new).map_err(|e| invalid(e.0))?;
         let Some(external_id) = valid.external_id.clone() else {
             return Err(invalid(format!("a {} source with no id can't be told apart from the lost song's", valid.platform)));

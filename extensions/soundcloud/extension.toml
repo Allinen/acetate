@@ -16,6 +16,9 @@ fields = [
   { name = "song_uid", type = "str" },
   { name = "song_permalink", type = "str" },
   { name = "song_description", type = "str" },
+  # The account that posted it, as the platform's user id: what tells whose upload it was
+  # even after the account's permalink changes.
+  { name = "uploader_id", type = "int" },
 ]
 
 [[shape]]

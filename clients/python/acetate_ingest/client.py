@@ -178,6 +178,13 @@ class _Client:
         params = {"resolved": "true" if resolved else None, "artist": artist_id, "platform": platform, "account": account, "limit": 1000}
         return (yield from self._search("/api/account-proposals", **params))
 
+    def _propose_artist(self, artist_id: str, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
+        return (yield _Call("POST", f"/api/artists/{artist_id}/proposals", json_body={"proposal": proposal, "preview": preview}))
+
+    def _artist_proposals(self, resolved: bool, artist_id: str | None) -> _Operation[list[dict[str, Any]]]:
+        params = {"resolved": "true" if resolved else None, "artist": artist_id, "limit": 1000}
+        return (yield from self._search("/api/artist-proposals", **params))
+
     def _catalog(self) -> _Operation[dict[str, Any]]:
         return _rows(dict((yield _Call("GET", "/api/catalog"))))
 
@@ -503,6 +510,21 @@ class Acetate(_Client):
         (`platform` and `account` together)."""
         return self._run(self._account_proposals(resolved, artist_id, platform, account))
 
+    def propose_artist(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+        """Proposes an edit to an artist for a person to adopt or reject on the Review page.
+        `proposal`: `{"key", "agent", "job_id"?, "patch", "base"?, "reason", "evidence"?}`;
+        `patch` has any of `name`, `disambiguation`, `aliases_add` (a list of names) and
+        `merge_from` (another artist's id: it is the same artist, merged into this one with its
+        name kept as an alias). `base`: the artist revision it was made from (adopting is
+        refused if the artist has a newer one). See the server's `db::artist_proposals`.
+        Answers `{"added": bool}`: false if one with the same key is open."""
+        return self._run(self._propose_artist(artist_id, proposal, preview))
+
+    def artist_proposals(self, *, resolved: bool = False, artist_id: str | None = None) -> list[dict[str, Any]]:
+        """Artist proposals, newest first: open ones, or settled ones (`resolved`, with their
+        `resolution`: a rejection's says why). Of one artist if `artist_id` is given."""
+        return self._run(self._artist_proposals(resolved, artist_id))
+
     def review_flags(self, *, kind: str | None = None, resolved: bool = False, track_id: str | None = None) -> list[dict[str, Any]]:
         """Review flags, newest first: open ones, or settled ones (`resolved`, with their
         `resolution`: a rejected proposal's says why). E.g. `kind="proposal"`."""
@@ -754,6 +776,14 @@ class AsyncAcetate(_Client):
     async def account_proposals(self, *, resolved: bool = False, artist_id: str | None = None, platform: str | None = None, account: str | None = None) -> list[dict[str, Any]]:
         """As `Acetate.account_proposals`."""
         return await self._run(self._account_proposals(resolved, artist_id, platform, account))
+
+    async def propose_artist(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+        """As `Acetate.propose_artist`."""
+        return await self._run(self._propose_artist(artist_id, proposal, preview))
+
+    async def artist_proposals(self, *, resolved: bool = False, artist_id: str | None = None) -> list[dict[str, Any]]:
+        """As `Acetate.artist_proposals`."""
+        return await self._run(self._artist_proposals(resolved, artist_id))
 
     async def review_flags(self, *, kind: str | None = None, resolved: bool = False, track_id: str | None = None) -> list[dict[str, Any]]:
         """As `Acetate.review_flags`."""

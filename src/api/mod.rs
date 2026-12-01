@@ -7,6 +7,7 @@
 
 mod access;
 mod account_proposals;
+mod artist_proposals;
 mod annotations;
 mod auth;
 mod covers;
@@ -266,6 +267,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/account-proposals/adopt", require(&[EditMetadata, EditSources], post(account_proposals::adopt_many)))
         .route("/api/account-proposals/{id}/adopt", require(&[EditMetadata, EditSources], post(account_proposals::adopt)))
         .route("/api/account-proposals/{id}/resolve", require(&[EditMetadata], post(account_proposals::resolve)))
+        .route("/api/artist-proposals", require(&[EditMetadata], get(artist_proposals::list)))
+        .route("/api/artist-proposals/adopt", require(&[EditMetadata], post(artist_proposals::adopt_many)))
+        .route("/api/artist-proposals/{id}/adopt", require(&[EditMetadata], post(artist_proposals::adopt)))
+        .route("/api/artist-proposals/{id}/resolve", require(&[EditMetadata], post(artist_proposals::resolve)))
         .route("/api/tracks/singles", require(&[EditMetadata], post(review::make_singles)))
         .route("/api/tracks/edit", require(&[EditMetadata], post(tracks::edit_many)))
         // Files that didn't import: whoever uploaded them (admins: all).
@@ -424,6 +429,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/artists/{id}/merge", require(&[EditMetadata], post(catalog::merge_artist)))
         .route("/api/artists/{id}/credited-as", require(&[EditMetadata], post(catalog::credit_as)))
         .route("/api/artists/{id}/sources", require(&[EditSources], post(sources::add_artist_source)))
+        .route("/api/artists/{id}/proposals", require(&[EditMetadata], post(artist_proposals::propose)))
         .route("/api/artists/{id}/account-proposals", require(&[EditMetadata, EditSources], post(account_proposals::propose)))
         // Groupings (collectives, eras, projects).
         .route("/api/groupings", require(&[EditMetadata], post(groupings::create)))

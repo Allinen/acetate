@@ -25,7 +25,7 @@ fn origin_from_link(word: &str) -> Option<ValidSource> {
     let registry = crate::extensions::registry();
     let found = registry.match_link(link, "track", true)?;
     let data = registry.data_from_fields(&found.platform, "track", &found.fields).ok()?;
-    let new = NewSource { platform: found.platform, source_id: None, captured_at: None, data };
+    let new = NewSource { platform: found.platform, source_id: None, captured_at: None, secondary_source: None, data };
     sources::validate(Kind::Track, new).ok()
 }
 

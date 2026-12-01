@@ -157,6 +157,10 @@ pub async fn add_snapshot(
         }
     };
 
+    if let Some(secondary) = source.secondary_source {
+        sqlx::query!("UPDATE sources SET secondary_source = $2 WHERE id = $1", source_id, secondary).execute(&mut *conn).await?;
+    }
+
     let captured_at = source.captured_at.unwrap_or_else(Utc::now);
 
     // Reuse the snapshot just before this point in time if it has exactly the same data.
@@ -420,6 +424,8 @@ pub struct Source {
     pub id: Uuid,
     pub platform: String,
     pub external_id: Option<String>,
+    /// Whether it's a copy someone other than the maker posted; None: nobody has said.
+    pub secondary_source: Option<bool>,
     /// Newest first.
     pub snapshots: Vec<Snapshot>,
 }
@@ -435,7 +441,7 @@ pub struct Snapshot {
 pub async fn list_for(conn: &mut PgConnection, owner_id: Uuid) -> sqlx::Result<Vec<Source>> {
     let sources = sqlx::query!(
         r#"
-        SELECT id, platform, external_id FROM sources
+        SELECT id, platform, external_id, secondary_source FROM sources
         WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1) AND trashed_at IS NULL
         ORDER BY platform, id
         "#,
@@ -451,6 +457,7 @@ pub async fn list_for(conn: &mut PgConnection, owner_id: Uuid) -> sqlx::Result<V
             id: s.id,
             platform: s.platform,
             external_id: s.external_id,
+            secondary_source: s.secondary_source,
         })
         .collect())
 }
@@ -461,7 +468,7 @@ pub async fn list_for_extras(conn: &mut PgConnection, extra_ids: &[Uuid]) -> sql
         return Ok(HashMap::new());
     }
     let sources = sqlx::query!(
-        r#"SELECT id, extra_id AS "extra_id!", platform, external_id FROM sources
+        r#"SELECT id, extra_id AS "extra_id!", platform, external_id, secondary_source FROM sources
            WHERE extra_id = ANY($1) AND trashed_at IS NULL
            ORDER BY platform, id"#,
         extra_ids
@@ -476,6 +483,7 @@ pub async fn list_for_extras(conn: &mut PgConnection, extra_ids: &[Uuid]) -> sql
             id: s.id,
             platform: s.platform,
             external_id: s.external_id,
+            secondary_source: s.secondary_source,
         });
     }
     Ok(out)

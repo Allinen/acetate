@@ -80,7 +80,7 @@ impl Setup {
         let options = IngestOptions {
             user: None,
             uploaded_filename: file_name.into(),
-            origin: sources::validate(Kind::Track, NewSource { platform: "netease".into(), source_id: None, captured_at: None, data: json!({ "song_id": 7 }) })?,
+            origin: sources::validate(Kind::Track, NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": 7 }) })?,
             status: "released".into(),
             sources: Vec::new(),
             restrict_to,

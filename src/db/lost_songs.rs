@@ -204,7 +204,7 @@ pub async fn found(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<Opt
             continue;
         }
         for snapshot in source.snapshots.iter().rev() {
-            let given = NewSource { platform: source.platform.clone(), source_id: None, captured_at: Some(snapshot.captured_at), data: snapshot.data.clone() };
+            let given = NewSource { platform: source.platform.clone(), source_id: None, captured_at: Some(snapshot.captured_at), secondary_source: None, data: snapshot.data.clone() };
             let valid = sources::validate(Kind::Track, given)?;
             super::sources::add_snapshot(conn, SourceOwner::Track(flag.track_id), &valid).await?;
         }

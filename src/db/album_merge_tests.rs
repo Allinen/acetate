@@ -52,7 +52,7 @@ async fn split_album(lib: &Library) -> anyhow::Result<Split> {
     let b_cover = db::covers::add(&mut tx, CoverOwner::Album(b), &cover(B_IMAGE)).await?;
     let source = sources::validate(
         Kind::Album,
-        NewSource { platform: "netease".into(), source_id: None, captured_at: None, data: json!({ "album_id": 7 }) },
+        NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "album_id": 7 }) },
     )?;
     db::sources::add_snapshot(&mut tx, SourceOwner::Album(b), &source).await?;
     sqlx::query("INSERT INTO shares (token_sha256, album_id, created_by) VALUES ($1, $2, $3)")

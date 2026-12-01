@@ -415,6 +415,7 @@ mod tests {
                 platform: "custom".into(),
                 source_id: None,
                 captured_at: None,
+                secondary_source: None,
                 data: json!({ "label": "test", "description": "made by the tests" }),
             },
         )?;

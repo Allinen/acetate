@@ -82,7 +82,7 @@ fn invalid(msg: impl Into<String>) -> anyhow::Error {
 }
 
 fn account(proposal: &Proposal) -> anyhow::Result<ValidSource> {
-    let source = NewSource { platform: proposal.platform.clone(), source_id: None, captured_at: None, data: proposal.data.clone() };
+    let source = NewSource { platform: proposal.platform.clone(), source_id: None, captured_at: None, secondary_source: None, data: proposal.data.clone() };
     let valid = sources::validate(Kind::Artist, source).map_err(|e| invalid(e.0))?;
     if valid.external_id.is_none() {
         return Err(invalid(format!("{} accounts have no id to tell them by", proposal.platform)));

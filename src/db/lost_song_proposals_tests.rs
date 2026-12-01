@@ -16,11 +16,11 @@ use crate::db::review::ProposedSource;
 use crate::model::sources::{self, Kind, NewSource, SourceOwner};
 
 fn sc(id: i64) -> NewSource {
-    NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, data: json!({ "song_id": id, "song_permalink": format!("a/song-{id}") }) }
+    NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": id, "song_permalink": format!("a/song-{id}") }) }
 }
 
 fn proposed(id: i64) -> ProposedSource {
-    ProposedSource { platform: "soundcloud".into(), data: json!({ "song_id": id, "song_permalink": format!("a/song-{id}") }) }
+    ProposedSource { platform: "soundcloud".into(), secondary_source: None, data: json!({ "song_id": id, "song_permalink": format!("a/song-{id}") }) }
 }
 
 fn proposal(key: &str, sources: Vec<ProposedSource>, release_date: Option<&str>, duration_ms: Option<i64>) -> Proposal {

@@ -102,7 +102,7 @@ async fn repair(pool: &PgPool, store: &BlobStore, user: Uuid, found: &Found) -> 
         .map_err(|e| failed(&e))?;
         system.end(&mut tx).await.map_err(|e| failed(&e))?;
         let row = row.ok_or("the track's file has no origin recorded")?;
-        ValidSource { platform: row.platform, source_id: None, captured_at: None, external_id: row.external_id, data: row.data }
+        ValidSource { platform: row.platform, source_id: None, captured_at: None, secondary_source: None, external_id: row.external_id, data: row.data }
     };
     let reason = "sound taken out of its video";
     let options = ReplaceOptions { user: Some(user), uploaded_filename: name.clone(), origin, reason: reason.into(), volume: None, original_filename: None };

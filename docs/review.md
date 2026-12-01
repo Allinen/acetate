@@ -73,6 +73,32 @@ For a move, `to` is `{"artist_id"}`, `{"grouping_id"}` or `{"new_grouping": {kin
 An account nobody in the library holds yet (a reposter's, judged from its uploads) is
 proposed on no artist, to `POST /api/account-proposals`, with `change: "group"` and `to`
 a grouping: adopting it puts the account there, so its songs are flagged when ingested.
+
+## Artists
+
+A tool can propose an edit to an artist: another name it goes by, a new name or
+disambiguation, or another artist that is the same one. They are listed above the tracks,
+under *Proposed artist edits*. **Adopt** makes the edit as you. A merge keeps the merged
+artist's name as an alias, as merging by hand does. A proposed alias that is also another
+artist's name says so, since that's usually a duplicate to merge instead. **Reject** takes a
+reason, which the tool reads before it proposes about the artist again. If the artist was
+edited since a proposal that gave its `base` revision, adopting is refused and the proposal
+stays.
+
+Tools send them to `POST /api/artists/{id}/proposals`
+`{"proposal": {key, agent, job_id?, patch: {name?, disambiguation?, aliases_add?, merge_from?}, base?, reason, evidence?}, "preview"?}`;
+`GET /api/artist-proposals` lists them, `POST /api/artist-proposals/{id}/adopt` and
+`/resolve` settle one, and `POST /api/artist-proposals/adopt` `{"ids": [...]}` adopts up to
+500, each on its own.
+
+## Secondary sources
+
+A source can be marked *secondary*: a copy someone other than the maker posted (a
+re-upload, a repost), not where the maker released it. Whoever adds a source says so
+(`"secondary_source": true` on a source in an upload's description or a track edit, or on
+a proposal's `sources`); naming a source a track has already, with its data, sets the flag
+there. Not said is not the same as `false`, which says it's the maker's own. An account can
+post its own songs and other people's side by side, so it's said for each source.
 An artist has at most one open proposal per `key`. `GET /api/account-proposals`
 (`?resolved=true`, `&artist=`, `&platform=&account=`) lists them,
 `POST /api/account-proposals/{id}/adopt` and `POST /api/account-proposals/adopt`

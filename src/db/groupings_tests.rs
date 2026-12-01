@@ -18,7 +18,7 @@ use crate::model::sources::{self, Kind, NewSource, SourceOwner, ValidSource};
 use crate::storage::BlobStore;
 
 fn netease(kind: Kind, field: &str, id: i64) -> ValidSource {
-    let source = NewSource { platform: "netease".into(), source_id: None, captured_at: None, data: json!({ field: id }) };
+    let source = NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ field: id }) };
     sources::validate(kind, source).unwrap()
 }
 
@@ -256,7 +256,7 @@ async fn an_artist_is_merged_into_an_existing_collective(_: PgPoolOptions, conne
     // import made an artist of the same account (NetEase 10).
     let mut tx = db::begin(&lib.owner, None).await?;
     let crew = db::groupings::create(&mut tx, "collective", "Tide Crew", "", "").await?;
-    let soundcloud = sources::validate(Kind::Artist, NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, data: json!({ "artist_id": 77 }) })?;
+    let soundcloud = sources::validate(Kind::Artist, NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "artist_id": 77 }) })?;
     db::sources::add_snapshot(&mut tx, SourceOwner::Grouping(crew), &soundcloud).await?;
     tx.commit().await?;
     let first = ingest_glass_harbor(&lib.owner, &store, "01 - Glass Harbor.flac", 1, 10).await?;

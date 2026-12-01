@@ -29,7 +29,7 @@ fn proposal(key: &str, account: i64, change: Change, to: Option<Target>, tracks:
 /// Puts SoundCloud account `account` on an artist, as the system (ingest does this).
 async fn hold(lib: &Library, artist: Uuid, account: i64) -> anyhow::Result<()> {
     let mut tx = db::begin(&lib.owner, None).await?;
-    let source = NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, data: json!({ "artist_id": account }) };
+    let source = NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "artist_id": account }) };
     db::sources::add_snapshot(&mut tx, SourceOwner::Artist(artist), &sources::validate(Kind::Artist, source)?).await?;
     tx.commit().await?;
     Ok(())

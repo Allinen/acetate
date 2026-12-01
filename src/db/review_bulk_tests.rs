@@ -147,7 +147,7 @@ async fn the_catalog_says_where_tracks_come_from(_: PgPoolOptions, connect: PgCo
     tx.commit().await?;
 
     let mut tx = db::begin(&lib.owner, None).await?;
-    let youtube = sources::validate(Kind::Track, NewSource { platform: "youtube".into(), source_id: None, captured_at: None, data: json!({ "song_id": "dQw4w9WgXcQ" }) })?;
+    let youtube = sources::validate(Kind::Track, NewSource { platform: "youtube".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": "dQw4w9WgXcQ" }) })?;
     db::sources::add_snapshot(&mut tx, SourceOwner::Track(lib.v), &youtube).await?;
     tx.commit().await?;
 

@@ -29,7 +29,7 @@ struct Dupe {
 async fn add_source(conn: &mut sqlx::PgConnection, track: Uuid, platform: &str, data: serde_json::Value) -> anyhow::Result<()> {
     let source = sources::validate(
         Kind::Track,
-        NewSource { platform: platform.into(), source_id: None, captured_at: None, data },
+        NewSource { platform: platform.into(), source_id: None, captured_at: None, secondary_source: None, data },
     )?;
     db::sources::add_snapshot(conn, SourceOwner::Track(track), &source).await?;
     Ok(())

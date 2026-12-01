@@ -563,6 +563,10 @@ pub struct ProposedVariant {
 #[serde(deny_unknown_fields)]
 pub struct ProposedSource {
     pub platform: String,
+    /// Whether it's a copy someone other than the maker posted. For a source the track has
+    /// already, adopting sets it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_source: Option<bool>,
     pub data: serde_json::Value,
 }
 
@@ -743,7 +747,7 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
         fields.push("status".into());
     }
     for source in &proposal.sources {
-        let new = crate::model::sources::NewSource { platform: source.platform.clone(), source_id: None, captured_at: None, data: source.data.clone() };
+        let new = crate::model::sources::NewSource { platform: source.platform.clone(), source_id: None, captured_at: None, secondary_source: source.secondary_source, data: source.data.clone() };
         crate::model::sources::validate(crate::model::sources::Kind::Track, new).map_err(|e| invalid(e.to_string()))?;
     }
     if !proposal.sources.is_empty() {
@@ -821,7 +825,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
     };
     let made_variant = proposal.new_variant.is_some();
     let sources = (!proposal.sources.is_empty()).then(|| SourcesEdit {
-        add: proposal.sources.iter().map(|s| AddSource { id: None, platform: s.platform.clone(), data: s.data.clone() }).collect(),
+        add: proposal.sources.iter().map(|s| AddSource { id: None, platform: s.platform.clone(), secondary_source: s.secondary_source, data: s.data.clone() }).collect(),
         ..Default::default()
     });
     let track = TrackEdit {

@@ -652,6 +652,7 @@ fn parse_source(text: &str) -> anyhow::Result<ValidSource> {
             platform: "custom".to_string(),
             source_id: None,
             captured_at: None,
+            secondary_source: None,
             data: serde_json::json!({ "label": text.trim() }),
         }
     };

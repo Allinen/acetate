@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, extra_id AS \"extra_id!\", platform, external_id FROM sources\n           WHERE extra_id = ANY($1) AND trashed_at IS NULL\n           ORDER BY platform, id",
+  "query": "SELECT id, extra_id AS \"extra_id!\", platform, external_id, secondary_source FROM sources\n           WHERE extra_id = ANY($1) AND trashed_at IS NULL\n           ORDER BY platform, id",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,17 @@
             "name": "external_id"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "secondary_source",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "secondary_source"
+          }
+        }
       }
     ],
     "parameters": {
@@ -57,8 +68,9 @@
       false,
       true,
       false,
+      true,
       true
     ]
   },
-  "hash": "6a9ae9be62df03bb9938e08058084e2f92de0fe3ff9a42dfd156cccdd519efc4"
+  "hash": "99e744f91eab7c65deb1b716cdc6734312eeb73c9cf35e3fb1e07d83f1eecd17"
 }

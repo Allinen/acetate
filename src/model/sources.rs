@@ -74,6 +74,10 @@ pub struct NewSource {
     pub source_id: Option<Uuid>,
     /// When the data was observed on the platform. Defaults to now.
     pub captured_at: Option<DateTime<Utc>>,
+    /// Whether this is a secondary source of what it belongs to (a re-upload, a repost): see
+    /// migration 0078. Left out: nothing is said, and a flag already there stays.
+    #[serde(default)]
+    pub secondary_source: Option<bool>,
     pub data: serde_json::Value,
 }
 
@@ -83,6 +87,7 @@ pub struct ValidSource {
     pub platform: String,
     pub source_id: Option<Uuid>,
     pub captured_at: Option<DateTime<Utc>>,
+    pub secondary_source: Option<bool>,
     /// The value of the shape's id field, as text.
     pub external_id: Option<String>,
     /// Only the fields that were given.
@@ -156,6 +161,7 @@ pub fn validate(kind: Kind, source: NewSource) -> Result<ValidSource, InvalidSou
         platform: source.platform,
         source_id: source.source_id,
         captured_at: source.captured_at,
+        secondary_source: source.secondary_source,
         external_id,
         data: source.data,
     })
@@ -171,6 +177,7 @@ mod tests {
             platform: platform.to_string(),
             source_id: None,
             captured_at: None,
+            secondary_source: None,
             data,
         }
     }

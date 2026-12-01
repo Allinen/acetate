@@ -303,6 +303,9 @@ pub struct Source {
     pub id: Uuid,
     pub platform: String,
     pub external_id: Option<String>,
+    /// A copy someone other than the maker posted; None: not said.
+    #[serde(default)]
+    pub secondary_source: Option<bool>,
     /// Newest first.
     #[serde(default)]
     pub snapshots: Vec<Snapshot>,

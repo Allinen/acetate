@@ -206,6 +206,7 @@ pub(super) async fn add_file(conn: &mut sqlx::PgConnection, track: Uuid, name: &
             platform: "custom".into(),
             source_id: None,
             captured_at: None,
+            secondary_source: None,
             data: serde_json::json!({ "label": name }),
         },
     )?;

@@ -74,13 +74,16 @@ class Source:
 
     `source_id` adds the data to an existing source (only needed for platforms without an
     id, e.g. a custom source whose description changed); `captured_at` is when the data was
-    seen on the platform (default: when the server gets it).
+    seen on the platform (default: when the server gets it). `secondary_source`: True when
+    it's a copy someone other than the maker posted (a re-upload, a repost), False when it's
+    the maker's own, None when not said (a flag already on the source stays).
     """
 
     platform: str
     kind: str
     source_id: str | uuid.UUID | None
     captured_at: datetime | None
+    secondary_source: bool | None
 
     def data(self) -> dict[str, Any]:
         raise NotImplementedError
@@ -95,6 +98,8 @@ class Source:
             if captured.tzinfo is None:
                 raise InvalidDescription(f"{self.platform} {self.kind}: `captured_at` needs a time zone")
             out["captured_at"] = captured.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        if self.secondary_source is not None:
+            out["secondary_source"] = self.secondary_source
         return out
 
 
@@ -104,11 +109,12 @@ class ShapedSource(Source):
 
     source_id: str | uuid.UUID | None = None
     captured_at: datetime | None = None
+    secondary_source: bool | None = None
 
     def data(self) -> dict[str, Any]:
         out = {}
         for field in dataclasses.fields(self):
-            if field.name in ("source_id", "captured_at"):
+            if field.name in ("source_id", "captured_at", "secondary_source"):
                 continue
             value = getattr(self, field.name)
             if value is not None:
@@ -131,6 +137,7 @@ class RawSource(Source):
         *,
         source_id: str | uuid.UUID | None = None,
         captured_at: datetime | None = None,
+        secondary_source: bool | None = None,
     ) -> None:
         if kind not in (TRACK, ALBUM, ARTIST):
             raise InvalidDescription(f"a source's kind is track, album or artist, not {kind!r}")
@@ -139,6 +146,7 @@ class RawSource(Source):
         self._data = {k: list(v) if isinstance(v, tuple) else v for k, v in data.items() if v is not None}
         self.source_id = source_id
         self.captured_at = captured_at
+        self.secondary_source = secondary_source
         check_data(platform, kind, self._data)
 
     def data(self) -> dict[str, Any]:

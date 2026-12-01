@@ -48,7 +48,7 @@ async fn ingest_file(pool: &PgPool, store: &BlobStore, file_name: &str, song_id:
     let options = IngestOptions {
         user: None,
         uploaded_filename: file_name.into(),
-        origin: sources::validate(Kind::Track, NewSource { platform: "netease".into(), source_id: None, captured_at: None, data: json!({ "song_id": song_id }) })?,
+        origin: sources::validate(Kind::Track, NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": song_id }) })?,
         status: "released".into(),
         sources: Vec::new(),
         restrict_to: None,

@@ -48,7 +48,7 @@ async fn setup_with(connect: PgConnectOptions, file: &str) -> anyhow::Result<Set
 
     let dir = tempfile::tempdir()?;
     let store = BlobStore::open(dir.path())?;
-    let origin = NewSource { platform: "netease".into(), source_id: None, captured_at: None, data: json!({ "song_id": 7 }) };
+    let origin = NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": 7 }) };
     let options = IngestOptions {
         user: Some(user),
         uploaded_filename: file.into(),

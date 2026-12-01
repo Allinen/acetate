@@ -216,6 +216,10 @@ pub struct AddSource {
     #[serde(default)]
     pub id: Option<Uuid>,
     pub platform: String,
+    /// Whether it's a copy someone other than the maker posted (migration 0078). Naming a
+    /// source the track has already, with its data, sets it there.
+    #[serde(default)]
+    pub secondary_source: Option<bool>,
     pub data: serde_json::Value,
 }
 
@@ -344,7 +348,7 @@ pub async fn edit(
     }
     for added in &edit.artist_sources {
         let artist = artists.get(&added.artist_id).copied().unwrap_or(added.artist_id);
-        let source = NewSource { platform: added.platform.clone(), source_id: None, captured_at: None, data: added.data.clone() };
+        let source = NewSource { platform: added.platform.clone(), source_id: None, captured_at: None, secondary_source: None, data: added.data.clone() };
         let source = source_shapes::validate(Kind::Artist, source)?;
         if !super::sources::owner_exists(conn, SourceOwner::Artist(artist)).await? {
             return Err(EditRejected::NotFound("artist").into());
@@ -673,8 +677,8 @@ async fn covers_along(conn: &mut PgConnection, album: Uuid, new: &[(Uuid, bool)]
 /// then the ones to go in the trash (after: its file may have come from one of them).
 async fn write_sources(conn: &mut PgConnection, track: Uuid, edit: &SourcesEdit, reason: &str) -> anyhow::Result<()> {
     let owner = SourceOwner::Track(track);
-    let source = |platform: &str, source_id: Option<Uuid>, data: &serde_json::Value| {
-        source_shapes::validate(Kind::Track, NewSource { platform: platform.to_string(), source_id, captured_at: None, data: data.clone() })
+    let source = |platform: &str, source_id: Option<Uuid>, secondary_source: Option<bool>, data: &serde_json::Value| {
+        source_shapes::validate(Kind::Track, NewSource { platform: platform.to_string(), source_id, captured_at: None, secondary_source, data: data.clone() })
     };
     let own = async |conn: &mut PgConnection, id: Uuid| -> anyhow::Result<()> {
         let own = sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM sources WHERE id = $1 AND track_id = $2) AS "e!""#, id, track)
@@ -684,11 +688,11 @@ async fn write_sources(conn: &mut PgConnection, track: Uuid, edit: &SourcesEdit,
     };
     for c in &edit.correct {
         own(conn, c.source_id).await?;
-        super::sources::add_snapshot(conn, owner, &source(&c.platform, Some(c.source_id), &c.data)?).await?;
+        super::sources::add_snapshot(conn, owner, &source(&c.platform, Some(c.source_id), None, &c.data)?).await?;
     }
     let mut made = HashMap::new();
     for a in &edit.add {
-        let added = super::sources::add_snapshot(conn, owner, &source(&a.platform, None, &a.data)?).await?;
+        let added = super::sources::add_snapshot(conn, owner, &source(&a.platform, None, a.secondary_source, &a.data)?).await?;
         if let Some(id) = a.id {
             made.insert(id, added.source_id);
         }

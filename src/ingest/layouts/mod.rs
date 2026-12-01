@@ -55,6 +55,7 @@ fn source_with(platform: &str, kind: Kind, data: serde_json::Value) -> ValidSour
         platform: platform.to_string(),
         source_id: None,
         captured_at: None,
+        secondary_source: None,
         data,
     };
     sources::validate(kind, new).expect("layouts only build sources that fit their shape")

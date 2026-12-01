@@ -18,6 +18,7 @@ SHAPES: dict[tuple[str, str], Shape] = {
         "song_uid": Field("str", required=False),
         "song_permalink": Field("str", required=False),
         "song_description": Field("str", required=False),
+        "uploader_id": Field("int", required=False),
     }),
     ("soundcloud", "album"): Shape(id_field="album_id", fields={
         "album_id": Field("int", required=False),
@@ -119,6 +120,7 @@ class SoundCloudTrack(ShapedSource):
     song_uid: str | None = None
     song_permalink: str | None = None
     song_description: str | None = None
+    uploader_id: int | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

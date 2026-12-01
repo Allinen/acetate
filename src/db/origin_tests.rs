@@ -25,7 +25,7 @@ async fn a_file_comes_from_another_source_of_its_track(_: PgPoolOptions, connect
     let mut tx = db::begin(&lib.owner, None).await?;
     let netease = sources::validate(
         Kind::Track,
-        NewSource { platform: "netease".into(), source_id: None, captured_at: None, data: json!({ "song_id": 5 }) },
+        NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": 5 }) },
     )?;
     let added = db::sources::add_snapshot(&mut tx, SourceOwner::Track(lib.v), &netease).await?;
     // O's own source: not V's.

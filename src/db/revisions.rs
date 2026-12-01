@@ -2295,7 +2295,7 @@ pub async fn alias_uses_seen(conn: &mut PgConnection, alias_id: Uuid) -> anyhow:
 }
 
 /// The latest data of an artist.
-async fn latest_artist_data(conn: &mut PgConnection, artist_id: Uuid) -> anyhow::Result<ArtistData> {
+pub async fn latest_artist_data(conn: &mut PgConnection, artist_id: Uuid) -> anyhow::Result<ArtistData> {
     let data = sqlx::query_scalar!(
         "SELECT data FROM artist_revisions WHERE artist_id = $1 ORDER BY id DESC LIMIT 1",
         artist_id

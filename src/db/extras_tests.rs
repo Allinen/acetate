@@ -486,7 +486,7 @@ async fn many_extras_are_loaded_together_each_with_its_own(_: PgPoolOptions, con
         artist_ids: vec![zed],
         lost: Lost { status: LostStatus::Lost, artists_shown: "Zed".into(), release_date: None, duration_ms: None },
         description: String::new(),
-        sources: vec![NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, data: json!({ "song_id": 77 }) }],
+        sources: vec![NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": 77 }) }],
     };
     let lost = db::lost_songs::create(&mut tx, &gone, "").await?.expect("made");
     db::revisions::merge_artist(&mut tx, zed, lib.x, false, false, "").await?;

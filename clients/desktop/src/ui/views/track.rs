@@ -1190,6 +1190,9 @@ pub fn sources(ui: &mut egui::Ui, sources: &[Source]) {
     for s in sources {
         let id = s.external_id.as_deref().map(|i| format!(" · {i}")).unwrap_or_default();
         ui.label(RichText::new(format!("{}{id}", s.platform)).font(font(14.0, semibold())));
+        if s.secondary_source == Some(true) {
+            ui.label(RichText::new("secondary: a copy someone else posted").color(P.faint).small());
+        }
         if let Some(snapshot) = s.snapshots.first() {
             ui.label(RichText::new(format!("as of {}", day(&snapshot.captured_at))).color(P.faint).small());
             json_grid(ui, &format!("source-{}-{id}", s.platform), &snapshot.data);

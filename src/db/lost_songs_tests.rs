@@ -13,7 +13,7 @@ use crate::db::lost_songs::{Known, NewLostSong};
 use crate::model::sources::{self, Kind, NewSource, SourceOwner};
 
 fn sc(id: i64) -> NewSource {
-    NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, data: json!({ "song_id": id, "song_permalink": format!("a/song-{id}") }) }
+    NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": id, "song_permalink": format!("a/song-{id}") }) }
 }
 
 fn lost(status: LostStatus) -> Lost {

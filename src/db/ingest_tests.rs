@@ -26,6 +26,7 @@ fn netease(kind: Kind, field: &str, id: i64) -> ValidSource {
         platform: "netease".into(),
         source_id: None,
         captured_at: None,
+        secondary_source: None,
         data: json!({ field: id }),
     };
     sources::validate(kind, source).unwrap()
@@ -904,7 +905,7 @@ async fn soundcloud_hints_date_uploader_and_covers(
     let store = BlobStore::open(dir.path())?;
     let uploader = sources::validate(
         Kind::Artist,
-        NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, data: json!({ "artist_id": 777 }) },
+        NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "artist_id": 777 }) },
     )?;
     let hints = Hints {
         release_date: Some("2020-02-02T02:02:02Z".into()),

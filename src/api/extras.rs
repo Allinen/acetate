@@ -466,10 +466,10 @@ async fn make_track(state: &AppState, user: &CurrentUser, extra: &Extra, file: &
     use crate::model::sources::{self, Kind, NewSource};
     let invalid = |err: sources::InvalidSource| AppError::BadRequest(err.to_string());
     let platform = video.source.platform.clone();
-    let track_source = sources::validate(Kind::Track, NewSource { platform: platform.clone(), source_id: None, captured_at: None, data: video.source.data.clone() }).map_err(invalid)?;
+    let track_source = sources::validate(Kind::Track, NewSource { platform: platform.clone(), source_id: None, captured_at: None, secondary_source: None, data: video.source.data.clone() }).map_err(invalid)?;
     // The uploader's account, when the artist is the uploader: the first artist's source.
     let channel_source = match &video.account {
-        Some(account) => Some(sources::validate(Kind::Artist, NewSource { platform: account.platform.clone(), source_id: None, captured_at: None, data: account.data.clone() }).map_err(invalid)?),
+        Some(account) => Some(sources::validate(Kind::Artist, NewSource { platform: account.platform.clone(), source_id: None, captured_at: None, secondary_source: None, data: account.data.clone() }).map_err(invalid)?),
         None => None,
     };
     let artists: Vec<ArtistHint> = video
@@ -909,7 +909,7 @@ mod tests {
             db::extras::get(&mut tx, other_id).await?.unwrap()
         };
         let song = "aaaaaaaaaaa";
-        let source = sources::validate(Kind::Track, NewSource { platform: "youtube".into(), source_id: None, captured_at: None, data: serde_json::json!({ "song_id": song }) }).unwrap();
+        let source = sources::validate(Kind::Track, NewSource { platform: "youtube".into(), source_id: None, captured_at: None, secondary_source: None, data: serde_json::json!({ "song_id": song }) }).unwrap();
         let options = crate::ingest::IngestOptions {
             user: Some(alice_id),
             uploaded_filename: "Other clip.mp4".into(),

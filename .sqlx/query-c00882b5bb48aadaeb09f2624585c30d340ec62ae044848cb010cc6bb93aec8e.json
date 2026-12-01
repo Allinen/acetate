@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO artist_proposals (artist_id, proposal) VALUES ($1, $2)\n         ON CONFLICT (artist_id, (proposal ->> 'key')) WHERE resolved_at IS NULL DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c00882b5bb48aadaeb09f2624585c30d340ec62ae044848cb010cc6bb93aec8e"
+}
