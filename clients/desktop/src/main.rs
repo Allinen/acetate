@@ -31,7 +31,7 @@ mod gpu;
 mod links;
 mod mirror;
 mod playback;
-pub use acetate_core::{account, api, catalog, commandline, details, lyrics, memory, playlists, resume, review, title_credits};
+pub use acetate_core::{account, api, catalog, commandline, details, lyrics, memory, playlists, proposals, resume, review, title_credits};
 mod root;
 mod settings;
 mod together;

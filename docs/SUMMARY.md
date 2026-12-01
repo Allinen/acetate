@@ -19,6 +19,7 @@
   - [Merging](editing/merging.md)
   - [History and undo](editing/history.md)
 - [Review](review.md)
+  - [Tools and proposals](tools.md)
 - [The library](library/README.md)
   - [Importing music](library/ingest.md)
   - [Moving from Navidrome](library/navidrome.md)

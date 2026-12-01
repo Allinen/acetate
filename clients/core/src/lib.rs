@@ -15,6 +15,7 @@
 //! - `outbox`: stars, ratings, plays and playlist additions, kept until the server has them.
 //! - `playlists`: playlists, kept locally like the catalog.
 //! - `resume`: the queue kept between runs.
+//! - `proposals`: what tools propose for artists, accounts and lost songs.
 //! - `review`: the review flags.
 //! - `theme`: the color themes, built in and made by the user.
 //! - `title_credits`: credits written into titles, found by the rules the user picks.
@@ -42,6 +43,7 @@ pub mod memory;
 pub mod messages;
 pub mod playback;
 pub mod playlists;
+pub mod proposals;
 pub mod release;
 pub mod resume;
 pub mod review;

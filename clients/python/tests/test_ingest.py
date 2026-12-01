@@ -324,6 +324,41 @@ class Sending(unittest.TestCase):
         self.assertEqual([path for path, _, _ in StandIn.got],
                          ["/api/artists/a1/tracks?limit=500", "/api/artists/a1/tracks?before=t0499&limit=500"])
 
+    def test_proposals_are_all_fetched_page_by_page(self):
+        full = [{"id": f"p{n:04}", "kind": "artist"} for n in range(1000)]
+        for acetate, call in ((Acetate(self.url, "tok"), lambda a, **kw: a.proposals(**kw)), (AsyncAcetate(self.url, "tok"), lambda a, **kw: asyncio.run(a.proposals(**kw)))):
+            StandIn.got.clear()
+            StandIn.answers = [(200, {}, full), (200, {}, [{"id": "last", "kind": "account"}])]
+            listed = call(acetate, kind="artist", resolved=True)
+            self.assertEqual(len(listed), 1001)
+            self.assertEqual([path for path, _, _ in StandIn.got],
+                             ["/api/proposals?kind=artist&resolved=true&limit=1000", "/api/proposals?kind=artist&resolved=true&before=p0999&limit=1000"])
+
+    def test_the_old_per_kind_methods_ask_for_their_kind(self):
+        StandIn.answer = (200, {}, [])
+        acetate = Acetate(self.url, "tok")
+        acetate.account_proposals(artist_id="a1", platform="soundcloud", account="5")
+        acetate.artist_proposals()
+        acetate.lost_song_proposals(lost_song_id="l1", artist_id="a1")
+        self.assertEqual([path for path, _, _ in StandIn.got], [
+            "/api/proposals?kind=account&artist=a1&platform=soundcloud&account=5&limit=1000",
+            "/api/proposals?kind=artist&limit=1000",
+            "/api/proposals?kind=lost_song&artist=a1&lost_song=l1&limit=1000",
+        ])
+
+    def test_a_proposal_is_sent_with_its_kind_and_subject(self):
+        StandIn.answer = (200, {}, {"added": True, "preview": False})
+        acetate = Acetate(self.url, "tok")
+        acetate.propose_artist("a1", {"key": "k"})
+        asyncio.run(AsyncAcetate(self.url, "tok").propose_account(None, {"key": "g"}, preview=True))
+        acetate.propose_lost_song("l1", {"key": "l"})
+        sent = [(path, json.loads(body)) for path, _, body in StandIn.got]
+        self.assertEqual(sent, [
+            ("/api/proposals", {"kind": "artist", "on": "a1", "proposal": {"key": "k"}, "preview": False}),
+            ("/api/proposals", {"kind": "account", "on": None, "proposal": {"key": "g"}, "preview": True}),
+            ("/api/proposals", {"kind": "lost_song", "on": "l1", "proposal": {"key": "l"}, "preview": False}),
+        ])
+
     def test_who_has_these_accounts(self):
         StandIn.answer = (200, {}, [{"kind": "artist", "id": "a1", "name": "kynlary", "account": "1"}])
         found = asyncio.run(AsyncAcetate(self.url, "tok").accounts("soundcloud", [1, 2]))

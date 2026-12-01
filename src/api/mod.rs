@@ -6,15 +6,12 @@
 //! permissions.
 
 mod access;
-mod account_proposals;
-mod artist_proposals;
 mod annotations;
 mod auth;
 mod covers;
 mod lyrics;
 mod notes;
 mod extras;
-mod lost_song_proposals;
 mod catalog;
 mod changes;
 mod groupings;
@@ -30,6 +27,7 @@ mod mirror_tests;
 mod playlists;
 mod rate_limit;
 mod problems;
+mod proposals;
 #[cfg(test)]
 mod problems_tests;
 #[cfg(test)]
@@ -259,18 +257,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/review/{id}/resolve", require(&[EditMetadata], post(review::resolve)))
         .route("/api/review/{id}/adopt", require(&[EditMetadata], post(review::adopt)))
         .route("/api/review/adopt", require(&[EditMetadata], post(review::adopt_many)))
+        .route("/api/proposals", require(&[EditMetadata], get(proposals::list).post(proposals::propose)))
+        .route("/api/proposals/adopt", require(&[EditMetadata], post(proposals::adopt_many)))
+        .route("/api/proposals/resolve", require(&[EditMetadata], post(proposals::resolve_many)))
+        .route("/api/proposals/{id}/adopt", require(&[EditMetadata], post(proposals::adopt)))
+        .route("/api/proposals/{id}/resolve", require(&[EditMetadata], post(proposals::resolve)))
         .route("/api/review/{id}/found", require(&[EditMetadata, EditSources], post(review::found)))
         .route("/api/review/resolve", require(&[EditMetadata], post(review::resolve_many)))
         .route("/api/review/ambiguous", require(&[EditMetadata], post(review::settle_ambiguous)))
         .route("/api/review/merge-duplicates", require(&[EditMetadata], post(review::merge_duplicates)))
-        .route("/api/account-proposals", require(&[EditMetadata], get(account_proposals::list)).merge(require(&[EditMetadata, EditSources], post(account_proposals::propose_unheld))))
-        .route("/api/account-proposals/adopt", require(&[EditMetadata, EditSources], post(account_proposals::adopt_many)))
-        .route("/api/account-proposals/{id}/adopt", require(&[EditMetadata, EditSources], post(account_proposals::adopt)))
-        .route("/api/account-proposals/{id}/resolve", require(&[EditMetadata], post(account_proposals::resolve)))
-        .route("/api/artist-proposals", require(&[EditMetadata], get(artist_proposals::list)))
-        .route("/api/artist-proposals/adopt", require(&[EditMetadata], post(artist_proposals::adopt_many)))
-        .route("/api/artist-proposals/{id}/adopt", require(&[EditMetadata], post(artist_proposals::adopt)))
-        .route("/api/artist-proposals/{id}/resolve", require(&[EditMetadata], post(artist_proposals::resolve)))
         .route("/api/tracks/singles", require(&[EditMetadata], post(review::make_singles)))
         .route("/api/tracks/edit", require(&[EditMetadata], post(tracks::edit_many)))
         // Files that didn't import: whoever uploaded them (admins: all).
@@ -306,11 +301,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/extras/{id}/sources", require(&[EditSources], post(sources::add_extra_source)))
         .route("/api/lost-songs", require(&[Browse], get(extras::lost_songs)).merge(require(&[EditMetadata], post(extras::create_lost_song))))
         .route("/api/lost-songs/proposed", require(&[EditMetadata], post(extras::answer_proposed)))
-        .route("/api/lost-songs/{id}/proposals", require(&[EditMetadata, EditSources], post(lost_song_proposals::propose)))
-        .route("/api/lost-song-proposals", require(&[EditMetadata], get(lost_song_proposals::list)))
-        .route("/api/lost-song-proposals/adopt", require(&[EditMetadata, EditSources], post(lost_song_proposals::adopt_many)))
-        .route("/api/lost-song-proposals/{id}/adopt", require(&[EditMetadata, EditSources], post(lost_song_proposals::adopt)))
-        .route("/api/lost-song-proposals/{id}/resolve", require(&[EditMetadata], post(lost_song_proposals::resolve)))
         .route("/api/extras/{id}/to-track", require(&[EditMetadata], post(extras::to_track)))
         .route("/api/extras/{id}/undo-track", require(&[EditMetadata], post(extras::undo_track)))
         .route("/api/extras/{id}/back-to-track", require(&[EditMetadata], post(extras::back_to_track)))
@@ -429,8 +419,6 @@ pub fn router(state: AppState) -> Router {
         .route("/api/artists/{id}/merge", require(&[EditMetadata], post(catalog::merge_artist)))
         .route("/api/artists/{id}/credited-as", require(&[EditMetadata], post(catalog::credit_as)))
         .route("/api/artists/{id}/sources", require(&[EditSources], post(sources::add_artist_source)))
-        .route("/api/artists/{id}/proposals", require(&[EditMetadata], post(artist_proposals::propose)))
-        .route("/api/artists/{id}/account-proposals", require(&[EditMetadata, EditSources], post(account_proposals::propose)))
         // Groupings (collectives, eras, projects).
         .route("/api/groupings", require(&[EditMetadata], post(groupings::create)))
         .route("/api/groupings/{id}", require(&[Browse], get(groupings::get)).merge(require(&[EditMetadata], put(groupings::edit).delete(groupings::delete))))
@@ -619,6 +607,8 @@ fn internal_parts(err: &anyhow::Error) -> (StatusCode, &'static str, String) {
             EditRejected::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         };
         (status, code, rejected.to_string())
+    } else if let Some(not_allowed) = err.downcast_ref::<db::proposals::NotAllowed>() {
+        (StatusCode::FORBIDDEN, "forbidden", not_allowed.to_string())
     } else if let Some(invalid) = err.downcast_ref::<InvalidSource>() {
         (StatusCode::UNPROCESSABLE_ENTITY, "invalid_source", invalid.to_string())
     } else if let Some(msg) = foreign_key_violation(err) {

@@ -1,0 +1,217 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT p.id, p.kind, p.artist_id, a.name AS \"artist_name?\", p.extra_id, e.name AS \"name?\",\n               ARRAY(SELECT x.name FROM extra_links l JOIN artists x ON x.id = l.artist_id\n                     WHERE l.extra_id = p.extra_id ORDER BY lower(x.name)) AS \"artists!\",\n               p.platform, p.account, p.proposal, p.was,\n               COALESCE(ta.name, tg.name) AS \"to_name?\", m.name AS \"merge_from_name?\",\n               p.created_at, p.resolved_at, u.username AS \"resolved_by?\", p.resolution\n        FROM proposals p\n        LEFT JOIN artists a ON a.id = p.artist_id\n        LEFT JOIN extras e ON e.id = p.extra_id\n        LEFT JOIN artists ta ON ta.id = (p.proposal #>> '{to,artist_id}')::uuid\n        LEFT JOIN groupings tg ON tg.id = (p.proposal #>> '{to,grouping_id}')::uuid\n        LEFT JOIN artists m ON m.id = (p.proposal #>> '{patch,merge_from}')::uuid\n        LEFT JOIN users u ON u.id = p.resolved_by\n        WHERE (p.resolved_at IS NOT NULL) = $1\n          AND ($2::text IS NULL OR p.kind = $2)\n          AND ($3::uuid IS NULL OR CASE WHEN p.kind = 'lost_song'\n                   THEN p.extra_id IN (SELECT l.extra_id FROM merged_artists($3) mm(id) JOIN extra_links l ON l.artist_id = mm.id)\n                   ELSE p.artist_id = $3 END)\n          AND ($4::uuid IS NULL OR p.extra_id = $4)\n          AND ($5::text IS NULL OR (p.platform = $5 AND p.account = $6))\n          AND ($7::uuid IS NULL OR p.id < $7)\n        ORDER BY p.id DESC\n        LIMIT $8\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "artist_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "artist_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "artist_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "extra_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "extra_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "extras",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "artists!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "platform",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "platform"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "proposal",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "proposal"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "was",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "was"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "to_name?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "merge_from_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "resolved_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "resolved_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "resolved_by?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "resolution",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "resolution"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      null,
+      true,
+      true,
+      false,
+      false,
+      null,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "2449c556835a2efd781f6001e8412fc13e216e2b2be44c75509f7482c7ceff2f"
+}

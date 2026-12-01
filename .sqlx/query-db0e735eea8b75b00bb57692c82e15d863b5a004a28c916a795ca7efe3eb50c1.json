@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO proposals (kind, artist_id, extra_id, platform, account, proposal, was) VALUES ($1, $2, $3, $4, $5, $6, $7)\n         ON CONFLICT (kind, (COALESCE(artist_id, extra_id, '00000000-0000-0000-0000-000000000000'::uuid)), (proposal ->> 'key'))\n         WHERE resolved_at IS NULL DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "db0e735eea8b75b00bb57692c82e15d863b5a004a28c916a795ca7efe3eb50c1"
+}

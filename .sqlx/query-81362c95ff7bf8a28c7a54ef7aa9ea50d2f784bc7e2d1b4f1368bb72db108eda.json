@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE proposals SET artist_id = $2, proposal = $3 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "81362c95ff7bf8a28c7a54ef7aa9ea50d2f784bc7e2d1b4f1368bb72db108eda"
+}

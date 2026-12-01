@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT q.proposal_id AS \"proposal_id!\", q.alias AS \"alias!\", a.name AS \"artist!\"\n        FROM UNNEST($1::uuid[], $2::uuid[], $3::text[]) WITH ORDINALITY AS q(proposal_id, artist_id, alias, ord)\n        JOIN (SELECT name, id FROM artists WHERE merged_into IS NULL\n              UNION ALL SELECT alias, artist_id FROM artist_aliases WHERE listed) n ON lower(n.name) = lower(q.alias) AND n.id <> q.artist_id\n        JOIN artists a ON a.id = n.id\n        ORDER BY q.ord, lower(a.name)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "proposal_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "alias!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "artist!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "d0a8acf97d2f525e79c5281598216772903f66141f3b2b391ca45c77df575e92"
+}

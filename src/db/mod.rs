@@ -6,8 +6,6 @@
 //! connection it wraps.
 
 pub mod access;
-pub mod account_proposals;
-pub mod artist_proposals;
 pub mod album_merges;
 pub mod annotations;
 pub mod blobs;
@@ -20,7 +18,7 @@ pub mod ingest;
 pub mod library;
 pub mod lookup;
 pub mod lost_songs;
-pub mod lost_song_proposals;
+pub mod proposals;
 pub mod playlists;
 pub mod review;
 pub mod review_bulk;
@@ -42,10 +40,6 @@ pub mod vocabulary;
 
 #[cfg(test)]
 mod rls_tests;
-#[cfg(test)]
-mod account_proposals_tests;
-#[cfg(test)]
-mod artist_proposals_tests;
 #[cfg(test)]
 mod sources_tests;
 #[cfg(test)]
@@ -96,8 +90,6 @@ mod changes_tests;
 mod lookup_tests;
 #[cfg(test)]
 mod lost_songs_tests;
-#[cfg(test)]
-mod lost_song_proposals_tests;
 
 use std::time::Duration;
 

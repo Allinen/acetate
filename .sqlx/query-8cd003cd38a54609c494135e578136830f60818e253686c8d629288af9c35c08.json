@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM proposals WHERE kind = $1 AND artist_id = $2 AND proposal ->> 'key' = $3\n                              AND resolved_at IS NULL) AS \"duplicate!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "duplicate!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8cd003cd38a54609c494135e578136830f60818e253686c8d629288af9c35c08"
+}

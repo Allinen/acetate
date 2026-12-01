@@ -2331,7 +2331,7 @@ pub async fn ensure_alias(
 }
 
 /// What a merge changed.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Merged {
     /// Variants (of tracks) and albums that got a revision with the credits moved over.
     pub variants: usize,
@@ -2349,7 +2349,8 @@ pub struct Merged {
 /// * Every variant and album currently crediting `from` gets a revision crediting `into`.
 ///   Older revisions are left as they were; `from` stays as a row redirecting to `into`
 ///   (`merged_into`), so they still resolve (see `resolve_credits`).
-/// * `from`'s sources move to `into`.
+/// * `from`'s sources move to `into`, and so do the open proposals on it (see
+///   `proposals::follow_artist_merge`).
 /// * With `flag_for_review`, every track whose credits changed gets a review flag, so
 ///   someone can check it (nothing else is changed automatically).
 pub async fn merge_artist(
@@ -2542,6 +2543,8 @@ pub async fn merge_artist(
 
     // 5. Sources. One with the same platform id as one of `into`'s joins it.
     super::sources::move_all(conn, SourceOwner::Artist(from), SourceOwner::Artist(into)).await?;
+    // Tools' open proposals on `from` are about `into` now.
+    super::proposals::follow_artist_merge(conn, from, into).await?;
     // 6. Users' plays, stars and ratings of the artist: combined into `into`'s.
     super::annotations::combine_into(
         conn,

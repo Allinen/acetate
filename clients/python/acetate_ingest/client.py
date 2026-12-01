@@ -54,6 +54,8 @@ LOOKUP_BATCH = 1000
 REVIEW_PAGE = 500
 #: The most `GET /api/artists/{id}/tracks` gives at once.
 ARTIST_TRACKS_PAGE = 500
+# Proposals listed at a time: the server's most.
+PROPOSALS_PAGE = 1000
 #: Proposals adopted per request (the server takes up to 1,000: each is an edit).
 ADOPT_BATCH = 500
 
@@ -170,20 +172,30 @@ class _Client:
     def _add_artist_source(self, artist_id: str, source: dict[str, Any]) -> _Operation[dict[str, Any]]:
         return (yield _Call("POST", f"/api/artists/{artist_id}/sources", json_body=source))
 
-    def _propose_account(self, artist_id: str | None, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
-        path = "/api/account-proposals" if artist_id is None else f"/api/artists/{artist_id}/account-proposals"
-        return (yield _Call("POST", path, json_body={"proposal": proposal, "preview": preview}))
+    def _propose(self, kind: str, on: str | None, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
+        return (yield _Call("POST", "/api/proposals", json_body={"kind": kind, "on": on, "proposal": proposal, "preview": preview}))
 
-    def _account_proposals(self, resolved: bool, artist_id: str | None, platform: str | None, account: str | None) -> _Operation[list[dict[str, Any]]]:
-        params = {"resolved": "true" if resolved else None, "artist": artist_id, "platform": platform, "account": account, "limit": 1000}
-        return (yield from self._search("/api/account-proposals", **params))
-
-    def _propose_artist(self, artist_id: str, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
-        return (yield _Call("POST", f"/api/artists/{artist_id}/proposals", json_body={"proposal": proposal, "preview": preview}))
-
-    def _artist_proposals(self, resolved: bool, artist_id: str | None) -> _Operation[list[dict[str, Any]]]:
-        params = {"resolved": "true" if resolved else None, "artist": artist_id, "limit": 1000}
-        return (yield from self._search("/api/artist-proposals", **params))
+    def _proposals(
+        self, kind: str | None, resolved: bool, artist_id: str | None, lost_song_id: str | None, platform: str | None = None, account: str | None = None
+    ) -> _Operation[list[dict[str, Any]]]:
+        listed: list[dict[str, Any]] = []
+        before = None
+        while True:
+            params = {
+                "kind": kind,
+                "resolved": "true" if resolved else None,
+                "artist": artist_id,
+                "lost_song": lost_song_id,
+                "platform": platform,
+                "account": account,
+                "before": before,
+                "limit": PROPOSALS_PAGE,
+            }
+            page = yield from self._search("/api/proposals", **params)
+            listed += page
+            if len(page) < PROPOSALS_PAGE:
+                return listed
+            before = page[-1]["id"]
 
     def _catalog(self) -> _Operation[dict[str, Any]]:
         return _rows(dict((yield _Call("GET", "/api/catalog"))))
@@ -200,13 +212,6 @@ class _Client:
     ) -> _Operation[dict[str, Any]]:
         body = {"name": name, "artist_ids": artist_ids, "lost": lost, "description": description, "sources": sources, "reason": reason, "preview": preview}
         return (yield _Call("POST", "/api/lost-songs", json_body=body))
-
-    def _propose_lost_song(self, lost_song_id: str, proposal: dict[str, Any], preview: bool) -> _Operation[dict[str, Any]]:
-        return (yield _Call("POST", f"/api/lost-songs/{lost_song_id}/proposals", json_body={"proposal": proposal, "preview": preview}))
-
-    def _lost_song_proposals(self, resolved: bool, lost_song_id: str | None, artist_id: str | None) -> _Operation[list[dict[str, Any]]]:
-        params = {"resolved": "true" if resolved else None, "lost_song": lost_song_id, "artist": artist_id, "limit": 1000}
-        return (yield from self._search("/api/lost-song-proposals", **params))
 
     def _add_extra_files(self, extra_id: str, files: list[AudioFile | tuple[str, AudioFile]], reason: str) -> _Operation[dict[str, Any]]:
         parts: list[_Part] = [_Part("reason", None, reason.encode())] if reason else []
@@ -500,15 +505,15 @@ class Acetate(_Client):
         from it). With `artist_id` None, about an account nobody holds: `"group"` puts it in a
         grouping (`"to"`: `{"grouping_id"}` or `{"new_grouping"}`), so ingest files its songs
         there. `proposal`: `{"key", "agent", "job_id"?, "platform", "data", "change", "to"?,
-        "tracks"?, "reason", "evidence"?}` (see the server's `db::account_proposals::Proposal`).
+        "tracks"?, "reason", "evidence"?}` (see docs/tools.md). Needs `edit_sources` too.
         Answers `{"added": bool}`: false if one with the same key is open."""
-        return self._run(self._propose_account(artist_id, proposal, preview))
+        return self._run(self._propose("account", artist_id, proposal, preview))
 
     def account_proposals(self, *, resolved: bool = False, artist_id: str | None = None, platform: str | None = None, account: str | None = None) -> list[dict[str, Any]]:
         """Account proposals, newest first: open ones, or settled ones (`resolved`, with their
         `resolution`: a rejection's says why). Of one artist, or about one account
-        (`platform` and `account` together)."""
-        return self._run(self._account_proposals(resolved, artist_id, platform, account))
+        (`platform` and `account` together). All of them, however many (see `proposals`)."""
+        return self._run(self._proposals("account", resolved, artist_id, None, platform, account))
 
     def propose_artist(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """Proposes an edit to an artist for a person to adopt or reject on the Review page.
@@ -516,14 +521,28 @@ class Acetate(_Client):
         `patch` has any of `name`, `disambiguation`, `aliases_add` (a list of names) and
         `merge_from` (another artist's id: it is the same artist, merged into this one with its
         name kept as an alias). `base`: the artist revision it was made from (adopting is
-        refused if the artist has a newer one). See the server's `db::artist_proposals`.
+        refused if the artist has a newer one); left out, the artist's latest revision when
+        it's proposed stands in. See docs/tools.md.
         Answers `{"added": bool}`: false if one with the same key is open."""
-        return self._run(self._propose_artist(artist_id, proposal, preview))
+        return self._run(self._propose("artist", artist_id, proposal, preview))
 
     def artist_proposals(self, *, resolved: bool = False, artist_id: str | None = None) -> list[dict[str, Any]]:
         """Artist proposals, newest first: open ones, or settled ones (`resolved`, with their
         `resolution`: a rejection's says why). Of one artist if `artist_id` is given."""
-        return self._run(self._artist_proposals(resolved, artist_id))
+        return self._run(self._proposals("artist", resolved, artist_id, None))
+
+    def proposals(
+        self, *, kind: str | None = None, resolved: bool = False, artist_id: str | None = None, lost_song_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Proposals of every kind (or only `kind`: `"artist"`, `"account"` or `"lost_song"`),
+        newest first: open ones, or settled ones (`resolved`, with their `resolution`: a
+        rejection's says why). On one artist (and, for lost songs, those by it) or one lost
+        song. Every page is fetched. Each has `id`, `kind`, `artist_id`, `artist_name`,
+        `extra_id`, `name`, `artists`, `platform`, `account`, `proposal`, `was` (what its
+        subject was when proposed), `to_name`, `merge_from_name`, `also_named`, `account_url`,
+        `source_urls`, `created_at`, `resolved_at`, `resolved_by` and `resolution`; what
+        doesn't apply to its kind is None, or empty."""
+        return self._run(self._proposals(kind, resolved, artist_id, lost_song_id))
 
     def review_flags(self, *, kind: str | None = None, resolved: bool = False, track_id: str | None = None) -> list[dict[str, Any]]:
         """Review flags, newest first: open ones, or settled ones (`resolved`, with their
@@ -572,19 +591,21 @@ class Acetate(_Client):
 
     def propose_lost_song(self, lost_song_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """Proposes what a lost song lacks, for a person to adopt or reject on the Review
-        page: more places it was (`sources`, track-shaped) and the `release_date` and
-        `duration_ms` one of them shows. `proposal`: `{"key", "agent", "job_id"?, "sources"?,
-        "release_date"?, "duration_ms"?, "reason", "evidence"?}` (see the server's
-        `db::lost_song_proposals::Proposal`); what the lost song has already is left out of
-        it. Answers `{"added": bool}`: false if one with the same key is open. Raises
-        `AlreadyKnown` if a track or another lost song has one of its sources (a duplicate,
-        to merge), and `ServerError` if there's nothing new in it."""
-        return self._run(self._propose_lost_song(lost_song_id, proposal, preview))
+        page: more places it was (`sources`, track-shaped; `secondary_source` says whether
+        one is a copy someone else posted, and for a source the lost song has already, sets
+        the flag there) and the `release_date` and `duration_ms` one of them shows.
+        `proposal`: `{"key", "agent", "job_id"?, "sources"?, "release_date"?, "duration_ms"?,
+        "reason", "evidence"?}` (see docs/tools.md); what the lost song has already is left
+        out of it. Needs `edit_sources` too. Answers `{"added": bool}`: false if one with the
+        same key is open. Raises `AlreadyKnown` if a track or another lost song has one of
+        its sources (a duplicate, to merge), and `ServerError` if there's nothing new in it."""
+        return self._run(self._propose("lost_song", lost_song_id, proposal, preview))
 
     def lost_song_proposals(self, *, resolved: bool = False, lost_song_id: str | None = None, artist_id: str | None = None) -> list[dict[str, Any]]:
         """Lost song proposals, newest first: open ones, or settled ones (`resolved`, with
-        their `resolution`: a rejection's says why). Of one lost song, or on one artist's."""
-        return self._run(self._lost_song_proposals(resolved, lost_song_id, artist_id))
+        their `resolution`: a rejection's says why, and `was`: the date and length as they
+        were when proposed). Of one lost song, or on one artist's."""
+        return self._run(self._proposals("lost_song", resolved, artist_id, lost_song_id))
 
     def add_extra_files(self, extra_id: str, files: list[AudioFile | tuple[str, AudioFile]], *, reason: str = "") -> dict[str, Any]:
         """Adds files (images, a snippet…) to an extra, such as a lost song: paths, or
@@ -771,19 +792,25 @@ class AsyncAcetate(_Client):
 
     async def propose_account(self, artist_id: str | None, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """As `Acetate.propose_account`."""
-        return await self._run(self._propose_account(artist_id, proposal, preview))
+        return await self._run(self._propose("account", artist_id, proposal, preview))
 
     async def account_proposals(self, *, resolved: bool = False, artist_id: str | None = None, platform: str | None = None, account: str | None = None) -> list[dict[str, Any]]:
         """As `Acetate.account_proposals`."""
-        return await self._run(self._account_proposals(resolved, artist_id, platform, account))
+        return await self._run(self._proposals("account", resolved, artist_id, None, platform, account))
 
     async def propose_artist(self, artist_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """As `Acetate.propose_artist`."""
-        return await self._run(self._propose_artist(artist_id, proposal, preview))
+        return await self._run(self._propose("artist", artist_id, proposal, preview))
 
     async def artist_proposals(self, *, resolved: bool = False, artist_id: str | None = None) -> list[dict[str, Any]]:
         """As `Acetate.artist_proposals`."""
-        return await self._run(self._artist_proposals(resolved, artist_id))
+        return await self._run(self._proposals("artist", resolved, artist_id, None))
+
+    async def proposals(
+        self, *, kind: str | None = None, resolved: bool = False, artist_id: str | None = None, lost_song_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """As `Acetate.proposals`."""
+        return await self._run(self._proposals(kind, resolved, artist_id, lost_song_id))
 
     async def review_flags(self, *, kind: str | None = None, resolved: bool = False, track_id: str | None = None) -> list[dict[str, Any]]:
         """As `Acetate.review_flags`."""
@@ -817,11 +844,11 @@ class AsyncAcetate(_Client):
 
     async def propose_lost_song(self, lost_song_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """See `Acetate.propose_lost_song`."""
-        return await self._run(self._propose_lost_song(lost_song_id, proposal, preview))
+        return await self._run(self._propose("lost_song", lost_song_id, proposal, preview))
 
     async def lost_song_proposals(self, *, resolved: bool = False, lost_song_id: str | None = None, artist_id: str | None = None) -> list[dict[str, Any]]:
         """See `Acetate.lost_song_proposals`."""
-        return await self._run(self._lost_song_proposals(resolved, lost_song_id, artist_id))
+        return await self._run(self._proposals("lost_song", resolved, artist_id, lost_song_id))
 
     async def add_extra_files(self, extra_id: str, files: list[AudioFile | tuple[str, AudioFile]], *, reason: str = "") -> dict[str, Any]:
         """See `Acetate.add_extra_files`."""

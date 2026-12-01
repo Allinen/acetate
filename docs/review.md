@@ -32,76 +32,67 @@ settles it. If the track was edited since it was proposed, adopting is refused: 
 by hand in the form below, then reject the proposal. **Reject…** asks why; the tool that
 proposed it reads the reason, so it doesn't propose the same thing again.
 
-Tools send them through `POST /api/tracks/edit`: a track's `flags.add` takes
-`{"proposal": {key, agent, job_id?, base_revision_id?, patch?, new_variant?, status?, sources?, evidence?}}`.
-A track has at most one open proposal per `key`. A `status` is the track's own (not a
-version's), and adopting it is refused as stale only if the track's status changed since. `POST /api/review/{id}/adopt` adopts one;
-`POST /api/review/adopt` `{"flag_ids": [...], "preview"?}` adopts up to 1,000, each as if on
-its own, and answers which were `adopted`, `stale` (left open), `refused` and `missing`. A
-track's single (the album it's alone on) gets the date, title or artists adopted too, as with
-any edit.
+If a track's status was proposed (e.g. *deleted*), adopting is refused as stale only if the
+track's status changed since. A track's single (the album it's alone on) gets the date,
+title or artists adopted too, as with any edit.
 
-A credit in a `patch` can name the artist instead of giving its id, `{"name", "role"}`, for
-a tool that found who made a track (from its title or description, say) without knowing
-the artist. The proposal shows it as *Name (new artist)* when nobody in the library has the
-name. Adopting it matches the name as ingest matches a tag's: the artist with that name or
-alias (any case; a different case is added as an alias), a new artist if nobody has it,
-and refused while several artists have it (credit it by hand then). Proposals adopted
-together that name the same newcomer make one artist.
+A credit in a proposal can name the artist instead of giving its id, for a tool that found
+who made a track (from its title or description, say) without knowing the artist. The
+proposal shows it as *Name (new artist)* when nobody in the library has the name. Adopting it
+matches the name as ingest matches a tag's: the artist with that name or alias (any case; a
+different case is added as an alias), a new artist if nobody has it, and refused while
+several artists have it (credit it by hand then). Proposals adopted together that name the
+same newcomer make one artist.
 
-## Accounts
+What tools send is described in [Tools and proposals](tools.md).
 
-A tool can also propose whose a platform account is. These are listed above the tracks,
-under *Proposed accounts*. Either an account is an artist's own, and **Adopt** adds it to
-the artist, or an account the artist holds isn't its own: a label's, a collective's, or
-another artist's. Then **Adopt** moves it to the trash on that artist (so ingest doesn't
-bring it back there) and onto the right artist or a grouping. A grouping made for it gets
-the tracks that came from the account. Each proposal says why, with what
-the tool found. **Reject** takes a reason, which the tool reads before it proposes about
-that account again. **Adopt all** adopts every one shown; one that no longer fits (the
-account has moved since) stays, with why.
+## Proposals from tools
 
-Once a grouping holds an account, ingest puts that account's songs in the grouping instead
-of crediting its name.
+Tools can also propose changes that aren't about one track. They are listed in one folded
+section above the tracks, *Proposals from tools*, newest first. Each row says what adopting
+it does, why, the evidence the tool found (links, and the words quoted) and who proposed it.
+There are three kinds:
 
-Tools send them to `POST /api/artists/{id}/account-proposals`
-`{"proposal": {key, agent, job_id?, platform, data, change: "add" | "move", to?, tracks?, reason, evidence?}, "preview"?}`.
-For a move, `to` is `{"artist_id"}`, `{"grouping_id"}` or `{"new_grouping": {kind, name}}`.
-An account nobody in the library holds yet (a label's, judged from its uploads) is
-proposed on no artist, to `POST /api/account-proposals`, with `change: "group"` and `to`
-a grouping: adopting it puts the account there, so its songs go there when ingested.
+- **Artists:** an edit to an artist: another name it goes by, a new name or disambiguation,
+  or another artist that is the same one. **Adopt** makes the edit as you. A merge keeps the
+  merged artist's name as an alias, as merging by hand does. A proposed alias that is also
+  another artist's name (in any case) says so, since that's usually a duplicate to merge
+  instead. A new name or disambiguation is refused if someone has changed that one since it
+  was proposed, rather than overwriting their change; new aliases and merges are adopted
+  whatever else changed.
+  When the artist is merged into another, its open proposals move to that one.
+- **Accounts:** whose a platform account is. Either an account is an artist's own, and
+  **Adopt** adds it to the artist, or an account the artist holds isn't its own: a label's,
+  a collective's, or another artist's. Then **Adopt** moves it to the trash on that artist
+  (so ingest doesn't bring it back there) and onto the right artist or a grouping. A
+  grouping made for it gets the tracks that came from the account. An account nobody in the
+  library holds yet can be proposed too: adopting it makes the grouping that holds it, so
+  its songs go there when ingested. Once a grouping holds an account, ingest puts that
+  account's songs in the grouping instead of crediting its name. Adopting an account
+  proposal needs the `edit_sources` permission as well.
+- **Lost songs:** what a [lost song](#lost-songs) the library lists already lacks: more
+  places it was (the artist's own deleted upload, say, or a copy of it still up), and the
+  release date and length one of them shows. **Adopt** adds the sources and sets the date and
+  length; it is refused as stale when someone has changed that date or length since. A source
+  the lost song has already can be proposed to say it's a [secondary source](#secondary-sources).
+  Needs `edit_sources` too.
 
-An artist has at most one open proposal per `key`. `GET /api/account-proposals`
-(`?resolved=true`, `&artist=`, `&platform=&account=`) lists them,
-`POST /api/account-proposals/{id}/adopt` and `POST /api/account-proposals/adopt`
-`{"ids": [...]}` adopt them, and `POST /api/account-proposals/{id}/resolve`
-`{"resolution"}` rejects one.
-
-## Artists
-
-A tool can propose an edit to an artist: another name it goes by, a new name or
-disambiguation, or another artist that is the same one. They are listed above the tracks,
-under *Proposed artist edits*. **Adopt** makes the edit as you. A merge keeps the merged
-artist's name as an alias, as merging by hand does. A proposed alias that is also another
-artist's name says so, since that's usually a duplicate to merge instead. **Reject** takes a
-reason, which the tool reads before it proposes about the artist again. If the artist was
-edited since a proposal that gave its `base` revision, adopting is refused and the proposal
-stays.
-
-Tools send them to `POST /api/artists/{id}/proposals`
-`{"proposal": {key, agent, job_id?, patch: {name?, disambiguation?, aliases_add?, merge_from?}, base?, reason, evidence?}, "preview"?}`;
-`GET /api/artist-proposals` lists them, `POST /api/artist-proposals/{id}/adopt` and
-`/resolve` settle one, and `POST /api/artist-proposals/adopt` `{"ids": [...]}` adopts up to
-500, each on its own.
+The chips on top show one kind (with counts), and the text filter narrows the list by artist,
+lost song title, account or tool. Each row has **Adopt**, and **Reject** with a reason, which
+the tool reads before it proposes the same thing again. To answer many at once, mark rows with
+the box in front (**Mark all** marks what's shown), then **Adopt marked** or **Reject marked**
+(with one reason for all). A proposal that is refused (it no longer fits the library: the
+account has moved since) or stale stays, marked, with why in the notice above the list; the
+rest leave the list.
 
 ## Secondary sources
 
 A source can be marked *secondary*: a copy someone other than the maker posted (a
-re-upload, a repost), not where the maker released it. Whoever adds a source says so
-(`"secondary_source": true` on a source in an upload's description or a track edit, or on
-a proposal's `sources`); naming a source a track has already, with its data, sets the flag
-there. Not said is not the same as `false`, which says it's the maker's own. An account can
-post its own songs and other people's side by side, so it's said for each source.
+re-upload, a repost), not where the maker released it. Whoever adds a source says so (an
+upload's description, a track edit, or a proposal's sources); naming a source a track or a
+lost song has already, with its data, sets the flag there. Not said is not the same as
+`false`, which says it's the maker's own. An account can post its own songs and other
+people's side by side, so it's said for each source.
 
 ## Lost songs
 
@@ -109,34 +100,15 @@ A *lost song found* flag shows the lost song next to the track. **It's this song
 track the lost song's sources it doesn't have yet and takes the lost song off (it's kept, and
 its page can bring it back). Anything else worth keeping from it, like images, can be moved
 by hand first. **Not this song** settles the flag, and the same pair isn't flagged again.
-(`POST /api/review/{id}/found` does the first.)
 
 Lost songs a tool proposed are listed above the tracks, under *Proposed lost songs*. Mark
 the ones to answer (the filter narrows the list by title or artist, and **Mark all** marks
 what's shown), then **Accept** makes them lost songs and **Take off** takes them off (kept;
 each one's page can bring it back). Each one also opens its page, where you can accept it
-or take it off alone. (`POST /api/lost-songs/proposed`, with `{"ids", "accept"}`, does the
-same for up to 1,000 at a time.)
+or take it off alone.
 
-A tool can also propose what a lost song the library lists already lacks: more places it
-was (the artist's own deleted upload, say, or a copy of it still up), and the release date
-and length one of them shows. These are listed above the tracks, under *Lost song
-proposals*, each with the sources it adds, the date and length as they are and would be,
-and why. **Adopt** adds them to the lost song; it's refused, and the proposal stays, when
-someone has changed that date or length since. **Reject** takes a reason, which the tool
-reads before it proposes about that lost song again. **Adopt all** adopts every one shown.
-
-Tools send them to `POST /api/lost-songs/{id}/proposals`
-`{"proposal": {key, agent, job_id?, sources?, release_date?, duration_ms?, reason, evidence?}, "preview"?}`.
-What the lost song has already is left out of what's stored, and one with nothing new in
-it is refused. One whose source a track or another lost song has is refused (409) with
-`already_held` or `already_lost` and that one's `id`: it's a duplicate, to merge. A lost
-song has at most one open proposal per `key`. `GET /api/lost-song-proposals`
-(`?resolved=true`, `&artist=`, `&lost_song=`) lists them, with the lost song's `name`,
-`artists`, and `facts_was` (the date and length when it was proposed);
-`POST /api/lost-song-proposals/{id}/adopt` and `POST /api/lost-song-proposals/adopt`
-`{"ids": [...]}` adopt them, and `POST /api/lost-song-proposals/{id}/resolve`
-`{"resolution"}` rejects one.
+What a tool proposes a lost song lacks is among the
+[proposals from tools](#proposals-from-tools).
 
 ## Keys
 

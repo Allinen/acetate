@@ -270,6 +270,49 @@ class AgainstAServer(unittest.TestCase):
         self.assertEqual((found["track_id"], found["extra_id"]), (track_id, made["id"]))
         self.assertEqual(self.acetate.lookup_sources([("netease", str(song_id + 1))])[0]["owners"], [{"kind": "track", "id": track_id}])
 
+    def test_artist_and_account_proposals_are_adopted_and_rejected_in_bulk(self):
+        song_id = uuid.uuid4().int % 10**12
+        description = Description(origin=NetEaseTrack(song_id=song_id), flag="from the Python library's tests")
+        path = os.path.join(AUDIO, "lantern demo.mp3")
+        report = self.acetate.ingest(path, description)
+        with open(path, "rb") as f:
+            sha256 = hashlib.sha256(f.read()).hexdigest()
+        track_id = report.track_id or self.acetate.lookup_files([sha256])[0]["tracks"][0]["track_id"]
+        artist_id = self.acetate.track(track_id)["credits"][0]["artist_id"]
+        alias = {"key": f"alias:{song_id}", "agent": "tests", "patch": {"aliases_add": [f"Alias {song_id}"]}, "reason": "tests"}
+        other = {"key": f"alias:{song_id}:other", "agent": "tests", "patch": {"aliases_add": [f"Other {song_id}"]}, "reason": "tests"}
+        account = {"key": f"account:{song_id}", "agent": "tests", "platform": "netease", "data": {"artist_id": song_id + 1}, "change": "add", "reason": "tests"}
+
+        # This run's proposals: the artist is the same one in every run against the server.
+        def ours(proposals):
+            return [p for p in proposals if str(song_id) in p["proposal"]["key"]]
+
+        self.assertTrue(self.acetate.propose_artist(artist_id, alias, preview=True)["preview"])
+        self.assertEqual(ours(self.acetate.artist_proposals(artist_id=artist_id)), [], "nothing kept")
+        self.assertTrue(self.acetate.propose_artist(artist_id, alias)["added"])
+        self.assertFalse(self.acetate.propose_artist(artist_id, alias)["added"], "the same key again")
+        self.assertTrue(self.acetate.propose_artist(artist_id, other)["added"])
+        self.assertTrue(self.acetate.propose_account(artist_id, account)["added"])
+        listed = ours(self.acetate.proposals(artist_id=artist_id))
+        self.assertEqual(sorted(p["kind"] for p in listed), ["account", "artist", "artist"])
+        by_key = {p["proposal"]["key"]: p for p in listed}
+        self.assertEqual(by_key[account["key"]]["account"], str(song_id + 1))
+        self.assertEqual(by_key[alias["key"]]["was"], {}, "adding an alias overwrites nothing")
+        self.assertEqual([p["id"] for p in ours(self.acetate.account_proposals(artist_id=artist_id))], [by_key[account["key"]]["id"]])
+
+        # Two on one artist, adopted together: adding aliases overwrites nothing, so the first
+        # doesn't make the second stale.
+        done = self.acetate._request("POST", "/api/proposals/adopt", json_body={"ids": [by_key[alias["key"]]["id"], by_key[other["key"]]["id"], str(uuid.uuid4())]})
+        self.assertEqual([a["kind"] for a in done["adopted"]], ["artist", "artist"])
+        self.assertEqual((done["stale"], done["refused"], len(done["missing"])), ([], [], 1))
+        aliases = [a["name"] for a in self.acetate.artist(artist_id)["aliases"]]
+        self.assertTrue({f"Alias {song_id}", f"Other {song_id}"} <= set(aliases), aliases)
+        rejected = self.acetate._request("POST", "/api/proposals/resolve", json_body={"ids": [by_key[account["key"]]["id"], by_key[other["key"]]["id"]], "resolution": "tests"})
+        self.assertEqual(rejected["resolved"], [by_key[account["key"]]["id"]], "the adopted one is settled already")
+        settled = ours(self.acetate.proposals(resolved=True, artist_id=artist_id))
+        self.assertEqual({p["proposal"]["key"]: p["resolution"] for p in settled}, {alias["key"]: "adopted", other["key"]: "adopted", account["key"]: "tests"})
+        self.assertEqual(ours(self.acetate.proposals(artist_id=artist_id)), [])
+
     def test_a_lost_song_proposal_adds_what_it_lacks(self):
         song_id = uuid.uuid4().int % 10**12
         description = Description(origin=NetEaseTrack(song_id=song_id), flag="from the Python library's tests")
@@ -291,9 +334,11 @@ class AgainstAServer(unittest.TestCase):
         self.assertFalse(self.acetate.propose_lost_song(made["id"], proposal)["added"], "the same key again")
         [listed] = self.acetate.lost_song_proposals(lost_song_id=made["id"])
         self.assertEqual(listed["proposal"]["sources"], [more], "less what it has already")
+        self.assertEqual((listed["kind"], listed["extra_id"], listed["was"]), ("lost_song", made["id"], {"release_date": None}))
+        self.assertEqual([p["id"] for p in self.acetate.proposals(kind="lost_song", lost_song_id=made["id"])], [listed["id"]])
 
-        adopted = self.acetate._request("POST", f"/api/lost-song-proposals/{listed['id']}/adopt", json_body={})
-        self.assertEqual((adopted["sources_added"], adopted["facts_changed"]), (1, True))
+        adopted = self.acetate._request("POST", f"/api/proposals/{listed['id']}/adopt", json_body={})
+        self.assertEqual((adopted["kind"], adopted["sources_added"], adopted["facts_changed"]), ("lost_song", 1, True))
         [hit] = self.acetate.lookup_sources([("netease", str(song_id + 11))])
         self.assertEqual(hit["owners"], [{"kind": "lost_song", "id": made["id"]}])
         with self.assertRaises(ServerError) as nothing:

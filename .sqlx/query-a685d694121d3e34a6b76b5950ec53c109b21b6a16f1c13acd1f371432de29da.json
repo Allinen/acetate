@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT platform, external_id FROM sources WHERE extra_id = $1 AND trashed_at IS NULL",
+  "query": "SELECT platform, external_id, secondary_source FROM sources WHERE extra_id = $1 AND trashed_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -24,6 +24,17 @@
             "name": "external_id"
           }
         }
+      },
+      {
+        "ordinal": 2,
+        "name": "secondary_source",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "secondary_source"
+          }
+        }
       }
     ],
     "parameters": {
@@ -33,8 +44,9 @@
     },
     "nullable": [
       false,
+      true,
       true
     ]
   },
-  "hash": "13576b48a83b030bab6e925669dbba137cf78576f624e7ca756c91ef11cda61c"
+  "hash": "a685d694121d3e34a6b76b5950ec53c109b21b6a16f1c13acd1f371432de29da"
 }
