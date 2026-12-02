@@ -166,6 +166,15 @@ class _Client:
                 items += answer.get(key, [])
         return done
 
+    def _adopt_proposals(self, ids: list[str], preview: bool) -> _Operation[dict[str, list[Any]]]:
+        done: dict[str, list[Any]] = {"adopted": [], "stale": [], "refused": [], "missing": []}
+        for start in range(0, len(ids), ADOPT_BATCH):
+            body = {"ids": ids[start : start + ADOPT_BATCH], "preview": preview}
+            answer = yield _Call("POST", "/api/proposals/adopt", json_body=body)
+            for key, items in done.items():
+                items += answer.get(key, [])
+        return done
+
     def _accounts_without_id(self, platform: str) -> _Operation[list[dict[str, Any]]]:
         return (yield from self._search("/api/sources/accounts/without-id", platform=platform))
 
@@ -557,6 +566,14 @@ class Acetate(_Client):
         `preview` keeps nothing."""
         return self._run(self._adopt_many(flag_ids, preview))
 
+    def adopt_proposals(self, ids: list[str], *, preview: bool = False) -> dict[str, list[Any]]:
+        """Adopts these artist, account and lost song proposals (ids as `proposals` lists
+        them), each as the Review page's Adopt would, as many requests as it takes. Answers
+        `adopted` (what adopting each did, with its `id`), `stale` (ids: left open),
+        `refused` (`{"id", "code", "message"}`, left open) and `missing` (not an open
+        proposal you can see). `preview` keeps nothing."""
+        return self._run(self._adopt_proposals(ids, preview))
+
     def catalog(self) -> dict[str, Any]:
         """The whole library as you see it (`GET /api/catalog`): `tracks`, `albums`,
         `artists`, `extras`, `issues` (each track's open review flags), `lyrics`… each a
@@ -819,6 +836,10 @@ class AsyncAcetate(_Client):
     async def adopt_many(self, flag_ids: list[str], *, preview: bool = False) -> dict[str, list[Any]]:
         """As `Acetate.adopt_many`."""
         return await self._run(self._adopt_many(flag_ids, preview))
+
+    async def adopt_proposals(self, ids: list[str], *, preview: bool = False) -> dict[str, list[Any]]:
+        """As `Acetate.adopt_proposals`."""
+        return await self._run(self._adopt_proposals(ids, preview))
 
     async def catalog(self) -> dict[str, Any]:
         """As `Acetate.catalog`."""

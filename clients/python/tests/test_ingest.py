@@ -308,6 +308,14 @@ class Sending(unittest.TestCase):
         self.assertTrue(all(b["preview"] for b in sent))
         self.assertEqual({path for path, _, _ in StandIn.got}, {"/api/review/adopt"})
 
+    def test_artist_and_account_proposals_adopt_in_batches(self):
+        StandIn.answer = (200, {}, {"adopted": [{"id": "a"}], "stale": [], "refused": [], "missing": []})
+        done = Acetate(self.url, "tok").adopt_proposals([f"p{n}" for n in range(600)], preview=True)
+        self.assertEqual(done["adopted"], [{"id": "a"}] * 2)
+        sent = [json.loads(body) for _, _, body in StandIn.got]
+        self.assertEqual([len(b["ids"]) for b in sent], [500, 100])
+        self.assertEqual({path for path, _, _ in StandIn.got}, {"/api/proposals/adopt"})
+
     def test_an_artist_and_all_its_tracks(self):
         StandIn.answer = (200, {}, {"id": "a1", "name": "kynlary", "sources": [{"platform": "soundcloud", "external_id": "1"}]})
         for acetate in (Acetate(self.url, "tok"), AsyncAcetate(self.url, "tok")):

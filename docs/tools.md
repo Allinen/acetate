@@ -113,7 +113,9 @@ the other has already, or that would merge that artist into it, is settled.
   `tracks` that came from it if it goes to a grouping;
 - `group`: nobody holds the account, and it's a label's, a collective's or another artist's. It goes
   to the grouping `to` (`{"grouping_id"}` or `{"new_grouping"}`), so that ingest puts its songs
-  there. Proposed on no artist (`on` null).
+  there. Proposed on no artist (`on` null);
+- `remove`: the artist holds the account but it isn't its own, and nothing else is to hold it. It
+  goes to the trash on the artist. No `to` or `tracks`.
 
 ### Lost song
 

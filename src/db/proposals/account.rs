@@ -2,8 +2,8 @@
 //! account is the artist's own and belongs on it (`add`), or the artist holds an account that
 //! isn't its own (a label's, a collective's, or another artist's) and it moves
 //! (`move`): off the artist, onto the right artist or onto a grouping, which then holds the
-//! tracks that came from it. Adopting it is the same source and grouping changes a person
-//! could make by hand.
+//! tracks that came from it, or it just isn't the artist's and comes off (`remove`).
+//! Adopting it is the same source and grouping changes a person could make by hand.
 
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -55,6 +55,9 @@ pub enum Change {
     /// goes to the grouping `to` (a new one, or one there already), so that ingest puts its
     /// songs there. Proposed on no artist.
     Group,
+    /// The artist holds the account but it isn't its own, and nothing else is to hold it:
+    /// it goes to the trash there.
+    Remove,
 }
 
 /// Where a moved (or grouped) account goes: exactly one of these (a grouping, for `group`).
@@ -123,7 +126,7 @@ async fn check(conn: &mut PgConnection, artist: Option<Uuid>, proposal: &Proposa
     let artist = match (proposal.change, artist) {
         (Change::Group, None) => None,
         (Change::Group, Some(_)) => return Err(invalid("`group` is about an account no artist holds: it's proposed on no artist")),
-        (_, None) => return Err(invalid("`add` and `move` are about an artist's account: proposed on that artist")),
+        (_, None) => return Err(invalid("`add`, `move` and `remove` are about an artist's account: proposed on that artist")),
         (_, Some(artist)) => Some(artist),
     };
     if let Some(artist) = artist
@@ -142,6 +145,14 @@ async fn check(conn: &mut PgConnection, artist: Option<Uuid>, proposal: &Proposa
             }
             if proposal.to.is_some() || !proposal.tracks.is_empty() {
                 return Err(invalid("`add` takes no `to` or `tracks`"));
+            }
+        }
+        Change::Remove => {
+            if holding.is_none() {
+                return Err(invalid("the artist doesn't have the account (anymore)"));
+            }
+            if proposal.to.is_some() || !proposal.tracks.is_empty() {
+                return Err(invalid("`remove` takes no `to` or `tracks`"));
             }
         }
         Change::Move => {
@@ -222,6 +233,9 @@ pub(super) async fn adopt(conn: &mut PgConnection, row: &Open, proposal: &Propos
     match proposal.change {
         Change::Add => {
             crate::db::sources::add_snapshot(conn, SourceOwner::Artist(artist()?), &source).await?;
+        }
+        Change::Remove => {
+            crate::db::sources::trash(conn, holding.expect("checked: a remove's artist holds the account")).await?;
         }
         Change::Move | Change::Group => {
             if proposal.change == Change::Move {

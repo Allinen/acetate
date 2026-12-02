@@ -173,6 +173,7 @@ impl Listed {
                     Some("add") => "is its own account: add it".to_string(),
                     Some("move") => format!("isn't its own: move it to {to}{with}"),
                     Some("group") => format!("is nobody's in the library: put it in {to}{with}"),
+                    Some("remove") => "isn't its own: remove it".to_string(),
                     _ => "?".to_string(),
                 })]
             }
@@ -429,6 +430,8 @@ mod tests {
         assert_eq!(moved.describe(), ["isn't its own: move it to “Archive”, with the 2 tracks that came from it"]);
         let grouped = listed(json!({ "kind": "account", "proposal": { "change": "group", "to": { "new_grouping": { "kind": "label", "name": "Some Archive" } } } }));
         assert_eq!(grouped.describe(), ["is nobody's in the library: put it in a new label grouping “Some Archive”"]);
+        let removed = listed(json!({ "kind": "account", "proposal": { "change": "remove" } }));
+        assert_eq!(removed.describe(), ["isn't its own: remove it"]);
         let unseen = listed(json!({ "kind": "account", "proposal": { "change": "move", "to": { "artist_id": Uuid::nil() } } }));
         assert_eq!(unseen.describe(), ["isn't its own: move it to somewhere you can't see"]);
     }

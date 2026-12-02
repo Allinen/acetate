@@ -65,7 +65,9 @@ There are three kinds:
   **Adopt** adds it to the artist, or an account the artist holds isn't its own: a label's,
   a collective's, or another artist's. Then **Adopt** moves it to the trash on that artist
   (so ingest doesn't bring it back there) and onto the right artist or a grouping. A
-  grouping made for it gets the tracks that came from the account. An account nobody in the
+  grouping made for it gets the tracks that came from the account. An account that isn't the
+  artist's and belongs nowhere else (a reposter's) is only removed: **Adopt** moves it to the
+  trash on the artist, and its tracks stay as they are. An account nobody in the
   library holds yet can be proposed too: adopting it makes the grouping that holds it, so
   its songs go there when ingested. Once a grouping holds an account, ingest puts that
   account's songs in the grouping instead of crediting its name. Adopting an account

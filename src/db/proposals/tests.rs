@@ -194,6 +194,20 @@ async fn an_account_that_moved_since_is_refused_and_stays_open(_: PgPoolOptions,
 }
 
 #[sqlx::test]
+async fn an_account_that_isnt_the_artists_comes_off(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    hold(&lib, lib.both, 99).await?;
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    assert!(propose_account(&mut tx, Some(lib.both), account_proposal("repost:99", 99, Change::Remove, None, Vec::new())).await?);
+    let id = db::proposals::list(&mut tx, &Filter::default(), 10).await?[0].id;
+    let adopted = adopt_account(&mut tx, id).await?;
+    tx.commit().await?;
+    assert_eq!((adopted.grouping_id, adopted.tracks_added), (None, 0));
+    assert!(holders(&lib, 99).await?.is_empty(), "in the artist's trash, and on nothing else");
+    Ok(())
+}
+
+#[sqlx::test]
 async fn a_rejection_keeps_why_and_proposals_are_checked(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     let lib = setup(connect).await?;
     hold(&lib, lib.both, 7).await?;
@@ -205,6 +219,9 @@ async fn a_rejection_keeps_why_and_proposals_are_checked(_: PgPoolOptions, conne
         (account_proposal("k", 7, Change::Move, Some(Target { new_grouping: Some(NewGrouping { kind: "Reposter".into(), name: "x".into() }), ..Default::default() }), Vec::new()), "kind of grouping"),
         (account_proposal("k", 7, Change::Move, Some(Target { artist_id: Some(lib.x), ..Default::default() }), vec![lib.v]), "`tracks` go with"),
         (account_proposal("k", 9, Change::Add, None, vec![lib.v]), "takes no"),
+        (account_proposal("k", 8, Change::Remove, None, Vec::new()), "doesn't have the account"),
+        (account_proposal("k", 7, Change::Remove, None, vec![lib.v]), "takes no"),
+        (account_proposal("k", 7, Change::Remove, Some(Target { artist_id: Some(lib.x), ..Default::default() }), Vec::new()), "takes no"),
         (account_proposal("", 9, Change::Add, None, Vec::new()), "`key` is 1–200 characters"),
     ] {
         let err = propose_account(&mut tx, Some(lib.both), bad).await.unwrap_err();
