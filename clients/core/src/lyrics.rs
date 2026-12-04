@@ -11,6 +11,9 @@
 //! (it may have one): it lasts until the next heading. After the colon, who performs it.
 //! Anything in brackets alone on a line is one, except a time and LRC's own tags
 //! (`[ar:…]`, `[offset:…]`…).
+//!
+//! Brackets that are neither, after a line's times, are part of its words: `[00:12.34][?] …`
+//! (Genius's mark for words nobody is sure of) shows the `[?]`.
 
 use std::time::Duration;
 
@@ -142,14 +145,18 @@ pub fn parse_with_sections(body: &str) -> (Vec<Line>, Vec<Section>) {
         let mut language = None;
         while let Some(tag_end) = rest.strip_prefix('[').and_then(|r| r.find(']')) {
             let tag = &rest[1..=tag_end];
-            rest = &rest[tag_end + 2..];
             if let Some(at) = timestamp(tag) {
                 times.push(at);
             } else if let Some(value) = tag.strip_prefix("offset:") {
                 offset_ms = value.trim().parse().unwrap_or(0);
             } else if let Some(value) = tag.strip_prefix("lang:") {
                 language = Some(value.trim().to_string()).filter(|l| !l.is_empty());
+            } else {
+                // Any other bracket is where the words start: `[?]` for words nobody is sure
+                // of, `[laughs]`.
+                break;
             }
+            rest = &rest[tag_end + 2..];
         }
         for at in times {
             lines.push((at, rest.trim().to_string(), language.clone(), current));
@@ -228,6 +235,14 @@ mod tests {
                 Block::Text("line c".into()),
             ]
         );
+    }
+
+    #[test]
+    fn other_brackets_after_the_times_are_words() {
+        let lines = parse("[00:01.00][?] rest of the line\n[00:02.00][?]\n[00:03.00][lang:ja][laughs] ha\n[?] not timed");
+        let text: Vec<_> = lines.iter().map(|l| (l.text.as_str(), l.language.as_deref())).collect();
+        assert_eq!(text, [("[?] rest of the line", None), ("[?]", None), ("[laughs] ha", Some("ja"))]);
+        assert_eq!(blocks("[?] unsure words\n[?]"), [Block::Text("[?] unsure words\n[?]".into())], "plain lyrics show it too");
     }
 
     #[test]
