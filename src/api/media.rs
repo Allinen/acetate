@@ -100,7 +100,7 @@ pub async fn download(
     request: Request,
 ) -> Result<Response, AppError> {
     use crate::db::tracks;
-    use crate::storage::tagged::{self, TrackTags};
+    use crate::storage::tagged::TrackTags;
 
     let mut tx = state.db(&user).await?;
     let track = tracks::get_track(&mut tx, track_id, false).await?.ok_or(AppError::NotFound)?;
@@ -119,25 +119,17 @@ pub async fn download(
     if !tokio::fs::try_exists(&original).await.unwrap_or(false) {
         return Err(AppError::Gone("this file's audio is gone (purged)".to_string()));
     }
+    let own_name = track.file.original_filename.as_deref().unwrap_or(&track.file.uploaded_filename);
     let name = download_name(
         &track.artist_display,
         &track.title,
-        extension_for(track.file.container.as_deref(), track.file.codec.as_deref())
-            .or_else(|| {
-                let own = track.file.original_filename.as_deref().unwrap_or(&track.file.uploaded_filename);
-                std::path::Path::new(own).extension().map(|e| e.to_string_lossy().to_string())
-            })
-            .as_deref(),
+        file_extension(track.file.container.as_deref(), track.file.codec.as_deref(), own_name).as_deref(),
     );
     let mime = audio_mime(track.file.container.as_deref(), track.file.codec.as_deref());
     if query.tags == Some(false) {
         return Ok(attach(serve_blob(original, &mime, request).await?, &name));
     }
 
-    // The copy the tags go into: deleted when it's dropped. (On Linux an open file lives
-    // on until it's sent, so dropping it after the response is made is fine.)
-    let extension = std::path::Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let copy = state.store.temp_file(&extension).map_err(|e| AppError::Internal(e.into()))?;
     let cover = match track.covers.first().or(album_covers.first()) {
         Some(c) => Some((tokio::fs::read(state.store.path_for(&c.blob_sha256).await).await.map_err(|e| AppError::Internal(e.into()))?, c.mime.clone())),
         None => None,
@@ -154,30 +146,59 @@ pub async fn download(
         lyrics: track.lyrics.iter().filter(|l| !l.is_synced).max_by_key(|l| l.is_official).map(|l| l.body.clone()),
         cover,
     };
-    let path = copy.path().to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        // Contents only: `fs::copy` would copy the blob's read-only permissions too.
-        std::io::copy(&mut std::fs::File::open(&original)?, &mut std::fs::OpenOptions::new().write(true).truncate(true).open(&path)?)?;
-        tagged::write(&path, &tags)
+    let copy = tokio::task::spawn_blocking({
+        let store = state.store.clone();
+        let name = name.clone();
+        move || tagged_copy(&store, &original, &name, &tags)
     })
     .await
     .map_err(|e| AppError::Internal(e.into()))?
     .map_err(|err| AppError::Conflict(format!("couldn't write tags into this file ({err:#}): download it untouched with ?tags=false")))?;
+    // (On Linux an open file lives on until it's sent, so the copy can go once the
+    // response is made.)
     let response = serve_blob(copy.path().to_path_buf(), &mime, request).await?;
     drop(copy);
     Ok(attach(response, &name))
 }
 
-/// "Artist - Title.ext" (the extension from the file's own name), safe as a file name.
-fn download_name(artist: &str, title: &str, ext: Option<&str>) -> String {
-    let clean = |s: &str| -> String {
-        s.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect()
-    };
-    let stem = clean(&format!("{artist} - {title}"));
+/// A copy of `source` with `tags` written in, in the store's temporary folder: deleted
+/// when it's dropped. Its extension is `name`'s (some formats are told apart by it).
+/// Blocking.
+pub(super) fn tagged_copy(
+    store: &crate::storage::BlobStore,
+    source: &std::path::Path,
+    name: &str,
+    tags: &crate::storage::tagged::TrackTags,
+) -> anyhow::Result<tempfile::NamedTempFile> {
+    let extension = std::path::Path::new(name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let copy = store.temp_file(&extension)?;
+    // Contents only: `fs::copy` would copy the blob's read-only permissions too.
+    std::io::copy(&mut std::fs::File::open(source)?, &mut std::fs::OpenOptions::new().write(true).truncate(true).open(copy.path())?)?;
+    crate::storage::tagged::write(copy.path(), tags)?;
+    Ok(copy)
+}
+
+/// "Artist - Title.ext", safe as a file name.
+pub(super) fn download_name(artist: &str, title: &str, ext: Option<&str>) -> String {
+    with_extension(&safe_file_name(&format!("{artist} - {title}")), ext)
+}
+
+/// `stem.ext`, or just `stem` without a (plain) extension.
+pub(super) fn with_extension(stem: &str, ext: Option<&str>) -> String {
     match ext {
-        Some(ext) if ext.chars().all(|c| c.is_ascii_alphanumeric()) => format!("{stem}.{ext}"),
-        _ => stem,
+        Some(ext) if !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) => format!("{stem}.{ext}"),
+        _ => stem.to_string(),
     }
+}
+
+/// `name` with what isn't allowed in a file name (on any system) turned into `_`.
+pub(super) fn safe_file_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect()
+}
+
+/// The extension a file's download gets: the one for what's inside, else its own name's.
+pub(super) fn file_extension(container: Option<&str>, codec: Option<&str>, own_name: &str) -> Option<String> {
+    extension_for(container, codec).or_else(|| std::path::Path::new(own_name).extension().map(|e| e.to_string_lossy().to_string()))
 }
 
 /// The file extension for what's inside (a file's own name may say otherwise).
@@ -198,7 +219,7 @@ fn extension_for(container: Option<&str>, codec: Option<&str>) -> Option<String>
 }
 
 /// Marks a response as a download under `name` (RFC 6266: UTF-8 file name, percent-encoded).
-fn attach(mut response: Response, name: &str) -> Response {
+pub(super) fn attach(mut response: Response, name: &str) -> Response {
     let mut encoded = String::new();
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -230,19 +251,26 @@ pub(super) async fn serve_audio(
     kbps: u32,
     request: Request,
 ) -> Result<Response, AppError> {
-    use crate::storage::transcode::TranscodeError;
-
     let original = state.store.path_for(&blob.sha256).await;
     if original_allowed {
         let mime = audio_mime(blob.container.as_deref(), blob.codec.as_deref());
         return serve_blob(original, &mime, request).await;
     }
-    match state.transcodes.get(&original, &blob.sha256, kbps).await {
-        Ok(copy) => serve_blob(copy, &state.transcodes.mime(), request).await,
+    let copy = transcoded(state, &original, &blob.sha256, kbps).await?;
+    serve_blob(copy, &state.transcodes.mime(), request).await
+}
+
+/// The transcoded copy of a stored audio file (`original`, its blob's path), made now if
+/// it's the first time.
+pub(super) async fn transcoded(state: &AppState, original: &std::path::Path, sha256: &str, kbps: u32) -> Result<std::path::PathBuf, AppError> {
+    use crate::storage::transcode::TranscodeError;
+
+    match state.transcodes.get(original, sha256, kbps).await {
+        Ok(copy) => Ok(copy),
         Err(TranscodeError::NoFfmpeg) => Err(AppError::Unavailable(
             "this server can't make the lower-quality copy you'd get (ffmpeg isn't installed on it): ask its admin to install it, or for the download_original permission".to_string(),
         )),
-        Err(TranscodeError::Failed(err)) => Err(AppError::Internal(err.context(format!("transcoding file {}", blob.sha256)))),
+        Err(TranscodeError::Failed(err)) => Err(AppError::Internal(err.context(format!("transcoding file {sha256}")))),
     }
 }
 

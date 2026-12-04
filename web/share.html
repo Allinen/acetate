@@ -7,14 +7,26 @@
   <link rel="icon" type="image/png" href="/favicon.jpg">
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
-  <!-- What a share link (/s/<token>) shows to someone who isn't logged in: the shared track or
-       album, to listen to. -->
-  <main id="share"><p class="muted">Loading…</p></main>
+<body class="share-page">
+  <!-- What a share link (/s/<token>) shows: the shared track or album, to listen to and
+       download. -->
+  <div id="backdrop" aria-hidden="true"></div>
+  <header class="brand"><img src="/favicon.jpg" alt="">Acetate</header>
+  <main id="share"><p class="muted loading">Loading…</p></main>
   <footer id="player" hidden>
     <img id="player-cover" alt="" hidden>
     <div id="player-info"></div>
-    <audio id="audio" controls preload="none"></audio>
+    <div id="player-controls">
+      <button id="player-prev" class="icon-button" aria-label="Previous track" hidden></button>
+      <button id="player-toggle" class="icon-button round" aria-label="Play"></button>
+      <button id="player-next" class="icon-button" aria-label="Next track" hidden></button>
+    </div>
+    <div id="player-seek">
+      <span id="player-time">0:00</span>
+      <input id="player-progress" type="range" min="0" max="0" step="0.1" value="0" aria-label="Position">
+      <span id="player-length">0:00</span>
+    </div>
+    <audio id="audio" preload="none"></audio>
   </footer>
   <script src="/share.js"></script>
 </body>

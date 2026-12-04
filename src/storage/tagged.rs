@@ -15,7 +15,7 @@ use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::tag::{Accessor, ItemKey, Tag, TagExt};
 
 /// What the database says about a track, as far as tags go.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct TrackTags {
     pub title: String,
     pub artist: String,

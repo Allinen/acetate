@@ -256,3 +256,99 @@ async fn downloads_carry_the_current_tags(_: PgPoolOptions, connect: PgConnectOp
     assert_eq!(untouched.body, s.original, "?tags=false: the stored bytes");
     Ok(())
 }
+
+/// The tags of a downloaded file (written to disk with `extension`, lofty tells formats apart by it).
+fn tags_of(body: &[u8], extension: &str) -> anyhow::Result<lofty::tag::Tag> {
+    use lofty::file::TaggedFileExt;
+    let file = tempfile::Builder::new().suffix(extension).tempfile()?;
+    std::fs::write(file.path(), body)?;
+    let read = lofty::read_from_path(file.path())?;
+    Ok(read.primary_tag().cloned().expect("tags were written"))
+}
+
+#[sqlx::test]
+async fn share_links_download_what_they_play_named_and_tagged(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use lofty::tag::Accessor;
+
+    let s = setup(connect).await?;
+    let (title, artist): (String, String) = sqlx::query_as("SELECT title, artist_display FROM tracks WHERE id = $1").bind(s.track).fetch_one(&s.owner).await?;
+    let token = |link: &Answer| serde_json::from_slice::<Value>(&link.body).unwrap()["token"].as_str().unwrap().to_string();
+
+    // A link that plays copies downloads the copy, named and tagged.
+    let copy_link = token(&s.share(&s.listener, false).await);
+    let view: Value = serde_json::from_slice(&s.go("GET", &format!("/api/share/{copy_link}"), None, None).await.body)?;
+    assert_eq!((&view["original"], &view["kbps"]), (&json!(false), &json!(128)), "the page can say what it gives");
+    let whole = s.go("GET", &format!("/api/share/{copy_link}/download"), None, None).await;
+    if can_copy(&whole) {
+        assert!(is_opus(&whole), "{} {}", whole.status, String::from_utf8_lossy(&whole.body[..whole.body.len().min(300)]));
+        assert!(whole.disposition.as_deref().is_some_and(|d| d.starts_with("attachment; filename*=UTF-8''") && d.ends_with(".opus")), "{:?}", whole.disposition);
+        let tag = tags_of(&whole.body, ".opus")?;
+        assert_eq!((tag.title().as_deref(), tag.artist().as_deref()), (Some(title.as_str()), Some(artist.as_str())));
+        let one = s.go("GET", &format!("/api/share/{copy_link}/tracks/{}/download", s.track), None, None).await;
+        assert_eq!((one.status, one.disposition), (StatusCode::OK, whole.disposition));
+    }
+    let elsewhere = s.go("GET", &format!("/api/share/{copy_link}/tracks/{}/download", Uuid::now_v7()), None, None).await;
+    assert_eq!(elsewhere.status, StatusCode::NOT_FOUND, "only the link's own tracks");
+    assert_eq!(s.go("GET", "/api/share/0123abcd/download", None, None).await.status, StatusCode::NOT_FOUND);
+
+    // A link that gives the original downloads it, with the library's tags.
+    let original_link = token(&s.share(&s.admin, true).await);
+    let view: Value = serde_json::from_slice(&s.go("GET", &format!("/api/share/{original_link}"), None, None).await.body)?;
+    assert_eq!((&view["original"], &view["kbps"]), (&json!(true), &Value::Null));
+    let original = s.go("GET", &format!("/api/share/{original_link}/download"), None, None).await;
+    assert_eq!(original.status, StatusCode::OK);
+    assert!(original.disposition.as_deref().is_some_and(|d| d.ends_with(".flac")), "{:?}", original.disposition);
+    assert!(original.body.starts_with(b"fLaC"));
+    assert_eq!(tags_of(&original.body, ".flac")?.title().as_deref(), Some(title.as_str()));
+
+    // The file is an og file (its ORIGINALFILENAME tag): marked so only by a link that gives
+    // the stored file, as a copy of one isn't one.
+    let og = |link: &str| {
+        let s = &s;
+        let link = link.to_string();
+        async move { serde_json::from_slice::<Value>(&s.go("GET", &format!("/api/share/{link}"), None, None).await.body).unwrap()["tracks"][0]["og_file"].clone() }
+    };
+    assert_eq!(og(&original_link).await, json!(true));
+    assert_eq!(og(&copy_link).await, json!(false));
+    sqlx::query("UPDATE files SET original_filename = NULL WHERE id = $1").bind(s.file).execute(&s.owner).await?;
+    assert_eq!(og(&original_link).await, json!(false), "a file that isn't one");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn an_album_link_downloads_as_one_zip(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use lofty::tag::Accessor;
+    use std::io::Read;
+
+    let s = setup(connect).await?;
+    let (title, artist): (String, String) = sqlx::query_as("SELECT title, artist_display FROM tracks WHERE id = $1").bind(s.track).fetch_one(&s.owner).await?;
+    let mut tx = db::begin(&s.owner, None).await?;
+    let album = db::revisions::create_album(
+        &mut tx,
+        &crate::model::AlbumData { title: "Shared Things".into(), ..Default::default() },
+        db::revisions::Source::Import,
+        "",
+    )
+    .await?;
+    sqlx::query("INSERT INTO album_tracks (album_id, track_id, track_number) VALUES ($1, $2, 7)").bind(album).bind(s.track).execute(&mut *tx).await?;
+    tx.commit().await?;
+
+    let link = s.go("POST", "/api/shares", Some(&s.admin), Some(json!({ "album_id": album, "original": true }))).await;
+    assert_eq!(link.status, StatusCode::OK, "{}", String::from_utf8_lossy(&link.body));
+    let token = serde_json::from_slice::<Value>(&link.body)?["token"].as_str().unwrap().to_string();
+    let view: Value = serde_json::from_slice(&s.go("GET", &format!("/api/share/{token}"), None, None).await.body)?;
+    assert_eq!(view["tracks"][0]["track_number"], json!(7));
+
+    let zip = s.go("GET", &format!("/api/share/{token}/download"), None, None).await;
+    assert_eq!(zip.status, StatusCode::OK, "{}", String::from_utf8_lossy(&zip.body[..zip.body.len().min(300)]));
+    assert!(zip.disposition.as_deref().is_some_and(|d| d.ends_with("%20-%20Shared%20Things.zip")), "{:?}", zip.disposition);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(zip.body))?;
+    assert_eq!(archive.len(), 1);
+    let mut entry = archive.by_index(0)?;
+    assert_eq!(entry.name()?, format!("07 {artist} - {title}.flac"), "filed under its number on the album");
+    let mut body = Vec::new();
+    entry.read_to_end(&mut body)?;
+    let tag = tags_of(&body, ".flac")?;
+    assert_eq!((tag.title().as_deref(), tag.album().as_deref(), tag.track()), (Some(title.as_str()), Some("Shared Things"), Some(7)));
+    Ok(())
+}

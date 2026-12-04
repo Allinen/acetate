@@ -41,6 +41,7 @@ tower-http = { version = "0.7.1", features = ["trace", "limit", "fs", "compressi
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uuid = { version = "1.26.1", features = ["v7", "serde"] }
+zip = { version = "9.8.2", default-features = false }
 
 # Full debuginfo made target/ grow past 60 GiB. Line tables keep backtraces readable;
 # dependencies get none, and incremental caches are skipped for them.

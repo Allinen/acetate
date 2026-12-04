@@ -465,7 +465,9 @@ pub fn router(state: AppState) -> Router {
     // A share link's token is its own authorization.
     let share_links = Router::new()
         .route("/api/share/{token}", get(shares::view))
+        .route("/api/share/{token}/download", get(shares::download))
         .route("/api/share/{token}/tracks/{track_id}/stream", get(shares::stream))
+        .route("/api/share/{token}/tracks/{track_id}/download", get(shares::download_track))
         .route("/api/share/{token}/covers/{cover_id}", get(shares::cover))
         .route_layer(middleware::from_fn_with_state(state.clone(), rate_limit::limit_shares));
     let public = Router::new()

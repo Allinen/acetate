@@ -109,7 +109,15 @@ fn routes_between(source: &str, from: &str, to: &str) -> Vec<String> {
 }
 
 /// The routes anyone may use without logging in. Adding one is a decision: it goes here.
-const OPEN: &[&str] = &["/api/version", "/api/auth/login", "/api/share/{token}", "/api/share/{token}/tracks/{track_id}/stream", "/api/share/{token}/covers/{cover_id}"];
+const OPEN: &[&str] = &[
+    "/api/version",
+    "/api/auth/login",
+    "/api/share/{token}",
+    "/api/share/{token}/download",
+    "/api/share/{token}/tracks/{track_id}/stream",
+    "/api/share/{token}/tracks/{track_id}/download",
+    "/api/share/{token}/covers/{cover_id}",
+];
 /// Behind the session middleware but fine for a guest: they only ever act on the caller's own session.
 const GUEST_OK: &[&str] = &["/api/auth/logout", "/api/auth/me"];
 

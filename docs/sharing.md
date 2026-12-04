@@ -39,3 +39,17 @@ By default a share link plays a lower-quality copy (Opus, 128 kbps) with none of
 tags or cover, so the link can't be used to collect original files. With **original** the link
 plays the original file. If its creator later loses `download_original`, the link goes back
 to playing copies. The desktop app's Settings → Account lists the links, says which kind each is and revokes them (`GET /api/shares`, `DELETE /api/shares/{id}` for scripts).
+
+## What someone opening a link sees
+
+The link's page shows the cover, title and artist, a play button, and for an album its track
+list (click a track to play it; the album plays on from there). `Space` plays and pauses,
+the arrow keys skip 5 seconds. A link that plays copies says their quality (*Opus · 128
+kbps*). On a link with **original**, tracks whose file is an og file are marked *OG*; on a
+link that plays copies they aren't, as a copy of an og file isn't one.
+
+**Download** saves what the link plays, the copy or the stored file: one file for a track,
+named *Artist - Title*, and one `.zip` for an album, its files numbered as on the album (each
+track can also be downloaded on its own). The library's title, artists, album, track number
+and cover are written into each file's tags. Packing an album takes a moment before the
+download starts.

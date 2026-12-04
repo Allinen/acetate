@@ -157,6 +157,12 @@ pub struct SharedTrack {
     pub artist_display: String,
     pub duration_ms: Option<i64>,
     pub cover_id: Option<Uuid>,
+    /// Its numbers on the shared album (none for a track share).
+    pub disc_number: Option<i16>,
+    pub track_number: Option<i16>,
+    /// Its file is an og file (`files.original_filename`). Only said when the link gives
+    /// the stored files: a transcoded copy of one isn't one.
+    pub og_file: bool,
 }
 
 /// The tracks a share opens up: the shared track, or the shared album's tracks in order.
@@ -166,7 +172,9 @@ pub async fn tracks(conn: &mut PgConnection, share: &ActiveShare) -> sqlx::Resul
         r#"
         SELECT t.id, t.title, t.artist_display, f.duration_ms,
                (SELECT c.id FROM covers c WHERE c.track_id = t.id AND c.trashed_at IS NULL
-                ORDER BY c.position, c.id LIMIT 1) AS cover_id
+                ORDER BY c.position, c.id LIMIT 1) AS cover_id,
+               at.disc_number, at.track_number,
+               ($3::boolean AND f.original_filename IS NOT NULL) AS "og_file!"
         FROM tracks t
         JOIN files f ON f.id = t.file_id
         LEFT JOIN album_tracks at ON at.track_id = t.id AND at.album_id = $2
@@ -180,7 +188,8 @@ pub async fn tracks(conn: &mut PgConnection, share: &ActiveShare) -> sqlx::Resul
         ORDER BY at.disc_number NULLS FIRST, at.track_number NULLS LAST, t.title
         "#,
         share.track_id,
-        share.album_id
+        share.album_id,
+        share.original
     )
     .fetch_all(conn)
     .await
@@ -221,6 +230,8 @@ pub struct SharedBlob {
     pub sha256: String,
     pub container: Option<String>,
     pub codec: Option<String>,
+    /// The file's own name, for its extension when the container doesn't say one.
+    pub file_name: String,
 }
 
 /// The *current* file of a track, if the track is part of the share. (Current, so an
@@ -233,7 +244,8 @@ pub async fn file(
     sqlx::query_as!(
         SharedBlob,
         r#"
-        SELECT f.sha256, f.container, f.codec
+        SELECT f.sha256, f.container, f.codec,
+               COALESCE(f.original_filename, f.uploaded_filename) AS "file_name!"
         FROM tracks t
         JOIN files f ON f.id = t.file_id
         WHERE t.id = $1
