@@ -205,8 +205,10 @@ pub struct LyricsView {
 fn lyrics_view(lyrics: &acetate_core::details::Lyrics) -> LyricsView {
     use acetate_core::lyrics::{self, Block};
     let mut lines = Vec::new();
-    if lyrics.is_synced {
-        let (parsed, sections) = lyrics::parse_with_sections(&lyrics.body);
+    // Lyrics said to be synced with no line the parser can time show as plain ones.
+    let (parsed, sections) = if lyrics.is_synced { lyrics::parse_with_sections(&lyrics.body) } else { Default::default() };
+    let synced = !parsed.is_empty();
+    if synced {
         let mut last = None;
         for line in parsed {
             let heading = (line.section != last).then_some(line.section).flatten().map(|s| heading_text(&sections[s]));
@@ -226,7 +228,7 @@ fn lyrics_view(lyrics: &acetate_core::details::Lyrics) -> LyricsView {
             }
         }
     }
-    LyricsView { synced: lyrics.is_synced, language: lyrics.language.clone(), lines }
+    LyricsView { synced, language: lyrics.language.clone(), lines }
 }
 
 /// "Verse 1" or "Verse 1 · Wrenfield, Someone".
@@ -2017,5 +2019,10 @@ mod tests {
         let view = lyrics_view(&lyrics(false, "[Intro]\nhello\nthere\n\n[Verse]\nbye"));
         let lines: Vec<_> = view.lines.iter().map(|l| (l.at_ms, l.text.as_str(), l.heading.as_deref())).collect();
         assert_eq!(lines, [(None, "hello", Some("Intro")), (None, "there", None), (None, "bye", Some("Verse"))]);
+
+        let untimed = lyrics_view(&lyrics(true, "[2x]\nla la\n[00:01.00][Chorus]\nsing"));
+        assert!(!untimed.synced, "synced, but with no line to time: shown as plain lyrics");
+        let lines: Vec<_> = untimed.lines.iter().map(|l| (l.at_ms, l.text.as_str(), l.heading.as_deref())).collect();
+        assert_eq!(lines, [(None, "[2x]", None), (None, "la la", None), (None, "sing", Some("Chorus"))]);
     }
 }

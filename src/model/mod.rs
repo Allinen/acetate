@@ -160,12 +160,36 @@ impl LyricsData {
     }
 }
 
-/// Whether lyrics have LRC-style timestamps: lines like "[01:23.45] text".
+/// Whether lyrics have LRC-style timestamps: a line like "[01:23.45] text". Read as the apps
+/// read lyrics (`clients/core/src/lyrics.rs`): a line's times come first, among its
+/// `[offset:…]` and `[lang:…]` tags, and a time is `mm:ss`, `mm:ss.xx` or `mm:ss.xxx`.
+/// Other words in brackets (`[2x]`, `[1st verse]`, `[?]`) are no time.
+/// (Migration 0081 recomputed the lyrics stored before this rule; keep it in step.)
 pub fn looks_synced(body: &str) -> bool {
     body.lines().any(|line| {
-        let line = line.trim_start();
-        line.starts_with('[') && line[1..].chars().next().is_some_and(|c| c.is_ascii_digit())
+        let mut rest = line.trim();
+        while let Some(end) = rest.strip_prefix('[').and_then(|r| r.find(']')) {
+            let tag = &rest[1..=end];
+            if is_lrc_time(tag) {
+                return true;
+            }
+            if !tag.starts_with("offset:") && !tag.starts_with("lang:") {
+                return false;
+            }
+            rest = &rest[end + 2..];
+        }
+        false
     })
+}
+
+/// `mm:ss`, `mm:ss.xx` or `mm:ss.xxx` (a tag, without its brackets).
+fn is_lrc_time(tag: &str) -> bool {
+    let Some((minutes, seconds)) = tag.split_once(':') else { return false };
+    let (whole, fraction) = seconds.split_once(['.', ':']).unwrap_or((seconds, "0"));
+    minutes.trim().parse::<i64>().is_ok()
+        && whole.trim().parse::<i64>().is_ok()
+        && !fraction.is_empty()
+        && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
 // ---- Validation ----
@@ -375,6 +399,11 @@ mod tests {
         assert!(looks_synced("[00:12.34] hello\n[00:15.00] world"));
         assert!(!looks_synced("hello\nworld"));
         assert!(!looks_synced("[Chorus]\nla la la"));
+        assert!(looks_synced("[offset:+200]\n[lang:ja][01:02]こんにちは\n"), "after a line's tags");
+        assert!(looks_synced("[ 1 : 02 .5]a") && looks_synced("[00:01:50]a"), "as loosely as the apps read one");
+        for plain in ["[2x]\nla la", "[1st verse]\nla", "[2 Chainz:]\nla", "[?] words", "[00:01.]a", "[00:aa]a", "[ti:Song][00:01]a", "x [00:01]a"] {
+            assert!(!looks_synced(plain), "{plain:?}: no time where the apps would read one");
+        }
     }
 
     #[test]
