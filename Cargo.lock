@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "acetate"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "acetate-extensions",
  "aes-gcm",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "acetate-audioprint"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "clap",
  "rustfft",
@@ -55,7 +55,7 @@ dependencies = [
 
 [[package]]
 name = "acetate-extensions"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "serde",
  "serde_json",

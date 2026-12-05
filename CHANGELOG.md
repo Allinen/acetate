@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.9 - 2026-12-05
+
+Intermediate release before 0.5.0, some stuff is incomplete
+
+### Features
+
+- Parse: takes drop:, words whose brackets are cut from titles (drop:cdq,leak cuts [CDQ] and (Leak, CDQ), crediting nobody). Only the words typed: a bracket with anything else in it stays, and there's no default list, so tags are kept unless asked
+- Lists loop at their end and shuffle plays in rounds, with a Play order setting per device (Settings → Sound): start over (a single track stops; default), always, or stop; shuffle every track once per round (default) or fully at random; a new order each round (default, never starting with the track that just ended) or the same one. The player bar shows the place within the round
+- Lost song listings
+- Spotify as a built-in platform: track (song_id, isrc), album (album_id, upc) and artist sources, read from open.spotify.com links with or without a country prefix
+- VK as a built-in platform: track sources keyed by <owner_id>_<audio_id>, with the upload date
+- Acetate-audioprint, measurements of audio files and comparisons between two recordings
+- Sources have a secondary_source flag
+- A redone share link page with a Download button
+- Proposals for tracks, lost songs and accounts (useful for external tools for the library, or you want to review changes before accepting them) - WIP
+
+### Fixes
+
+- The Review page's bulk tools unmark the marked tracks they settle. A track whose proposal was adopted (or flag rejected or marked done) but had another kind's flag stayed in the list, hidden by the chip and still marked until Esc; now it leaves the marks once it has no open flag of the tool's kind, and a stale proposal's track stays marked to try again
+- Synced lines keep brackets that start their words, like Genius's [?] for words nobody is sure of; the parser dropped any bracket after a line's times that wasn't a time or [lang:…], so "[00:12.34][?] words" showed only "words" and "[00:12.34][?]" an empty line
+- Lyrics count as synced only when a line has an LRC time, read as the apps read one, instead of any line starting with "[" and a digit; plain lyrics with a line like [2x] or [1st verse] were marked synced, so Android showed nothing for them and downloaded files didn't get them in their tags. Migration 0081 recomputes the stored ones (their tracks reach the apps in the next catalog delta), and Android shows lyrics said to be synced with no line it can time as plain ones, as desktop does
+
+### Performance
+
+- Load a page's extras in a few queries, found through the links' indexes
+
 ## 0.4.8 - 2026-11-28
 
 ### Features
