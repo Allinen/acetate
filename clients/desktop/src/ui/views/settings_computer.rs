@@ -51,6 +51,10 @@ impl ComputerTab {
                 hint(ui, "Download from an album's, playlist's or track's page. It plays from here, with or without the server, and follows the quality chosen above.");
                 if status.failed > 0 {
                     ui.label(RichText::new(format!("{} couldn't be fetched", status.failed)).color(P.danger));
+                    for (source, why) in offline.failures() {
+                        let short = &source[..source.len().min(8)];
+                        ui.label(RichText::new(format!("{short}: {why}")).color(P.muted).small());
+                    }
                 }
                 if status.files > 0 || !offline.pins().is_empty() {
                     ui.add_space(6.0);

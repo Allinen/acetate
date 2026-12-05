@@ -440,6 +440,7 @@ impl Offline {
             inner.current = None;
             match result {
                 Ok((blob, size)) => {
+                    inner.failed.retain(|(s, _)| s != &want.source);
                     if inner.wanted.contains(&want.source) {
                         let original = blob == want.source;
                         inner.index.files.insert(want.source.clone(), Kept { blob, size, kbps, original });
@@ -462,6 +463,7 @@ impl Offline {
                         inner.queue.push_front(want);
                         return;
                     }
+                    inner.failed.retain(|(s, _)| s != &want.source);
                     inner.failed.push((want.source, format!("{err:#}")));
                 }
             }

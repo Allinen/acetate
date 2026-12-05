@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 
 use crate::api::Api;
 
@@ -88,13 +88,33 @@ impl Store {
     pub fn commit(&self, temp: &Path, sha256: &str, sync: bool) -> anyhow::Result<PathBuf> {
         let dest = self.path_of(sha256).context("not a sha256")?;
         std::fs::create_dir_all(dest.parent().unwrap())?;
-        let file = std::fs::File::open(temp)?;
         if sync {
+            // Windows requires write access for FlushFileBuffers (`sync_all`).
+            let file = match std::fs::OpenOptions::new().write(true).open(temp) {
+                Ok(f) => f,
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                    let mut perms = std::fs::metadata(temp)?.permissions();
+                    if perms.readonly() {
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        perms.set_readonly(false);
+                        std::fs::set_permissions(temp, perms)?;
+                        std::fs::OpenOptions::new().write(true).open(temp)?
+                    } else {
+                        return Err(err.into());
+                    }
+                }
+                Err(err) => return Err(err.into()),
+            };
             file.sync_all()?;
         }
-        let mut perms = file.metadata()?.permissions();
+        let mut perms = std::fs::metadata(temp)?.permissions();
         perms.set_readonly(true);
         std::fs::set_permissions(temp, perms)?;
+        // Windows refuses to overwrite a read-only destination in `rename`.
+        #[cfg(windows)]
+        if dest.exists() {
+            let _ = remove_file(&dest);
+        }
         std::fs::rename(temp, &dest).with_context(|| format!("moving a blob into {}", dest.display()))?;
         Ok(dest)
     }
@@ -260,11 +280,13 @@ pub async fn fetch(
     if Some(got) != size {
         match api.stream_from(path, got).await {
             Ok(mut response) => {
-                let mut file = tokio::fs::OpenOptions::new().create(true).append(true).open(&part).await?;
+                let mut file = tokio::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&part).await?;
                 if response.status() != reqwest::StatusCode::PARTIAL_CONTENT && got > 0 {
                     // The whole file, not the rest: start over.
                     file.set_len(0).await?;
                     (hasher, got) = (Sha256::new(), 0);
+                } else {
+                    file.seek(std::io::SeekFrom::End(0)).await?;
                 }
                 while let Some(chunk) = response.chunk().await.context("downloading")? {
                     if stopped() {
@@ -285,7 +307,7 @@ pub async fn fetch(
         }
     }
     // Nothing was fetched for an empty file (size 0): it's made here, empty.
-    tokio::fs::OpenOptions::new().create(true).append(true).open(&part).await?;
+    tokio::fs::OpenOptions::new().create(true).write(true).truncate(false).open(&part).await?;
     let hashed = hex::encode(hasher.finalize());
     if let Some(expected) = expected
         && hashed != expected
