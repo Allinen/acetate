@@ -1,0 +1,36 @@
+[extension]
+name = "bandcamp"
+title = "Bandcamp"
+api = 3
+
+# Bandcamp tracks have a numeric track_id; artists have a numeric band_id; albums have a numeric album_id.
+# Canonical URLs live on <subdomain>.bandcamp.com (or a custom domain) and are stored on `url`.
+[[shape]]
+kind = "track"
+id = "song_id"
+fields = [
+  { name = "song_id", type = "int", required = true },
+  { name = "url", type = "str" },
+  { name = "album_id", type = "int" },
+  { name = "band_id", type = "int" },
+  { name = "release_date", type = "str" },
+]
+
+[[shape]]
+kind = "album"
+id = "album_id"
+fields = [
+  { name = "album_id", type = "int", required = true },
+  { name = "url", type = "str" },
+  { name = "band_id", type = "int" },
+  { name = "release_date", type = "str" },
+]
+
+[[shape]]
+kind = "artist"
+id = "band_id"
+fields = [
+  { name = "band_id", type = "int", required = true },
+  { name = "url", type = "str" },
+  { name = "subdomain", type = "str" },
+]

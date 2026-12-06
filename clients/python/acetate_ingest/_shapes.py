@@ -87,6 +87,24 @@ SHAPES: dict[tuple[str, str], Shape] = {
         "song_id": Field("str", required=True),
         "song_upload_date": Field("str", required=False),
     }),
+    ("bandcamp", "track"): Shape(id_field="song_id", fields={
+        "song_id": Field("int", required=True),
+        "url": Field("str", required=False),
+        "album_id": Field("int", required=False),
+        "band_id": Field("int", required=False),
+        "release_date": Field("str", required=False),
+    }),
+    ("bandcamp", "album"): Shape(id_field="album_id", fields={
+        "album_id": Field("int", required=True),
+        "url": Field("str", required=False),
+        "band_id": Field("int", required=False),
+        "release_date": Field("str", required=False),
+    }),
+    ("bandcamp", "artist"): Shape(id_field="band_id", fields={
+        "band_id": Field("int", required=True),
+        "url": Field("str", required=False),
+        "subdomain": Field("str", required=False),
+    }),
     ("custom", "track"): Shape(id_field=None, fields={
         "label": Field("str", required=True),
         "description": Field("str", required=False),
@@ -293,6 +311,42 @@ class VkTrack(ShapedSource):
 
 
 @dataclass(frozen=True, kw_only=True)
+class BandcampTrack(ShapedSource):
+    """A track's source on bandcamp. Its id: `song_id`."""
+
+    platform: ClassVar[str] = "bandcamp"
+    kind: ClassVar[str] = "track"
+    song_id: int
+    url: str | None = None
+    album_id: int | None = None
+    band_id: int | None = None
+    release_date: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class BandcampAlbum(ShapedSource):
+    """A album's source on bandcamp. Its id: `album_id`."""
+
+    platform: ClassVar[str] = "bandcamp"
+    kind: ClassVar[str] = "album"
+    album_id: int
+    url: str | None = None
+    band_id: int | None = None
+    release_date: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class BandcampArtist(ShapedSource):
+    """A artist's source on bandcamp. Its id: `band_id`."""
+
+    platform: ClassVar[str] = "bandcamp"
+    kind: ClassVar[str] = "artist"
+    band_id: int
+    url: str | None = None
+    subdomain: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class CustomTrack(ShapedSource):
     """A track's source on custom. Its id: none: sources with the same data are the same."""
 
@@ -344,6 +398,9 @@ __all__ = [
     "SpotifyAlbum",
     "SpotifyArtist",
     "VkTrack",
+    "BandcampTrack",
+    "BandcampAlbum",
+    "BandcampArtist",
     "CustomTrack",
     "CustomAlbum",
     "CustomArtist",
