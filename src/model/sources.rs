@@ -227,7 +227,9 @@ mod tests {
         assert!(validate(Kind::Track, new("netease", json!({ "song_id": 1, "x": 2 }))).is_err());
         // Missing required field.
         assert!(validate(Kind::Track, new("netease", json!({ "song_index": 1 }))).is_err());
-        assert!(validate(Kind::Track, new("qq", json!({ "song_mid": "x" }))).is_err());
+        // QQ ids are optional so links carrying only *_mid validate.
+        let qq_mid = validate(Kind::Track, new("qq", json!({ "song_mid": "x" }))).unwrap();
+        assert_eq!(qq_mid.external_id, None);
         // A list where one value is expected, and the other way round.
         assert!(validate(Kind::Track, new("soundcloud", json!({ "song_permalinks": "a/b" }))).is_err());
         assert!(validate(Kind::Track, new("soundcloud", json!({ "song_permalinks": ["a/b", 1] }))).is_err());

@@ -75,8 +75,11 @@ pub async fn stored(conn: &mut PgConnection, shas: &[String]) -> sqlx::Result<Ve
                (EXISTS (SELECT 1 FROM files f WHERE f.sha256 = h.sha256 AND f.purged_at IS NULL)
                 OR EXISTS (SELECT 1 FROM extra_files x WHERE x.sha256 = h.sha256)
                 OR EXISTS (SELECT 1 FROM covers c WHERE c.blob_sha256 = h.sha256 AND c.trashed_at IS NULL)) AS "in_library!",
-               EXISTS (SELECT 1 FROM ingest_problems p
-                       WHERE p.sha256 = h.sha256 AND p.resolved_at IS NULL) AS "for_review!"
+               (EXISTS (SELECT 1 FROM ingest_problems p
+                        WHERE p.sha256 = h.sha256 AND p.resolved_at IS NULL)
+                OR EXISTS (SELECT 1 FROM review_flags f
+                           WHERE f.kind = 'proposal' AND f.resolved_at IS NULL
+                             AND f.related -> 'covers' @> jsonb_build_array(jsonb_build_object('staged', h.sha256)))) AS "for_review!"
         FROM unnest($1::text[]) WITH ORDINALITY AS h(sha256, n)
         ORDER BY h.n
         "#,

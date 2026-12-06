@@ -237,9 +237,13 @@ pub async fn stage(conn: &mut PgConnection, blob_sha256: &str, mime: Option<&str
 
 /// A new cover of `owner` from an image the user staged (NotFound: they didn't).
 pub async fn add_staged(conn: &mut PgConnection, owner: CoverOwner, blob_sha256: &str) -> anyhow::Result<Uuid> {
-    let Some(staged) = sqlx::query!("SELECT mime, width, height FROM staged_covers WHERE blob_sha256 = $1", blob_sha256)
-        .fetch_optional(&mut *conn)
-        .await?
+    let Some(staged) = sqlx::query!(
+        "SELECT mime, width, height FROM staged_covers WHERE blob_sha256 = $1
+         ORDER BY (user_id = current_app_user()) DESC LIMIT 1",
+        blob_sha256
+    )
+    .fetch_optional(&mut *conn)
+    .await?
     else {
         return Err(EditRejected::NotFound("staged image").into());
     };

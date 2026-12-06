@@ -350,6 +350,32 @@ class AgainstAServer(unittest.TestCase):
             self.acetate.propose_lost_song(other["id"], {**proposal, "key": f"tests:{song_id}:other", "sources": [more]})
         self.assertEqual((known.exception.code, known.exception.id), ("already_lost", made["id"]))
 
+    def test_stage_cover_and_flag_duplicate(self):
+        # 1x1 transparent PNG
+        png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x06\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00"
+            b"\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        staged = self.acetate.stage_cover(png, filename="cover.png")
+        self.assertEqual(len(staged["blob_sha256"]), 64)
+
+        song_a = uuid.uuid4().int % 10**12
+        song_b = song_a + 1
+        path = os.path.join(AUDIO, "lantern demo.mp3")
+        with open(path, "rb") as f:
+            sha256 = hashlib.sha256(f.read()).hexdigest()
+        r1 = self.acetate.ingest(path, Description(origin=NetEaseTrack(song_id=song_a), flag="dup test a"))
+        t1 = r1.track_id or self.acetate.lookup_files([sha256])[0]["tracks"][0]["track_id"]
+        # Create a second track via duplicate endpoint so we have two distinct tracks to flag.
+        dup = self.acetate._request("POST", f"/api/tracks/{t1}/duplicate", json_body={"reason": "test"})
+        t2 = dup["id"]
+
+        prop = self.acetate.propose(t1, {"key": f"cov:{song_a}", "agent": "tests", "covers": [{"staged": staged["blob_sha256"], "main": True}]})
+        self.assertIsNone(prop["tracks"][0]["error"])
+        flagged = self.acetate.flag_duplicate(t1, [t2], "same audio in test", agent="tests", preview=True)
+        self.assertIsNone(flagged["tracks"][0]["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

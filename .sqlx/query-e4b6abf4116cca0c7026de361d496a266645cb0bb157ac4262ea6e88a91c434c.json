@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM album_tracks at JOIN albums a ON a.id = at.album_id AND a.merged_into IS NULL WHERE at.track_id = $1) AS \"on_album!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "on_album!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e4b6abf4116cca0c7026de361d496a266645cb0bb157ac4262ea6e88a91c434c"
+}

@@ -7,7 +7,7 @@ api = 3
 kind = "track"
 id = "song_id"
 fields = [
-  { name = "song_id", type = "int", required = true },
+  { name = "song_id", type = "int" },
   { name = "song_mid", type = "str" },
   { name = "song_index", type = "int" },
 ]
@@ -16,7 +16,7 @@ fields = [
 kind = "album"
 id = "album_id"
 fields = [
-  { name = "album_id", type = "int", required = true },
+  { name = "album_id", type = "int" },
   { name = "album_mid", type = "str" },
 ]
 
@@ -24,6 +24,33 @@ fields = [
 kind = "artist"
 id = "artist_id"
 fields = [
-  { name = "artist_id", type = "int", required = true },
+  { name = "artist_id", type = "int" },
   { name = "artist_mid", type = "str" },
 ]
+
+[[link]]
+kind = "track"
+open = "https://y.qq.com/n/ryqq/songDetail/{song_mid}"
+match = [
+  "https://y.qq.com/n/ryqq/songDetail/{song_mid}",
+  "https://i.y.qq.com/v8/playsong.html?songmid={song_mid}",
+]
+captures = { song_mid = { class = "id" } }
+
+[[link]]
+kind = "track"
+open = "https://i.y.qq.com/v8/playsong.html?songid={song_id}"
+match = ["https://i.y.qq.com/v8/playsong.html?songid={song_id}"]
+captures = { song_id = { class = "digits" } }
+
+[[link]]
+kind = "album"
+open = "https://y.qq.com/n/ryqq/albumDetail/{album_mid}"
+match = ["https://y.qq.com/n/ryqq/albumDetail/{album_mid}"]
+captures = { album_mid = { class = "id" } }
+
+[[link]]
+kind = "artist"
+open = "https://y.qq.com/n/ryqq/singer/{artist_mid}"
+match = ["https://y.qq.com/n/ryqq/singer/{artist_mid}"]
+captures = { artist_mid = { class = "id" } }

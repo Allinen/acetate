@@ -529,7 +529,72 @@ pub struct Proposal {
     /// Sources to add to the track, as `POST /api/tracks/edit` takes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ProposedSource>,
+    /// Covers to add to the track (staged uploads or copies of existing covers).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<ProposedCover>,
+    /// Albums to put the track on (existing ones or new ones made on adopting).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub albums: Vec<ProposedAlbum>,
+    /// Make a single of its own on adopting (only when the track is on no album).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub single: bool,
     /// Why: where each thing was found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<Evidence>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedCover {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub main: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedAlbum {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_album: Option<ProposedNewAlbum>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<i16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_number: Option<i16>,
+}
+
+fn default_album_kind() -> String {
+    "album".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedNewAlbum {
+    pub title: String,
+    #[serde(default = "default_album_kind")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<ProposedSource>,
+}
+
+/// A `possible_duplicate` flag raised by a tool via `POST /api/tracks/edit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposedDuplicate {
+    pub tracks: Vec<Uuid>,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
 }
@@ -596,13 +661,10 @@ fn stand_in(stand_ins: &mut StandIns, name: &str) -> Uuid {
     *stand_ins.entry(name.trim().to_lowercase()).or_insert_with(Uuid::now_v7)
 }
 
-/// Checks a patch's credits by name (a name, a known role, none twice) and puts a stand-in
-/// in place of each (nothing is made), so the rest is checked as metadata.
-async fn check_named(conn: &mut PgConnection, patch: &mut serde_json::Map<String, serde_json::Value>) -> anyhow::Result<()> {
+/// Checks credits by name (a name, a known role, none twice) and puts a stand-in in
+/// place of each (nothing is made), so the rest is checked as metadata.
+async fn check_credit_values(conn: &mut PgConnection, credits: &mut [serde_json::Value]) -> anyhow::Result<()> {
     let invalid = |msg: String| -> anyhow::Error { EditRejected::Invalid(format!("proposal: {msg}")).into() };
-    let Some(credits) = patch.get_mut("credits").and_then(|c| c.as_array_mut()) else {
-        return Ok(());
-    };
     let mut seen = Vec::new();
     let mut stand_ins = StandIns::new();
     for entry in credits.iter_mut() {
@@ -628,14 +690,23 @@ async fn check_named(conn: &mut PgConnection, patch: &mut serde_json::Map<String
     Ok(())
 }
 
-/// A patch's credits by name made into credits by id (see `NamedCredit`), the new artists
-/// they need added to `new_artists`. A name that differs from the artist's only in case is
-/// added to it as an alias, as ingest does, so the spelling proposed is kept.
-async fn credit_named(conn: &mut PgConnection, patch: &mut serde_json::Map<String, serde_json::Value>, new_artists: &mut Vec<super::track_edits::NewArtist>) -> anyhow::Result<()> {
+/// Checks a patch's credits by name.
+async fn check_named(conn: &mut PgConnection, patch: &mut serde_json::Map<String, serde_json::Value>) -> anyhow::Result<()> {
     let Some(credits) = patch.get_mut("credits").and_then(|c| c.as_array_mut()) else {
         return Ok(());
     };
-    let mut stand_ins = StandIns::new();
+    check_credit_values(conn, credits).await
+}
+
+/// Credits by name made into credits by id (see `NamedCredit`), the new artists they need
+/// added to `new_artists`. A name that differs from the artist's only in case is added to
+/// it as an alias, as ingest does, so the spelling proposed is kept.
+async fn resolve_credit_values(
+    conn: &mut PgConnection,
+    credits: &mut [serde_json::Value],
+    new_artists: &mut Vec<super::track_edits::NewArtist>,
+    stand_ins: &mut StandIns,
+) -> anyhow::Result<()> {
     for entry in credits.iter_mut() {
         let Some(credit) = named(entry) else { continue };
         let credit = credit?;
@@ -646,7 +717,7 @@ async fn credit_named(conn: &mut PgConnection, patch: &mut serde_json::Map<Strin
         ids.dedup();
         let credited = match (ids.len(), matches.first()) {
             (0, _) | (_, None) => {
-                let id = stand_in(&mut stand_ins, name);
+                let id = stand_in(stand_ins, name);
                 if !new_artists.iter().any(|a| a.id == id) {
                     new_artists.push(super::track_edits::NewArtist { id, name: name.to_string() });
                 }
@@ -663,6 +734,19 @@ async fn credit_named(conn: &mut PgConnection, patch: &mut serde_json::Map<Strin
     Ok(())
 }
 
+/// A patch's credits by name made into credits by id.
+async fn credit_named(
+    conn: &mut PgConnection,
+    patch: &mut serde_json::Map<String, serde_json::Value>,
+    new_artists: &mut Vec<super::track_edits::NewArtist>,
+    stand_ins: &mut StandIns,
+) -> anyhow::Result<()> {
+    let Some(credits) = patch.get_mut("credits").and_then(|c| c.as_array_mut()) else {
+        return Ok(());
+    };
+    resolve_credit_values(conn, credits, new_artists, stand_ins).await
+}
+
 /// Flags `track_id` with a proposal, unless it has an open one with the same key. Checked
 /// first: the patch applies to its base revision (which is the track's), the new version
 /// and the sources are well formed. Stored with `variant_id` (the base revision's) and
@@ -675,11 +759,21 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
     if proposal.agent.trim().is_empty() {
         return Err(invalid("`agent` names who proposed it".into()));
     }
-    if proposal.patch.is_none() && proposal.new_variant.is_none() && proposal.status.is_none() && proposal.sources.is_empty() {
-        return Err(invalid("it proposes nothing: give a `patch`, a `new_variant`, a `status` or `sources`".into()));
+    if proposal.patch.is_none()
+        && proposal.new_variant.is_none()
+        && proposal.status.is_none()
+        && proposal.sources.is_empty()
+        && proposal.covers.is_empty()
+        && proposal.albums.is_empty()
+        && !proposal.single
+    {
+        return Err(invalid("it proposes nothing: give a `patch`, a `new_variant`, a `status`, `sources`, `covers`, `albums`, or `single`".into()));
     }
     if proposal.patch.is_some() && proposal.new_variant.is_some() {
         return Err(invalid("a `patch` of one version or a `new_variant`, not both (they'd be one edit of the metadata)".into()));
+    }
+    if proposal.single && !proposal.albums.is_empty() {
+        return Err(invalid("`single` and `albums` can't both be set".into()));
     }
     let mut fields: Vec<String> = Vec::new();
     let mut variant_id = None;
@@ -736,6 +830,112 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
     if !proposal.sources.is_empty() {
         fields.push("sources".into());
     }
+    if !proposal.covers.is_empty() {
+        let existing_hashes = sqlx::query_scalar!(
+            "SELECT blob_sha256 FROM covers WHERE track_id = $1 AND trashed_at IS NULL",
+            track_id
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut seen_hashes: Vec<String> = Vec::new();
+        for cover in &proposal.covers {
+            let sha = match (&cover.staged, cover.copy_of) {
+                (Some(sha), None) => sqlx::query_scalar!(
+                    "SELECT blob_sha256 FROM staged_covers WHERE blob_sha256 = $1 LIMIT 1",
+                    sha
+                )
+                .fetch_optional(&mut *conn)
+                .await?
+                .ok_or_else(|| invalid(format!("staged image {sha} not found")))?,
+                (None, Some(cover_id)) => sqlx::query_scalar!(
+                    "SELECT blob_sha256 FROM covers WHERE id = $1 AND trashed_at IS NULL",
+                    cover_id
+                )
+                .fetch_optional(&mut *conn)
+                .await?
+                .ok_or_else(|| invalid(format!("cover {cover_id} not found")))?,
+                _ => return Err(invalid("each cover needs either `staged` or `copy_of`".into())),
+            };
+            if existing_hashes.contains(&sha) {
+                return Err(invalid("the track has that cover already".into()));
+            }
+            if seen_hashes.contains(&sha) {
+                return Err(invalid("the same cover is listed twice".into()));
+            }
+            seen_hashes.push(sha);
+        }
+        fields.push("covers".into());
+    }
+    if proposal.single {
+        let on_album = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM album_tracks at JOIN albums a ON a.id = at.album_id AND a.merged_into IS NULL WHERE at.track_id = $1) AS "on_album!""#,
+            track_id
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if on_album {
+            return Err(invalid("the track is on an album already".into()));
+        }
+        fields.push("single".into());
+    }
+    if !proposal.albums.is_empty() {
+        let (_, facts_data) = super::revisions::latest_external(conn, track_id)
+            .await?
+            .ok_or_else(|| invalid("the track has no facts to change".into()))?;
+        let facts: crate::model::TrackFacts = serde_json::from_value(facts_data)?;
+        for album in &proposal.albums {
+            match (album.album_id, &album.new_album) {
+                (Some(album_id), None) => {
+                    let exists = sqlx::query_scalar!(
+                        r#"SELECT EXISTS (SELECT 1 FROM albums WHERE id = $1 AND merged_into IS NULL) AS "e!""#,
+                        album_id
+                    )
+                    .fetch_one(&mut *conn)
+                    .await?;
+                    if !exists {
+                        return Err(EditRejected::NotFound("album").into());
+                    }
+                    if let Some(existing) = facts.albums.iter().find(|m| m.album_id == album_id)
+                        && existing.disc_number == album.disc_number
+                        && existing.track_number == album.track_number
+                    {
+                        return Err(invalid("the track is on that album already".into()));
+                    }
+                }
+                (None, Some(new)) => {
+                    if new.title.trim().is_empty() {
+                        return Err(invalid("`new_album.title` can't be empty".into()));
+                    }
+                    let known = sqlx::query_scalar!(
+                        r#"SELECT EXISTS (SELECT 1 FROM vocabulary WHERE list = 'album_kind' AND word = $1) AS "known!""#,
+                        new.kind
+                    )
+                    .fetch_one(&mut *conn)
+                    .await?;
+                    if !known {
+                        return Err(invalid(format!("“{}” isn't an album kind", new.kind)));
+                    }
+                    let mut credits = new.credits.clone();
+                    check_credit_values(conn, &mut credits).await?;
+                    serde_json::from_value::<Vec<Credit>>(serde_json::Value::Array(credits))
+                        .map_err(|e| invalid(format!("`new_album.credits` isn't valid: {e}")))?;
+                    for source in &new.sources {
+                        let new_src = crate::model::sources::NewSource {
+                            platform: source.platform.clone(),
+                            source_id: None,
+                            captured_at: None,
+                            secondary_source: source.secondary_source,
+                            data: source.data.clone(),
+                        };
+                        crate::model::sources::validate(crate::model::sources::Kind::Album, new_src)
+                            .map_err(|e| invalid(e.to_string()))?;
+                    }
+                }
+                _ => return Err(invalid("each album needs either `album_id` or `new_album`".into())),
+            }
+        }
+        fields.push("albums".into());
+    }
     let mut related = serde_json::to_value(proposal)?;
     related["fields"] = json!(fields);
     if let Some(variant_id) = variant_id {
@@ -760,7 +960,7 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
 /// changed since is refused as stale, as is a status changed since), or its new version, and its sources; the flag
 /// settled with it. Also whether it makes a new version.
 pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<Option<(super::track_edits::Edit, bool)>> {
-    use super::track_edits::{AddSource, Edit, FactsEdit, FlagsEdit, MetaEdit, SourcesEdit, TrackEdit};
+    use super::track_edits::{AddSource, AlbumSource, CoverItem, CoversEdit, Edit, FactsEdit, FlagsEdit, MetaEdit, NewAlbum, SourcesEdit, TrackEdit};
     let Some(row) = sqlx::query!("SELECT track_id, related FROM review_flags WHERE id = $1 AND kind = 'proposal' AND resolved_at IS NULL", flag_id)
         .fetch_optional(&mut *conn)
         .await?
@@ -779,11 +979,14 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
     }
     let proposal: Proposal = serde_json::from_value(related)?;
     let mut new_artists = Vec::new();
+    let mut new_albums = Vec::new();
+    let mut album_sources = Vec::new();
+    let mut stand_ins = StandIns::new();
     let meta = if let Some(patch) = &proposal.patch {
         let base = proposal.base_revision_id.ok_or_else(|| anyhow::anyhow!("proposal {flag_id} has a patch without a base"))?;
         let base_row = sqlx::query!(r#"SELECT variant_id AS "variant_id!", data FROM track_revisions WHERE id = $1"#, base).fetch_one(&mut *conn).await?;
         let mut patch = patch.clone();
-        credit_named(conn, &mut patch, &mut new_artists).await?;
+        credit_named(conn, &mut patch, &mut new_artists, &mut stand_ins).await?;
         let mut data = base_row.data;
         if let Some(object) = data.as_object_mut() {
             object.extend(patch);
@@ -792,21 +995,206 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
     } else {
         proposal.new_variant.as_ref().map(|v| MetaEdit { variant_id: None, base_revision_id: None, new_variant: Some(v.label.clone()), label: None, data: v.data.clone() })
     };
-    let facts = match &proposal.status {
-        Some(status) => {
-            let (latest, data) = super::revisions::latest_external(conn, row.track_id)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("track {} has no facts revision", row.track_id))?;
-            let mut data: crate::model::TrackFacts = serde_json::from_value(data)?;
+    let facts = if proposal.status.is_some() || !proposal.albums.is_empty() {
+        let (latest, data) = super::revisions::latest_external(conn, row.track_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("track {} has no facts revision", row.track_id))?;
+        let mut data: crate::model::TrackFacts = serde_json::from_value(data)?;
+        if let Some(status) = &proposal.status {
             // Its status changed since: stale, like a patch of a version changed since.
             if status_was.as_deref().is_some_and(|was| was != data.status) {
                 return Err(EditRejected::Stale { latest: Some(latest) }.into());
             }
             data.status = status.clone();
-            Some(FactsEdit { base_revision_id: latest, data })
         }
-        None => None,
+        for album in &proposal.albums {
+            if let Some(album_id) = album.album_id {
+                let real_id = sqlx::query_scalar!(
+                    "SELECT id FROM albums WHERE id = final_album($1) AND merged_into IS NULL",
+                    album_id
+                )
+                .fetch_optional(&mut *conn)
+                .await?
+                .ok_or(EditRejected::NotFound("album"))?;
+                if let Some(existing) = data.albums.iter_mut().find(|m| m.album_id == real_id) {
+                    if existing.disc_number == album.disc_number && existing.track_number == album.track_number {
+                        return Err(EditRejected::Invalid("the track is on that album already".into()).into());
+                    }
+                    existing.disc_number = album.disc_number;
+                    existing.track_number = album.track_number;
+                } else {
+                    data.albums.push(crate::model::AlbumMembership {
+                        album_id: real_id,
+                        disc_number: album.disc_number,
+                        track_number: album.track_number,
+                    });
+                }
+            } else if let Some(new) = &album.new_album {
+                let mut target_album = None;
+                for source in &new.sources {
+                    let valid = crate::model::sources::validate(
+                        crate::model::sources::Kind::Album,
+                        crate::model::sources::NewSource {
+                            platform: source.platform.clone(),
+                            source_id: None,
+                            captured_at: None,
+                            secondary_source: source.secondary_source,
+                            data: source.data.clone(),
+                        },
+                    )?;
+                    if let Some(ext_id) = &valid.external_id {
+                        target_album = sqlx::query_scalar!(
+                            "SELECT a.id FROM sources s JOIN albums a ON a.id = s.album_id AND a.merged_into IS NULL
+                             WHERE s.platform = $1 AND s.external_id = $2 AND s.trashed_at IS NULL LIMIT 1",
+                            valid.platform,
+                            ext_id
+                        )
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                        if target_album.is_some() {
+                            break;
+                        }
+                    }
+                }
+                let credits: Vec<Credit> = if !new.credits.is_empty() {
+                    let mut raw = new.credits.clone();
+                    resolve_credit_values(conn, &mut raw, &mut new_artists, &mut stand_ins).await?;
+                    serde_json::from_value(serde_json::Value::Array(raw))?
+                } else {
+                    let shown = sqlx::query_scalar!("SELECT primary_variant_id FROM tracks WHERE id = $1", row.track_id)
+                        .fetch_one(&mut *conn)
+                        .await?;
+                    match shown {
+                        Some(v) => super::revisions::latest_internal(conn, row.track_id, v)
+                            .await?
+                            .map(|(_, m)| m.credits.into_iter().filter(|c| c.role == "primary" || c.role == "featured").collect())
+                            .unwrap_or_default(),
+                        None => Vec::new(),
+                    }
+                };
+                if target_album.is_none() {
+                    let wanted_primary: Vec<Uuid> = credits.iter().filter(|c| c.role == "primary").map(|c| c.artist_id).collect();
+                    let candidates = sqlx::query_scalar!(
+                        "SELECT id FROM albums WHERE merged_into IS NULL AND lower(title) = lower($1) AND kind = $2 ORDER BY id",
+                        new.title.trim(),
+                        new.kind
+                    )
+                    .fetch_all(&mut *conn)
+                    .await?;
+                    for cid in candidates {
+                        let existing_primary = sqlx::query_scalar!(
+                            "SELECT artist_id FROM album_credits WHERE album_id = $1 AND role = 'primary' ORDER BY position",
+                            cid
+                        )
+                        .fetch_all(&mut *conn)
+                        .await?;
+                        if existing_primary == wanted_primary {
+                            target_album = Some(cid);
+                            break;
+                        }
+                    }
+                }
+                let album_id = match target_album {
+                    Some(existing) => existing,
+                    None => {
+                        let stand_in = Uuid::now_v7();
+                        new_albums.push(NewAlbum {
+                            id: stand_in,
+                            data: crate::model::AlbumData {
+                                title: new.title.trim().to_string(),
+                                kind: new.kind.clone(),
+                                release_date: new.release_date.clone(),
+                                credits,
+                            },
+                        });
+                        stand_in
+                    }
+                };
+                for source in &new.sources {
+                    album_sources.push(AlbumSource {
+                        album_id,
+                        platform: source.platform.clone(),
+                        data: source.data.clone(),
+                    });
+                }
+                if let Some(existing) = data.albums.iter_mut().find(|m| m.album_id == album_id) {
+                    if album.disc_number.is_some() || album.track_number.is_some() {
+                        existing.disc_number = album.disc_number;
+                        existing.track_number = album.track_number;
+                    }
+                } else {
+                    data.albums.push(crate::model::AlbumMembership {
+                        album_id,
+                        disc_number: album.disc_number,
+                        track_number: album.track_number,
+                    });
+                }
+            }
+        }
+        Some(FactsEdit { base_revision_id: latest, data })
+    } else {
+        None
     };
+    let covers = if !proposal.covers.is_empty() {
+        let current = sqlx::query!(
+            "SELECT id, blob_sha256 FROM covers WHERE track_id = $1 AND trashed_at IS NULL ORDER BY position, id",
+            row.track_id
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        let base: Vec<Uuid> = current.iter().map(|c| c.id).collect();
+        let existing_hashes: Vec<&str> = current.iter().map(|c| c.blob_sha256.as_str()).collect();
+        let mut front = Vec::new();
+        let mut back = Vec::new();
+        for cover in &proposal.covers {
+            let (sha, item) = match (&cover.staged, cover.copy_of) {
+                (Some(sha), None) => {
+                    let found = sqlx::query_scalar!(
+                        "SELECT blob_sha256 FROM staged_covers WHERE blob_sha256 = $1 LIMIT 1",
+                        sha
+                    )
+                    .fetch_optional(&mut *conn)
+                    .await?
+                    .ok_or(EditRejected::NotFound("staged image"))?;
+                    (found, CoverItem::Staged { staged: sha.clone() })
+                }
+                (None, Some(cover_id)) => {
+                    let found = sqlx::query_scalar!(
+                        "SELECT blob_sha256 FROM covers WHERE id = $1 AND trashed_at IS NULL",
+                        cover_id
+                    )
+                    .fetch_optional(&mut *conn)
+                    .await?
+                    .ok_or(EditRejected::NotFound("cover"))?;
+                    (found, CoverItem::Copy { copy_of: cover_id })
+                }
+                _ => return Err(EditRejected::Invalid("each cover needs either `staged` or `copy_of`".into()).into()),
+            };
+            if existing_hashes.contains(&sha.as_str()) {
+                return Err(EditRejected::Invalid("it has that image as a cover already".into()).into());
+            }
+            if cover.main {
+                front.push(item);
+            } else {
+                back.push(item);
+            }
+        }
+        let kept: Vec<CoverItem> = base.iter().copied().map(|id| CoverItem::Kept { id }).collect();
+        Some(CoversEdit { base, covers: front.into_iter().chain(kept).chain(back).collect() })
+    } else {
+        None
+    };
+    if proposal.single {
+        let on_album = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM album_tracks at JOIN albums a ON a.id = at.album_id AND a.merged_into IS NULL WHERE at.track_id = $1) AS "on_album!""#,
+            row.track_id
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if on_album {
+            return Err(EditRejected::Stale { latest: None }.into());
+        }
+    }
     let made_variant = proposal.new_variant.is_some();
     let sources = (!proposal.sources.is_empty()).then(|| SourcesEdit {
         add: proposal.sources.iter().map(|s| AddSource { id: None, platform: s.platform.clone(), secondary_source: s.secondary_source, data: s.data.clone() }).collect(),
@@ -818,22 +1206,102 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
         facts,
         along: true,
         sync: false,
-        covers: None,
+        covers,
         sources,
-        single: false,
+        single: proposal.single,
         groups: None,
         flags: Some(FlagsEdit { add: Vec::new(), settle: Vec::new(), settle_ids: vec![flag_id] }),
     };
     let edit = Edit {
         reason: format!("adopted a proposal from {}", proposal.agent),
         new_artists,
-        new_albums: Vec::new(),
+        new_albums,
         new_groupings: Vec::new(),
         artist_sources: Vec::new(),
+        album_sources,
         new_review_kinds: Vec::new(),
         tracks: vec![track],
     };
     Ok(Some((edit, made_variant)))
+}
+
+/// Flags `track_id` as a possible duplicate of `dup.tracks`, unless every pair is already
+/// covered by an open `possible_duplicate` flag in either direction. Returns whether a flag
+/// was added.
+pub async fn flag_possible_duplicate_by_tool(
+    conn: &mut PgConnection,
+    track_id: Uuid,
+    dup: &ProposedDuplicate,
+) -> anyhow::Result<bool> {
+    let invalid = |msg: String| -> anyhow::Error { EditRejected::Invalid(format!("possible_duplicate: {msg}")).into() };
+    let reason = dup.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 600 {
+        return Err(invalid("`reason` is 1–600 characters".into()));
+    }
+    let mut tracks = Vec::new();
+    for &id in &dup.tracks {
+        if id == track_id {
+            return Err(invalid("a track can't be a duplicate of itself".into()));
+        }
+        if !tracks.contains(&id) {
+            tracks.push(id);
+        }
+    }
+    if tracks.is_empty() {
+        return Err(invalid("`tracks` needs at least one other track".into()));
+    }
+    let found = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "n!" FROM tracks WHERE id = ANY($1) AND merged_into IS NULL"#,
+        &tracks
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if found != tracks.len() as i64 {
+        return Err(EditRejected::NotFound("track").into());
+    }
+    let mut remaining = Vec::new();
+    for other in tracks {
+        let already = sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+                SELECT 1 FROM review_flags rf
+                WHERE rf.kind = 'possible_duplicate' AND rf.resolved_at IS NULL
+                  AND (
+                      (rf.track_id = $1 AND (rf.related -> 'tracks') ? $2)
+                      OR (rf.track_id = $3 AND (rf.related -> 'tracks') ? $4)
+                  )
+            ) AS "e!""#,
+            track_id,
+            other.to_string(),
+            other,
+            track_id.to_string(),
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if !already {
+            remaining.push(other);
+        }
+    }
+    if remaining.is_empty() {
+        return Ok(false);
+    }
+    let mut related = json!({ "tracks": remaining, "reason": reason });
+    if let Some(agent) = &dup.agent {
+        related["agent"] = json!(agent);
+    }
+    if let Some(job_id) = &dup.job_id {
+        related["job_id"] = json!(job_id);
+    }
+    if !dup.evidence.is_empty() {
+        related["evidence"] = json!(dup.evidence);
+    }
+    sqlx::query!(
+        "INSERT INTO review_flags (kind, track_id, related) VALUES ('possible_duplicate', $1, $2)",
+        track_id,
+        related
+    )
+    .execute(conn)
+    .await?;
+    Ok(true)
 }
 
 /// A track's latest facts revision and the status it has.

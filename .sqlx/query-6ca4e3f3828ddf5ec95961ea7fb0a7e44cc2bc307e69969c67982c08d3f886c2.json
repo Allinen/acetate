@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id FROM sources s JOIN albums a ON a.id = s.album_id AND a.merged_into IS NULL\n                             WHERE s.platform = $1 AND s.external_id = $2 AND s.trashed_at IS NULL LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "albums",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6ca4e3f3828ddf5ec95961ea7fb0a7e44cc2bc307e69969c67982c08d3f886c2"
+}

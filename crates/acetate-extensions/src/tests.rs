@@ -253,3 +253,20 @@ fn spotify_links_keep_only_the_id() {
     assert_eq!(found(r, "https://open.spotify.com/track/tooshort", "track"), None);
     assert_eq!(found(r, "https://open.spotify.com/track/7v3rmoy5jcn4h5UqwQyCM3", "album"), None);
 }
+
+#[test]
+fn kuwo_qq_and_vk_links_are_read() {
+    let r = Registry::builtin();
+    assert_eq!(found(r, "https://www.kuwo.cn/play_detail/12345", "track"), one("kuwo", "song_id", "12345"));
+    assert_eq!(found(r, "https://kuwo.cn/album_detail/678", "album"), one("kuwo", "album_id", "678"));
+    assert_eq!(found(r, "https://www.kuwo.cn/singer_detail/90", "artist"), one("kuwo", "artist_id", "90"));
+    assert_eq!(found(r, "https://y.qq.com/n/ryqq/songDetail/001abcXYZ", "track"), one("qq", "song_mid", "001abcXYZ"));
+    assert_eq!(found(r, "https://i.y.qq.com/v8/playsong.html?songmid=001abcXYZ", "track"), one("qq", "song_mid", "001abcXYZ"));
+    assert_eq!(found(r, "https://i.y.qq.com/v8/playsong.html?songid=42", "track"), one("qq", "song_id", "42"));
+    assert_eq!(found(r, "https://y.qq.com/n/ryqq/albumDetail/002def", "album"), one("qq", "album_mid", "002def"));
+    assert_eq!(found(r, "https://y.qq.com/n/ryqq/singer/003ghi", "artist"), one("qq", "artist_mid", "003ghi"));
+    assert_eq!(r.open_url("qq", "track", &serde_json::json!({ "song_mid": "001abcXYZ" })).as_deref(), Some("https://y.qq.com/n/ryqq/songDetail/001abcXYZ"));
+    assert_eq!(r.open_url("qq", "track", &serde_json::json!({ "song_id": 42 })).as_deref(), Some("https://i.y.qq.com/v8/playsong.html?songid=42"));
+    assert_eq!(found(r, "https://vk.com/audio-2001234_56789", "track"), one("vk", "song_id", "-2001234_56789"));
+    assert_eq!(found(r, "https://m.vk.ru/audio123_456", "track"), one("vk", "song_id", "123_456"));
+}

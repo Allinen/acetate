@@ -101,6 +101,56 @@ impl Proposals {
             };
             ui.label(RichText::new(format!("Source: {platform} {data}{secondary}")).color(P.muted).small());
         }
+        for cover in related.get("covers").and_then(|c| c.as_array()).into_iter().flatten() {
+            let main = if cover.get("main").and_then(|m| m.as_bool()) == Some(true) { " (main)" } else { "" };
+            if let Some(sha) = cover.get("staged").and_then(|s| s.as_str()) {
+                ui.horizontal(|ui| {
+                    if let Some(key) = crate::catalog::model::CoverKey::from_hex(sha) {
+                        let (rect, response) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
+                        let c = crate::catalog::model::Cover { id: Uuid::nil(), key };
+                        shell.cover(ui, Some(c), Uuid::from_u128(key.0 as u128), rect, 4, 0.0);
+                        if response.on_hover_cursor(egui::CursorIcon::ZoomIn).on_hover_text("The original").clicked() {
+                            let ctx = ui.ctx().clone();
+                            shell.open_original(&ctx, c);
+                        }
+                    }
+                    ui.label(RichText::new(format!("Cover{main}")).color(P.muted).small());
+                });
+            } else if let Some(copy_of) = cover.get("copy_of").and_then(|c| c.as_str()) {
+                ui.label(RichText::new(format!("Copy cover {copy_of}{main}")).color(P.muted).small());
+            }
+        }
+        for album in related.get("albums").and_then(|a| a.as_array()).into_iter().flatten() {
+            let disc = album.get("disc_number").and_then(|d| d.as_i64());
+            let track_no = album.get("track_number").and_then(|t| t.as_i64());
+            let place = match (disc, track_no) {
+                (Some(d), Some(t)) => format!(" (disc {d}, #{t})"),
+                (None, Some(t)) => format!(" (#{t})"),
+                (Some(d), None) => format!(" (disc {d})"),
+                (None, None) => String::new(),
+            };
+            if let Some(id_str) = album.get("album_id").and_then(|a| a.as_str()) {
+                let title = id_str
+                    .parse::<Uuid>()
+                    .ok()
+                    .and_then(|aid| shell.catalog.value.as_ref().and_then(|c| c.album(aid)).map(|a| a.title().to_string()))
+                    .unwrap_or_else(|| id_str.to_string());
+                ui.label(RichText::new(format!("Album: “{title}”{place}")).color(P.muted).small());
+            } else if let Some(new) = album.get("new_album") {
+                let kind = new.get("kind").and_then(|k| k.as_str()).unwrap_or("album");
+                let title = new.get("title").and_then(|t| t.as_str()).unwrap_or("?");
+                let date = new.get("release_date").and_then(|d| d.as_str()).map(|d| format!(" ({d})")).unwrap_or_default();
+                ui.label(RichText::new(format!("New {kind}: “{title}”{date}{place}")).color(P.muted).small());
+                for s in new.get("sources").and_then(|s| s.as_array()).into_iter().flatten() {
+                    let platform = s.get("platform").and_then(|p| p.as_str()).unwrap_or("?");
+                    let data = s.get("data").map(|d| d.to_string()).unwrap_or_default();
+                    ui.label(RichText::new(format!("  Album source: {platform} {data}")).color(P.faint).small());
+                }
+            }
+        }
+        if related.get("single").and_then(|s| s.as_bool()) == Some(true) {
+            ui.label(RichText::new("Make a single of its own").color(P.muted).small());
+        }
         let evidence = related.get("evidence").and_then(|e| e.as_array()).cloned().unwrap_or_default();
         if !evidence.is_empty() {
             ui.label(RichText::new("Found in").font(font(12.0, medium())).color(P.muted));

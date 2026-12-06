@@ -12,3 +12,9 @@ fields = [
   { name = "song_id", type = "str", required = true },
   { name = "song_upload_date", type = "str" },
 ]
+
+[[link]]
+kind = "track"
+open = "https://vk.com/audio{song_id}"
+match = ["https://vk.com/audio{song_id}", "https://vk.ru/audio{song_id}"]
+captures = { song_id = { class = "id" } }

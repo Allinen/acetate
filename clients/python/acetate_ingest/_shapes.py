@@ -42,16 +42,16 @@ SHAPES: dict[tuple[str, str], Shape] = {
         "artist_id": Field("int", required=True),
     }),
     ("qq", "track"): Shape(id_field="song_id", fields={
-        "song_id": Field("int", required=True),
+        "song_id": Field("int", required=False),
         "song_mid": Field("str", required=False),
         "song_index": Field("int", required=False),
     }),
     ("qq", "album"): Shape(id_field="album_id", fields={
-        "album_id": Field("int", required=True),
+        "album_id": Field("int", required=False),
         "album_mid": Field("str", required=False),
     }),
     ("qq", "artist"): Shape(id_field="artist_id", fields={
-        "artist_id": Field("int", required=True),
+        "artist_id": Field("int", required=False),
         "artist_mid": Field("str", required=False),
     }),
     ("kuwo", "track"): Shape(id_field="song_id", fields={
@@ -180,7 +180,7 @@ class QQTrack(ShapedSource):
 
     platform: ClassVar[str] = "qq"
     kind: ClassVar[str] = "track"
-    song_id: int
+    song_id: int | None = None
     song_mid: str | None = None
     song_index: int | None = None
 
@@ -191,7 +191,7 @@ class QQAlbum(ShapedSource):
 
     platform: ClassVar[str] = "qq"
     kind: ClassVar[str] = "album"
-    album_id: int
+    album_id: int | None = None
     album_mid: str | None = None
 
 
@@ -201,7 +201,7 @@ class QQArtist(ShapedSource):
 
     platform: ClassVar[str] = "qq"
     kind: ClassVar[str] = "artist"
-    artist_id: int
+    artist_id: int | None = None
     artist_mid: str | None = None
 
 

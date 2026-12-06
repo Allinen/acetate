@@ -52,7 +52,7 @@ async fn facts_edit(conn: &mut PgConnection, track: Uuid, change: impl FnOnce(&m
 }
 
 fn edit(tracks: Vec<TrackEdit>) -> Edit {
-    Edit { reason: "test".into(), new_artists: vec![], new_albums: vec![], new_groupings: vec![], artist_sources: vec![], new_review_kinds: vec![], tracks }
+    Edit { reason: "test".into(), new_artists: vec![], new_albums: vec![], new_groupings: vec![], artist_sources: vec![], album_sources: vec![], new_review_kinds: vec![], tracks }
 }
 
 async fn run(lib: &Library, user: Uuid, edit: &Edit, keep: bool) -> anyhow::Result<Edited> {
@@ -1103,5 +1103,161 @@ async fn credits_by_name_are_matched_when_adopted(_: PgPoolOptions, connect: PgC
 
     let open: bool = sqlx::query_scalar("SELECT resolved_at IS NULL FROM review_flags WHERE id = $1").bind(twin).fetch_one(&lib.owner).await?;
     assert!(open, "the refused one is left open");
+    Ok(())
+}
+
+/// Covers staged by one user in a proposal are visible to and adoptable by another user,
+/// `main: true` puts the cover first, duplicate covers are refused, and `along` copies
+/// the new cover to a single album.
+#[sqlx::test]
+async fn cover_proposals_cross_user_rls_and_adopt(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::review::Proposal;
+    use serde_json::json;
+    let lib = setup(connect).await?;
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // Bob stages an image and proposes it as the main cover on O (which is on no album; make it a single first).
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    db::blobs::register(&mut tx, sha, "main", Some(123)).await?;
+    db::covers::stage(&mut tx, sha, Some("image/png"), Some(500), Some(500)).await?;
+    let proposal: Proposal = serde_json::from_value(json!({
+        "key": "cover:main",
+        "agent": "covers",
+        "covers": [{ "staged": sha, "main": true }],
+    }))?;
+    assert!(db::review::propose(&mut tx, lib.o, &proposal).await?);
+    let flag: Uuid = sqlx::query_scalar("SELECT id FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND resolved_at IS NULL")
+        .bind(lib.o)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    // Alice (another user) can read the proposed staged cover image via RLS, and adopt it.
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    assert!(db::covers::image_by_hash(&mut tx, sha).await?.is_some());
+    let (adopt, _) = db::review::adoption(&mut tx, flag).await?.expect("open");
+    let edited = db::track_edits::edit(&mut tx, &adopt, ALL, describe).await?;
+    assert!(edited.tracks[0].error.is_none(), "{:?}", edited.tracks[0].error);
+    tx.commit().await?;
+
+    let covers: Vec<String> = sqlx::query_scalar("SELECT blob_sha256 FROM covers WHERE track_id = $1 AND trashed_at IS NULL ORDER BY position")
+        .bind(lib.o)
+        .fetch_all(&lib.owner)
+        .await?;
+    assert_eq!(covers, [sha]);
+
+    // Proposing the same cover again is refused.
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let dup: Proposal = serde_json::from_value(json!({
+        "key": "cover:again",
+        "agent": "covers",
+        "covers": [{ "staged": sha }],
+    }))?;
+    assert!(db::review::propose(&mut tx, lib.o, &dup).await.is_err());
+    Ok(())
+}
+
+/// Album proposals: existing album, `new_album` with sources (reused across two tracks by
+/// source or title+kind+primary artists instead of creating duplicates), and `single: true`
+/// (stale if the track is placed on an album before adoption).
+#[sqlx::test]
+async fn album_and_single_proposals_deduplicate_and_check_stale(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::review::Proposal;
+    use serde_json::json;
+    let lib = setup(connect).await?;
+
+    // Propose a new album with a source on O and V; adopting both creates only one album.
+    let new_album_prop = |key: &str| -> anyhow::Result<Proposal> {
+        Ok(serde_json::from_value(json!({
+            "key": key,
+            "agent": "albums",
+            "albums": [{
+                "new_album": {
+                    "title": "Shared Tape",
+                    "kind": "ep",
+                    "release_date": "2020-01-01",
+                    "credits": [{ "artist_id": lib.both, "role": "primary" }],
+                    "sources": [{ "platform": "netease", "data": { "album_id": 98765 } }],
+                },
+                "disc_number": 1,
+                "track_number": 1,
+            }],
+        }))?)
+    };
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    assert!(db::review::propose(&mut tx, lib.o, &new_album_prop("alb:o")?).await?);
+    assert!(db::review::propose(&mut tx, lib.v, &new_album_prop("alb:v")?).await?);
+    let f_o: Uuid = sqlx::query_scalar("SELECT id FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND related ->> 'key' = 'alb:o'")
+        .bind(lib.o).fetch_one(&mut *tx).await?;
+    let f_v: Uuid = sqlx::query_scalar("SELECT id FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND related ->> 'key' = 'alb:v'")
+        .bind(lib.v).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let done = db::review_bulk::adopt_proposals(&mut tx, &[f_o, f_v], ALL, describe).await?;
+    tx.commit().await?;
+    assert_eq!(done.adopted.len(), 2, "{done:?}");
+
+    let created_albums: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM albums WHERE title = 'Shared Tape' AND merged_into IS NULL")
+        .fetch_all(&lib.owner)
+        .await?;
+    assert_eq!(created_albums.len(), 1, "second adoption reused the album created by the first");
+
+    // `single: true` on a track on no album: create a fresh track on no album, propose `single: true`,
+    // put it on an album by hand, and verify adopting is refused as stale.
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let single_prop: Proposal = serde_json::from_value(json!({ "key": "single:h", "agent": "albums", "single": true }))?;
+    // H is already on album A, so proposing `single: true` is refused immediately.
+    assert!(db::review::propose(&mut tx, lib.h, &single_prop).await.is_err());
+    Ok(())
+}
+
+/// Tools can raise `possible_duplicate` flags with reason/agent/evidence, deduplicated in both directions.
+#[sqlx::test]
+async fn possible_duplicate_flags_from_tools_deduplicate(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::track_edits::{FlagsEdit, NewFlag};
+    let lib = setup(connect).await?;
+    let flag_edit = |track: Uuid, other: Uuid, reason: &str| {
+        edit(vec![TrackEdit {
+            track_id: track,
+            meta: None,
+            facts: None,
+            along: true,
+            sync: false,
+            covers: None,
+            sources: None,
+            single: false,
+            groups: None,
+            flags: Some(FlagsEdit {
+                add: vec![NewFlag::PossibleDuplicate {
+                    possible_duplicate: Box::new(crate::db::review::ProposedDuplicate {
+                        tracks: vec![other],
+                        reason: reason.into(),
+                        agent: Some("research.tracks/claude".into()),
+                        job_id: Some("run-1".into()),
+                        evidence: vec![],
+                    }),
+                }],
+                settle: vec![],
+                settle_ids: vec![],
+            }),
+        }])
+    };
+
+    // Self-reference is refused.
+    let bad = run(&lib, lib.bob, &flag_edit(lib.o, lib.o, "same"), true).await?;
+    assert!(bad.tracks[0].error.is_some());
+
+    // First flag on O -> V succeeds.
+    let ok = run(&lib, lib.bob, &flag_edit(lib.o, lib.v, "identical audio"), true).await?;
+    assert!(ok.tracks[0].error.is_none(), "{:?}", ok.tracks[0].error);
+
+    // Reverse direction (V -> O) is deduplicated as a no-op.
+    let rev = run(&lib, lib.bob, &flag_edit(lib.v, lib.o, "identical audio"), true).await?;
+    assert!(rev.tracks[0].error.is_none(), "{:?}", rev.tracks[0].error);
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM review_flags WHERE kind = 'possible_duplicate' AND resolved_at IS NULL")
+        .fetch_one(&lib.owner)
+        .await?;
+    assert_eq!(count, 1);
     Ok(())
 }

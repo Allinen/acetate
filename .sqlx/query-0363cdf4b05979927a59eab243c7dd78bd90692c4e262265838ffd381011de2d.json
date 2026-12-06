@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT mime, width, height FROM staged_covers WHERE blob_sha256 = $1",
+  "query": "SELECT mime, width, height FROM staged_covers WHERE blob_sha256 = $1\n         ORDER BY (user_id = current_app_user()) DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -48,5 +48,5 @@
       true
     ]
   },
-  "hash": "0295f38226edeee12c9894aa6ff98e25e7e4b858f17a9fdcfdffa1d6b385f936"
+  "hash": "0363cdf4b05979927a59eab243c7dd78bd90692c4e262265838ffd381011de2d"
 }

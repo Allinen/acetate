@@ -740,6 +740,39 @@ async fn a_date_changed_since_is_stale_and_stays_open(_: PgPoolOptions, connect:
 }
 
 #[sqlx::test]
+async fn an_account_can_move_or_add_to_a_new_artist(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    hold(&lib, lib.both, 88).await?;
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let to_new = Target {
+        new_artist: Some(account::NewArtist { name: "Fresh Owner".into(), disambiguation: "alt".into() }),
+        ..Default::default()
+    };
+    assert!(propose_account(&mut tx, Some(lib.both), account_proposal("move:88", 88, Change::Move, Some(to_new), Vec::new())).await?);
+    // Unheld account `add` with `to.new_artist` on `on: None`.
+    let to_unheld = Target {
+        new_artist: Some(account::NewArtist { name: "Unheld Maker".into(), disambiguation: String::new() }),
+        ..Default::default()
+    };
+    assert!(propose_account(&mut tx, None, account_proposal("add:89", 89, Change::Add, Some(to_unheld), Vec::new())).await?);
+
+    let listed = db::proposals::list(&mut tx, &Filter { kind: Some(Kind::Account), ..Default::default() }, 10).await?;
+    assert_eq!(listed.len(), 2);
+    let move_id = listed.iter().find(|p| p.proposal["key"] == "move:88").unwrap().id;
+    let add_id = listed.iter().find(|p| p.proposal["key"] == "add:89").unwrap().id;
+
+    let moved = adopt_account(&mut tx, move_id).await?;
+    let added = adopt_account(&mut tx, add_id).await?;
+    tx.commit().await?;
+
+    let fresh_id = moved.artist_id.expect("new artist created for move");
+    let unheld_id = added.artist_id.expect("new artist created for unheld add");
+    assert_eq!(holders(&lib, 88).await?, [("artist".to_string(), fresh_id)]);
+    assert_eq!(holders(&lib, 89).await?, [("artist".to_string(), unheld_id)]);
+    Ok(())
+}
+
+#[sqlx::test]
 async fn a_secondary_source_flag_is_proposed_and_adopted(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     let lib = setup(connect).await?;
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;

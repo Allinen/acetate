@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                SELECT 1 FROM review_flags rf\n                WHERE rf.kind = 'possible_duplicate' AND rf.resolved_at IS NULL\n                  AND (\n                      (rf.track_id = $1 AND (rf.related -> 'tracks') ? $2)\n                      OR (rf.track_id = $3 AND (rf.related -> 'tracks') ? $4)\n                  )\n            ) AS \"e!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "e!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7d296150901710a7a198e38091767402cea0d51e16423acecc19f73f998ec7fb"
+}

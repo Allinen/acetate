@@ -75,6 +75,10 @@ pub struct Edit {
     /// `edit_sources`.
     #[serde(default)]
     pub artist_sources: Vec<ArtistSource>,
+    /// Sources added to albums (or new ones' stand-ins), after those are made. Needs
+    /// `edit_sources`.
+    #[serde(default)]
+    pub album_sources: Vec<AlbumSource>,
     /// Kinds of flag to make first (their names): the tracks' `flags.add` name them so.
     #[serde(default)]
     pub new_review_kinds: Vec<String>,
@@ -84,6 +88,13 @@ pub struct Edit {
 #[derive(Debug, Deserialize)]
 pub struct ArtistSource {
     pub artist_id: Uuid,
+    pub platform: String,
+    pub data: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AlbumSource {
+    pub album_id: Uuid,
     pub platform: String,
     pub data: serde_json::Value,
 }
@@ -159,6 +170,7 @@ pub struct FlagsEdit {
 pub enum NewFlag {
     Kind(String),
     Proposal { proposal: Box<super::review::Proposal> },
+    PossibleDuplicate { possible_duplicate: Box<super::review::ProposedDuplicate> },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -355,6 +367,18 @@ pub async fn edit(
         }
         super::sources::add_snapshot(conn, SourceOwner::Artist(artist), &source).await?;
     }
+    if !edit.album_sources.is_empty() && !may.sources {
+        return Err(EditRejected::Invalid("giving albums sources needs the `edit_sources` permission".into()).into());
+    }
+    for added in &edit.album_sources {
+        let album = albums.get(&added.album_id).copied().unwrap_or(added.album_id);
+        let source = NewSource { platform: added.platform.clone(), source_id: None, captured_at: None, secondary_source: None, data: added.data.clone() };
+        let source = source_shapes::validate(Kind::Album, source)?;
+        if !super::sources::owner_exists(conn, SourceOwner::Album(album)).await? {
+            return Err(EditRejected::NotFound("album").into());
+        }
+        super::sources::add_snapshot(conn, SourceOwner::Album(album), &source).await?;
+    }
 
     let mut tracks = Vec::new();
     for track in &edit.tracks {
@@ -526,6 +550,9 @@ async fn edit_track(conn: &mut PgConnection, edit: &TrackEdit, made: &Made<'_>, 
                 }
                 NewFlag::Proposal { proposal } => {
                     super::review::propose(conn, track, proposal).await?;
+                }
+                NewFlag::PossibleDuplicate { possible_duplicate } => {
+                    super::review::flag_possible_duplicate_by_tool(conn, track, possible_duplicate).await?;
                 }
             }
         }

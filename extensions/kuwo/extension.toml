@@ -24,3 +24,21 @@ id = "artist_id"
 fields = [
   { name = "artist_id", type = "int", required = true },
 ]
+
+[[link]]
+kind = "track"
+open = "https://www.kuwo.cn/play_detail/{song_id}"
+match = ["https://kuwo.cn/play_detail/{song_id}"]
+captures = { song_id = { class = "digits" } }
+
+[[link]]
+kind = "album"
+open = "https://www.kuwo.cn/album_detail/{album_id}"
+match = ["https://kuwo.cn/album_detail/{album_id}"]
+captures = { album_id = { class = "digits" } }
+
+[[link]]
+kind = "artist"
+open = "https://www.kuwo.cn/singer_detail/{artist_id}"
+match = ["https://kuwo.cn/singer_detail/{artist_id}"]
+captures = { artist_id = { class = "digits" } }

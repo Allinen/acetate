@@ -135,6 +135,11 @@ pub(super) async fn staged_covers(ctx: &Context) -> anyhow::Result<Vec<Finding>>
         SELECT u.username, s.blob_sha256, extract(epoch FROM now() - s.staged_at)::bigint AS "age!"
         FROM staged_covers s JOIN users u ON u.id = s.user_id
         WHERE s.staged_at < now() - interval '1 day'
+          AND NOT EXISTS (
+              SELECT 1 FROM review_flags f
+              WHERE f.kind = 'proposal' AND f.resolved_at IS NULL
+                AND f.related -> 'covers' @> jsonb_build_array(jsonb_build_object('staged', s.blob_sha256))
+          )
         ORDER BY s.staged_at
         "#
     )

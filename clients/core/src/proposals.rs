@@ -164,12 +164,21 @@ impl Listed {
                 let with = if tracks > 0 { format!(", with the {tracks} tracks that came from it") } else { String::new() };
                 let to = if let Some(name) = &self.to_name {
                     format!("“{name}”")
+                } else if let Some(new) = self.proposal.pointer("/to/new_artist") {
+                    let name = text(new, &["name"]).unwrap_or("?");
+                    match text(new, &["disambiguation"]).filter(|d| !d.is_empty()) {
+                        Some(d) => format!("a new artist “{name}” ({d})"),
+                        None => format!("a new artist “{name}”"),
+                    }
                 } else if let Some(new) = self.proposal.pointer("/to/new_grouping") {
                     format!("a new {} grouping “{}”", text(new, &["kind"]).unwrap_or("?"), text(new, &["name"]).unwrap_or("?"))
                 } else {
                     "somewhere you can't see".into()
                 };
                 vec![plain(match text(&self.proposal, &["change"]) {
+                    Some("add") if self.artist_id.is_none() && self.proposal.pointer("/to/new_artist").is_some() => {
+                        format!("is nobody's in the library: make {to} for it")
+                    }
                     Some("add") => "is its own account: add it".to_string(),
                     Some("move") => format!("isn't its own: move it to {to}{with}"),
                     Some("group") => format!("is nobody's in the library: put it in {to}{with}"),
@@ -506,5 +515,22 @@ mod tests {
             "Adopted 1. 1 changed since they were proposed (still here). 1 refused (still here): The artist has it already. 1 weren't open anymore."
         );
         assert_eq!(Answer { done: vec![a, b], ..Default::default() }.notice("Rejected"), "Rejected 2.");
+    }
+
+    #[test]
+    fn account_proposals_describe_new_artist_targets() {
+        let moved = listed(json!({
+            "kind": "account",
+            "artist_id": Uuid::from_u128(1),
+            "artist_name": "Wrong Artist",
+            "proposal": { "change": "move", "to": { "new_artist": { "name": "Right Artist", "disambiguation": "US" } } },
+        }));
+        assert_eq!(moved.describe(), ["isn't its own: move it to a new artist “Right Artist” (US)"]);
+
+        let unheld = listed(json!({
+            "kind": "account",
+            "proposal": { "change": "add", "to": { "new_artist": { "name": "New Artist" } } },
+        }));
+        assert_eq!(unheld.describe(), ["is nobody's in the library: make a new artist “New Artist” for it"]);
     }
 }

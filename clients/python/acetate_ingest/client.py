@@ -222,6 +222,10 @@ class _Client:
         body = {"name": name, "artist_ids": artist_ids, "lost": lost, "description": description, "sources": sources, "reason": reason, "preview": preview}
         return (yield _Call("POST", "/api/lost-songs", json_body=body))
 
+    def _stage_cover(self, image: bytes | str | os.PathLike[str], filename: str) -> _Operation[dict[str, Any]]:
+        part = yield from self._file_part("file", filename, _content(image, "cover"))
+        return (yield _Call("POST", "/api/covers/staged", multipart=[part]))
+
     def _add_extra_files(self, extra_id: str, files: list[AudioFile | tuple[str, AudioFile]], reason: str) -> _Operation[dict[str, Any]]:
         parts: list[_Part] = [_Part("reason", None, reason.encode())] if reason else []
         for n, file in enumerate(files):
@@ -494,6 +498,32 @@ class Acetate(_Client):
         Each track's outcome is in the answer's `tracks` (`error` if it wasn't written).
         `preview`: what would happen, nothing kept."""
         return self._run(self._edit_tracks(edit, preview))
+
+    def stage_cover(self, image: bytes | str | os.PathLike[str], *, filename: str = "cover.jpg") -> dict[str, Any]:
+        """Stages a cover image (`POST /api/covers/staged`) for use in `edit_tracks` or
+        `propose`, returning `{"blob_sha256", "width", "height"}`."""
+        return self._run(self._stage_cover(image, filename))
+
+    def flag_duplicate(
+        self,
+        track_id: str,
+        tracks: list[str],
+        reason: str,
+        *,
+        agent: str | None = None,
+        job_id: str | None = None,
+        evidence: list[dict[str, Any]] | None = None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Flags `track_id` as a `possible_duplicate` of `tracks` via `POST /api/tracks/edit`."""
+        flag: dict[str, Any] = {"tracks": tracks, "reason": reason}
+        if agent is not None:
+            flag["agent"] = agent
+        if job_id is not None:
+            flag["job_id"] = job_id
+        if evidence:
+            flag["evidence"] = evidence
+        return self.edit_tracks({"tracks": [{"track_id": track_id, "flags": {"add": [{"possible_duplicate": flag}]}}]}, preview=preview)
 
     def propose(self, track_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """Proposes changes to a track for a person to adopt or reject on the Review page,
@@ -802,6 +832,31 @@ class AsyncAcetate(_Client):
     async def edit_tracks(self, edit: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """As `Acetate.edit_tracks`."""
         return await self._run(self._edit_tracks(edit, preview))
+
+    async def stage_cover(self, image: bytes | str | os.PathLike[str], *, filename: str = "cover.jpg") -> dict[str, Any]:
+        """As `Acetate.stage_cover`."""
+        return await self._run(self._stage_cover(image, filename))
+
+    async def flag_duplicate(
+        self,
+        track_id: str,
+        tracks: list[str],
+        reason: str,
+        *,
+        agent: str | None = None,
+        job_id: str | None = None,
+        evidence: list[dict[str, Any]] | None = None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """As `Acetate.flag_duplicate`."""
+        flag: dict[str, Any] = {"tracks": tracks, "reason": reason}
+        if agent is not None:
+            flag["agent"] = agent
+        if job_id is not None:
+            flag["job_id"] = job_id
+        if evidence:
+            flag["evidence"] = evidence
+        return await self.edit_tracks({"tracks": [{"track_id": track_id, "flags": {"add": [{"possible_duplicate": flag}]}}]}, preview=preview)
 
     async def propose(self, track_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
         """As `Acetate.propose`."""

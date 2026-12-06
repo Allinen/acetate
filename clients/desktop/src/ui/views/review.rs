@@ -830,6 +830,26 @@ impl Review {
                     ui.label(RichText::new(format!("Which artist “{name}” is: on its credit below (click one, or c on the row).")).color(P.faint).small());
                 }
                 if f.kind == "possible_duplicate" {
+                    if let Some(agent) = f.related.get("agent").and_then(|a| a.as_str()) {
+                        ui.label(RichText::new(format!("Flagged by {agent}")).color(P.faint).small());
+                    }
+                    let evidence = f.related.get("evidence").and_then(|e| e.as_array()).cloned().unwrap_or_default();
+                    for e in &evidence {
+                        let label = e.get("label").and_then(|l| l.as_str()).unwrap_or("?");
+                        ui.horizontal_wrapped(|ui| {
+                            match e.get("url").and_then(|u| u.as_str()) {
+                                Some(url) => {
+                                    ui.hyperlink_to(label, url).on_hover_text(url);
+                                }
+                                None => {
+                                    ui.label(RichText::new(label).small());
+                                }
+                            }
+                            if let Some(quote) = e.get("quote").and_then(|q| q.as_str()) {
+                                ui.label(RichText::new(format!("“{quote}”")).color(P.faint).italics().small());
+                            }
+                        });
+                    }
                     let others = self.duplicates(f, catalog);
                     if others.is_empty() {
                         ui.label(RichText::new("Nothing left to compare (merged already): d marks it done.").color(P.faint).small());

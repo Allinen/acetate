@@ -18,11 +18,19 @@ stored in a table of their own and share the `/api/proposals` routes.
 ## Tracks
 
 `POST /api/tracks/edit`: a track's `flags.add` takes
-`{"proposal": {key, agent, job_id?, base_revision_id?, patch?, new_variant?, status?, sources?, reason?, evidence?}}`.
+`{"proposal": {key, agent, job_id?, base_revision_id?, patch?, new_variant?, status?, sources?, covers?, albums?, single?, reason?, evidence?}}`
+or `{"possible_duplicate": {tracks, reason, agent?, job_id?, evidence?}}`.
 A track has at most one open proposal per `key`. A proposal made over a revision
 (`base_revision_id`) is refused when adopted if the track has a newer one. A `status` is the
 track's own (not a version's), and adopting it is refused as stale only if the track's status
 changed since.
+
+`covers` is a list of `{staged, main?}` (a hash from `POST /api/covers/staged`) or
+`{copy_of, main?}` (an existing cover's id); `main: true` puts it first as the main cover.
+`albums` is a list of `{album_id, disc_number?, track_number?}` or
+`{new_album: {title, kind?, release_date?, credits?, sources?}, disc_number?, track_number?}`
+(adopting deduplicates `new_album` by source id or matching title + kind + primary artists).
+`single: true` makes a single of its own on adopting when the track is on no album.
 
 A credit in `patch.credits` can name the artist, `{"name", "role"}`, for an artist the
 library may not have. Adopting it matches the name as ingest matches a tag's (any case),
@@ -107,10 +115,11 @@ the other has already, or that would merge that artist into it, is settled.
 `platform` and `data` are the account as an artist's source (`POST /api/artists/{id}/sources`).
 `change` is:
 
-- `add`: the account is the artist's own, and becomes its source;
+- `add`: the account is the artist's own, and becomes its source (or with `on` null and
+  `"to": {"new_artist": {name, disambiguation?}}`, creates a new artist for an unheld account);
 - `move`: the artist holds the account but it isn't its own. It goes to the trash on the artist,
-  and to `to`: `{"artist_id"}`, `{"grouping_id"}` or `{"new_grouping": {kind, name}}`, with the
-  `tracks` that came from it if it goes to a grouping;
+  and to `to`: `{"artist_id"}`, `{"new_artist": {name, disambiguation?}}`, `{"grouping_id"}` or
+  `{"new_grouping": {kind, name}}`, with the `tracks` that came from it if it goes to a grouping;
 - `group`: nobody holds the account, and it's a label's, a collective's or another artist's. It goes
   to the grouping `to` (`{"grouping_id"}` or `{"new_grouping"}`), so that ingest puts its songs
   there. Proposed on no artist (`on` null);
