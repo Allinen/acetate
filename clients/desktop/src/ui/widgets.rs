@@ -444,6 +444,30 @@ pub fn download_chip(ui: &mut egui::Ui, shell: &mut crate::ui::Shell, kind: &str
     }
 }
 
+/// Switches between the Bluetooth and other lyrics timing delays (set in Settings → Sound).
+pub fn lyrics_bluetooth_chip(ui: &mut egui::Ui, id: &str, shell: &mut crate::ui::Shell) {
+    let s = &shell.settings;
+    let label = if s.lyrics_bluetooth && s.lyrics_bluetooth_delay_ms > 0 {
+        format!("Bluetooth · {} ms", s.lyrics_bluetooth_delay_ms)
+    } else {
+        "Bluetooth".to_string()
+    };
+    let tip = if s.lyrics_bluetooth {
+        if s.lyrics_bluetooth_delay_ms == 0 && s.lyrics_other_delay_ms == 0 {
+            "Bluetooth lyrics timing is on (0 ms — set or calibrate the delay in Settings → Sound); click for other".to_string()
+        } else {
+            format!("Using Bluetooth lyrics delay ({} ms); click for other ({} ms) · Settings → Sound", s.lyrics_bluetooth_delay_ms, s.lyrics_other_delay_ms)
+        }
+    } else if s.lyrics_bluetooth_delay_ms == 0 && s.lyrics_other_delay_ms == 0 {
+        "Bluetooth lyrics timing (set or calibrate the delay in Settings → Sound)".to_string()
+    } else {
+        format!("Using other lyrics delay ({} ms); click for Bluetooth ({} ms) · Settings → Sound", s.lyrics_other_delay_ms, s.lyrics_bluetooth_delay_ms)
+    };
+    if chip_morph(ui, id, &label, s.lyrics_bluetooth).on_hover_text(tip).clicked() {
+        shell.act(crate::ui::Action::ToggleLyricsBluetooth);
+    }
+}
+
 /// A right-click menu on a track row or an album tile: "Share" (a click copies the link,
 /// Shift+click makes a share link, as the pages' "Share") and, with a cover, "Copy cover"
 /// (its original, as an image).

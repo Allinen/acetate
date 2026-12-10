@@ -21,8 +21,9 @@
 //!
 //! What it writes is LRC, the text the lyrics are kept as ("[01:23.45]a line"). A line
 //! stays exactly as it was written until it's changed (tags such as `[ar:…]`, a chorus's
-//! second time, times written another way). An `[offset:…]` tag is taken into account: a
-//! line gets the time that makes it show when it's heard.
+//! second time, times written another way). An `[offset:…]` tag and the device's lyrics
+//! timing setting (Bluetooth or other) are taken into account: a line gets the time that
+//! makes it show when it's heard.
 
 use std::time::Duration;
 
@@ -238,11 +239,35 @@ impl Sync {
         (0..n).rev().find(|&i| !self.lines[i].tag)
     }
 
+    /// Gives the line at the cursor the time heard now (`position` minus `delay_ms`) and
+    /// moves to the next line to sing. On a heading, just moves on. True if a line's time changed.
+    fn tap(&mut self, position: Option<Duration>, delay_ms: u32) -> bool {
+        if self.lines.get(self.cursor).is_some_and(|l| l.heading) {
+            self.cursor = self.next_sung(self.cursor).unwrap_or(self.cursor);
+            self.scroll_to_cursor = true;
+            false
+        } else if let Some(position) = position {
+            self.set(self.cursor, Some(position.as_millis() as i64 - delay_ms as i64 + self.offset_ms));
+            self.cursor = self.next_sung(self.cursor).unwrap_or(self.cursor);
+            self.scroll_to_cursor = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The line being sung at `position` (accounting for `delay_ms`), if any.
+    fn sung_at(&self, position: Duration, delay_ms: u32) -> Option<usize> {
+        let heard = position.as_millis() as i64 - delay_ms as i64;
+        self.lines.iter().enumerate().filter(|(_, l)| !l.heading).filter_map(|(n, l)| self.shows_at(l).filter(|at| *at <= heard).map(|at| (at, n))).max().map(|(_, n)| n)
+    }
+
     /// The editor (in the popup). `language`: the entry's. True when something changed
     /// (the text is then `text()`).
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, d: &TrackDetail, player: &PlayerView, language: &str) -> bool {
         let playing_this = playing_track(player) == Some(d.id);
         let position = playing_this.then(|| player.position_now());
+        let delay_ms = shell.settings.lyrics_delay_ms();
         let mut changed = false;
 
         // ---- Keys (outside text fields) ----
@@ -310,16 +335,7 @@ impl Sync {
                 self.scroll_to_cursor = true;
             }
             if pressed(Modifiers::NONE, Key::Enter) {
-                // On a heading: on to its first line (a heading needs no time).
-                if self.lines.get(self.cursor).is_some_and(|l| l.heading) {
-                    self.cursor = self.next_sung(self.cursor).unwrap_or(self.cursor);
-                    self.scroll_to_cursor = true;
-                } else if let Some(position) = position {
-                    self.set(self.cursor, Some(position.as_millis() as i64 + self.offset_ms));
-                    changed = true;
-                    self.cursor = self.next_sung(self.cursor).unwrap_or(self.cursor);
-                    self.scroll_to_cursor = true;
-                }
+                changed |= self.tap(position, delay_ms);
             }
             if let Some(at) = self.lines.get(self.cursor).and_then(|l| l.at) {
                 if pressed(Modifiers::NONE, Key::ArrowLeft) {
@@ -371,6 +387,10 @@ impl Sync {
             if self.offset_ms != 0 {
                 ui.label(RichText::new(format!("· offset {:+} ms (taken into account)", self.offset_ms)).color(P.faint));
             }
+            if !shell.settings.lyrics_bluetooth && delay_ms > 0 {
+                ui.label(RichText::new(format!("· {delay_ms} ms delay")).color(P.faint));
+            }
+            crate::ui::widgets::lyrics_bluetooth_chip(ui, "sync-lyrics-bt", shell);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let lines_with = self.lines.iter().any(|l| l.language.is_some());
                 ui.add_enabled_ui(!lines_with, |ui| {
@@ -401,10 +421,7 @@ impl Sync {
 
         // ---- The lines ----
         // The line sung now: the last one started (as the lyrics view lights it).
-        let sung = position.and_then(|p| {
-            let p = p.as_millis() as i64;
-            self.lines.iter().enumerate().filter(|(_, l)| !l.heading).filter_map(|(n, l)| self.shows_at(l).filter(|at| *at <= p).map(|at| (at, n))).max().map(|(_, n)| n)
-        });
+        let sung = position.and_then(|p| self.sung_at(p, delay_ms));
         let mut clicked_line = None;
         let mut double_clicked = None;
         let mut play_at = None;
@@ -655,5 +672,16 @@ mod tests {
         assert_eq!(again.text(), "[00:01.00]hello\n[00:02.00][lang:ja]こんにちは");
         again.set_language(&[1], "");
         assert_eq!(again.text(), "[00:01.00]hello\n[00:02.00]こんにちは");
+    }
+
+    #[test]
+    fn device_audio_delay_counts_when_tapping_and_following() {
+        let mut sync = Sync::new("[offset:+100]\none\ntwo");
+        // Bluetooth delays the sound by 300 ms: heard at player position 2.3 s is 2.0 s of the song.
+        assert!(sync.tap(Some(Duration::from_millis(2300)), 300));
+        assert_eq!(sync.text(), "[offset:+100]\n[00:02.10]one\ntwo");
+        assert_eq!(sync.sung_at(Duration::from_millis(2200), 300), None, "not heard yet");
+        assert_eq!(sync.sung_at(Duration::from_millis(2300), 300), Some(1), "lit as it is heard");
+        assert_eq!(sync.sung_at(Duration::from_millis(2000), 0), Some(1), "on time without Bluetooth too");
     }
 }

@@ -812,17 +812,23 @@ impl TrackPage {
     /// The lyrics: synced ones as lines, the current one lit (and kept in view) while
     /// this track plays; a click on a line jumps there. Several entries: chips to choose.
     fn lyrics(&mut self, ui: &mut egui::Ui, shell: &mut Shell, d: &TrackDetail, is_playing: bool, player: &PlayerView) {
-        if d.lyrics.len() > 1 {
+        let synced = d.lyrics.get(self.lyrics.min(d.lyrics.len() - 1)).is_some_and(|e| e.is_synced);
+        if d.lyrics.len() > 1 || synced {
             ui.horizontal(|ui| {
-                for (n, l) in d.lyrics.iter().enumerate() {
-                    let mut name = l.language.clone().unwrap_or_else(|| format!("Lyrics {}", n + 1));
-                    if l.is_official {
-                        name.push_str(" · official");
+                if d.lyrics.len() > 1 {
+                    for (n, l) in d.lyrics.iter().enumerate() {
+                        let mut name = l.language.clone().unwrap_or_else(|| format!("Lyrics {}", n + 1));
+                        if l.is_official {
+                            name.push_str(" · official");
+                        }
+                        if widgets::chip(ui, &name, self.lyrics == n) {
+                            self.lyrics = n;
+                            self.followed_line = None;
+                        }
                     }
-                    if widgets::chip(ui, &name, self.lyrics == n) {
-                        self.lyrics = n;
-                        self.followed_line = None;
-                    }
+                }
+                if d.lyrics.get(self.lyrics.min(d.lyrics.len() - 1)).is_some_and(|e| e.is_synced) {
+                    widgets::lyrics_bluetooth_chip(ui, "track-lyrics-bt", shell);
                 }
             });
             ui.add_space(8.0);
@@ -860,7 +866,11 @@ pub fn lyrics_lines(
         }
         return;
     }
-    let current = if is_playing { lyrics::current(&lines, player.position_now()) } else { None };
+    let current = if is_playing {
+        lyrics::current_with_delay(&lines, player.position_now(), shell.settings.lyrics_delay_ms())
+    } else {
+        None
+    };
     if is_playing && !player.paused {
         ui.ctx().request_repaint_after(Duration::from_millis(100));
     }

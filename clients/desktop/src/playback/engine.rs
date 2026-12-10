@@ -59,6 +59,8 @@ pub enum Command {
     Output(Option<String>),
     /// The equalizer: on or off, and each band's gain (dB). Applies at once, to what plays too.
     Equalizer(bool, Gains),
+    /// Start (`Some`) or stop (`None`) the lyrics-timing calibration beat on the mixer.
+    Calibrate(Option<Arc<super::calibrate::Shared>>),
 }
 
 /// What the audio thread reports, read by the controller.
@@ -130,6 +132,7 @@ pub fn start(
         let mut pair: Option<Pair_> = None;
         // Two files opened and in place, waiting for `Compare`.
         let mut warm: Option<Warm> = None;
+        let mut calibration: Option<(Player, Arc<super::calibrate::Shared>)> = None;
         let equalizer = Arc::new(Equalizer::default());
         let open_track = |file: RemoteFile| -> Result<Track, String> { Ok(Box::new(Tap::new(Equalized::new(decode(file)?, equalizer.clone()), tap_scope.clone()))) };
         loop {
@@ -219,6 +222,7 @@ pub fn start(
                     Command::Stop => {
                         pair = None;
                         warm = None;
+                        calibration = None;
                         player.clear();
                         if let Some(old) = control.take() {
                             switches_before += old.switches.load(Relaxed);
@@ -234,8 +238,19 @@ pub fn start(
                     Command::Volume(amplitude) => {
                         volume = amplitude;
                         player.set_volume(volume);
+                        if let Some((cal, _)) = &calibration {
+                            cal.set_volume(volume);
+                        }
                     }
                     Command::Equalizer(enabled, gains) => equalizer.set(enabled, gains),
+                    Command::Calibrate(shared) => {
+                        calibration = shared.map(|shared| {
+                            let cal = Player::connect_new(device.mixer());
+                            cal.set_volume(volume);
+                            cal.append(super::calibrate::Metronome::new(shared.clone()));
+                            (cal, shared)
+                        });
+                    }
                     Command::Output(name) => {
                         if let Some(opened) = open_output(name.as_deref(), &errors) {
                             pair = None;
@@ -246,6 +261,12 @@ pub fn start(
                             device = opened;
                             player = Player::connect_new(device.mixer());
                             player.set_volume(volume);
+                            if let Some((_, shared)) = calibration.take() {
+                                let cal = Player::connect_new(device.mixer());
+                                cal.set_volume(volume);
+                                cal.append(super::calibrate::Metronome::new(shared.clone()));
+                                calibration = Some((cal, shared));
+                            }
                         }
                     }
                 },

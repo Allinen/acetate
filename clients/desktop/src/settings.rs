@@ -38,11 +38,35 @@ pub struct Settings {
     pub custom_themes: Vec<crate::ui::theme::CustomTheme>,
     /// Looping and shuffling: what happens at the end of a list, and how shuffle picks.
     pub play_order: acetate_core::playback::PlayOrder,
+    /// Whether the Bluetooth lyrics timing is in use (else `lyrics_other_delay_ms`).
+    pub lyrics_bluetooth: bool,
+    /// Audio delay to compensate for in synced lyrics when `lyrics_bluetooth` is on, in
+    /// milliseconds (0..=2000: moves lyrics later so they land when the sound is heard).
+    pub lyrics_bluetooth_delay_ms: u32,
+    /// Audio delay to compensate for in synced lyrics otherwise, in milliseconds.
+    pub lyrics_other_delay_ms: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { volume: 0.8, muted: false, output: None, table_columns: Default::default(), merge_along: true, show_remaining: false, stream_kbps: None, eq_enabled: false, eq_gains: [0.0; 10], share_listening: false, theme: crate::ui::theme::DEFAULT_THEME.to_string(), custom_themes: Vec::new(), play_order: Default::default() }
+        Settings {
+            volume: 0.8,
+            muted: false,
+            output: None,
+            table_columns: Default::default(),
+            merge_along: true,
+            show_remaining: false,
+            stream_kbps: None,
+            eq_enabled: false,
+            eq_gains: [0.0; 10],
+            share_listening: false,
+            theme: crate::ui::theme::DEFAULT_THEME.to_string(),
+            custom_themes: Vec::new(),
+            play_order: Default::default(),
+            lyrics_bluetooth: false,
+            lyrics_bluetooth_delay_ms: 0,
+            lyrics_other_delay_ms: 0,
+        }
     }
 }
 
@@ -61,6 +85,12 @@ impl Settings {
         if let Ok(bytes) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::write(Settings::path(data_dir), bytes);
         }
+    }
+
+    /// Audio delay to compensate for in synced lyrics, in milliseconds, for the timing in
+    /// use now (Bluetooth or other).
+    pub fn lyrics_delay_ms(&self) -> u32 {
+        if self.lyrics_bluetooth { self.lyrics_bluetooth_delay_ms } else { self.lyrics_other_delay_ms }
     }
 }
 
@@ -87,5 +117,13 @@ mod tests {
     fn an_older_file_without_some_settings_reads() {
         let s: Settings = serde_json::from_str(r#"{"volume": 0.3}"#).unwrap();
         assert_eq!(s, Settings { volume: 0.3, ..Settings::default() });
+        assert_eq!(s.lyrics_delay_ms(), 0);
+    }
+
+    #[test]
+    fn lyrics_delay_picks_bluetooth_or_other() {
+        let s = Settings { lyrics_bluetooth: false, lyrics_bluetooth_delay_ms: 300, lyrics_other_delay_ms: 40, ..Settings::default() };
+        assert_eq!(s.lyrics_delay_ms(), 40);
+        assert_eq!(Settings { lyrics_bluetooth: true, ..s }.lyrics_delay_ms(), 300);
     }
 }

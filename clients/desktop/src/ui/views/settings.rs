@@ -107,8 +107,8 @@ impl SettingsPage {
         if !tabs.contains(&self.tab) {
             self.tab = Tab::Sound;
         }
-        // Outside text fields (there the letters are for the text).
-        if !ui.ctx().egui_wants_keyboard_input() {
+        // Outside text fields (there the letters are for the text) and open popups.
+        if !ui.ctx().egui_wants_keyboard_input() && !shell.modal_was_open {
             let key = |k: egui::Key| ui.ctx().input(|i| i.key_pressed(k) && i.modifiers.is_none());
             let at = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
             if (key(egui::Key::ArrowLeft) || key(egui::Key::H)) && at > 0 {
@@ -116,6 +116,9 @@ impl SettingsPage {
             } else if (key(egui::Key::ArrowRight) || key(egui::Key::L)) && at + 1 < tabs.len() {
                 self.tab = tabs[at + 1];
             }
+        }
+        if self.tab != Tab::Sound {
+            self.sound.close_calibrator();
         }
 
         ui.label(RichText::new("Settings").font(font(30.0, bold())));

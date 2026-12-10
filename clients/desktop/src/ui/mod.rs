@@ -118,6 +118,10 @@ pub enum Action {
     SetPlayOrder(acetate_core::playback::PlayOrder),
     /// The equalizer: on or off, and each band's gain (dB).
     SetEqualizer(bool, [f32; 10]),
+    /// Lyrics timing: whether Bluetooth is in use, and the Bluetooth and other audio delays (ms).
+    SetLyricsTiming { bluetooth: bool, bluetooth_delay_ms: u32, other_delay_ms: u32 },
+    /// Switch between the Bluetooth and other lyrics timing delays.
+    ToggleLyricsBluetooth,
     /// Loop the current track (or stop looping it).
     ToggleRepeat,
     ToggleShuffle,
@@ -1390,6 +1394,28 @@ impl App {
                     self.shell.settings.eq_gains = gains;
                     self.shell.controller.set_equalizer(enabled, gains);
                     self.settings_changed = Some(Instant::now());
+                }
+                Action::SetLyricsTiming { bluetooth, bluetooth_delay_ms, other_delay_ms } => {
+                    self.shell.settings.lyrics_bluetooth = bluetooth;
+                    self.shell.settings.lyrics_bluetooth_delay_ms = bluetooth_delay_ms;
+                    self.shell.settings.lyrics_other_delay_ms = other_delay_ms;
+                    self.settings_changed = Some(Instant::now());
+                }
+                Action::ToggleLyricsBluetooth => {
+                    self.shell.settings.lyrics_bluetooth = !self.shell.settings.lyrics_bluetooth;
+                    self.shell.settings.save(&self.shell.data_dir);
+                    let notice = if self.shell.settings.lyrics_bluetooth {
+                        let ms = self.shell.settings.lyrics_bluetooth_delay_ms;
+                        if ms == 0 {
+                            "Lyrics timing: Bluetooth (0 ms — set or calibrate the delay in Settings → Sound)".into()
+                        } else {
+                            format!("Lyrics timing: Bluetooth ({ms} ms delay)")
+                        }
+                    } else {
+                        let ms = self.shell.settings.lyrics_other_delay_ms;
+                        if ms == 0 { "Lyrics timing: other (0 ms)".into() } else { format!("Lyrics timing: other ({ms} ms delay)") }
+                    };
+                    self.shell.playlists.notice = Some((notice, Instant::now()));
                 }
                 Action::ToggleRepeat => {
                     let c = self.shell.controller.clone();

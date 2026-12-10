@@ -1,6 +1,7 @@
 //! What plays: the queue, jumping around in it, and keeping the next track ready for
 //! gapless playback. Runs on the async side; the audio itself is `engine`'s thread.
 
+pub mod calibrate;
 pub mod engine;
 pub mod eq;
 pub mod opus;
@@ -622,6 +623,20 @@ impl Controller {
 
     pub fn set_paused(&self, paused: bool) {
         self.send(if paused { Command::Pause } else { Command::Resume });
+    }
+
+    /// Starts playing the lyrics-timing calibration beat on the current sound output;
+    /// dropping the returned `Calibration` stops it.
+    pub fn start_calibration(self: &Arc<Self>) -> calibrate::Calibration {
+        calibrate::Calibration::start(self.clone())
+    }
+
+    fn start_calibration_shared(&self, shared: Arc<calibrate::Shared>) {
+        self.send(Command::Calibrate(Some(shared)));
+    }
+
+    fn stop_calibration(&self) {
+        self.send(Command::Calibrate(None));
     }
 
     /// Seeks by `seconds` from where it is (negative: back), within the track.

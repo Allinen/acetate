@@ -93,6 +93,13 @@ into a copy. Add `?tags=false` to the address to get the stored bytes untouched.
 Tracks can have lyrics, synced or plain, shown on Now playing. Music videos are *extras*
 linked to a track, and play in the app. Both are added in [edit mode](editing/README.md).
 
+**Lyrics timing** (Settings → Sound) delays synced lyrics by how long the sound takes to reach your
+ears (`0–2000 ms`), with one setting for Bluetooth and one for everything else, and a
+**Calibrate…** tool that plays a four-beat phrase to tap along to; the delay counts when timing
+lyrics in `Sync…` too. On the desktop, switch between the two with the **Bluetooth** chip on Now
+playing, a track's synced lyrics or `Sync…`, in Settings → Sound, or with `do:bluetooth` in the
+command palette (on Android it switches by itself when a Bluetooth headset connects).
+
 ## Working offline
 
 The app keeps the whole library's metadata on your computer, so browsing and searching

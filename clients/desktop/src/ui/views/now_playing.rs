@@ -73,6 +73,9 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView, spectrum:
     if is_track {
         super::album::marks(&mut marks_ui, shell, Kind::Track, item.track_id);
     }
+    if lyrics.as_ref().is_some_and(|l| l.is_synced) {
+        widgets::lyrics_bluetooth_chip(&mut marks_ui, "now-playing-bt", shell);
+    }
     // An original file: said quietly, next to the marks, with its name.
     if let Some(name) = &original {
         marks_ui.add_space(12.0);

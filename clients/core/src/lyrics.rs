@@ -196,6 +196,12 @@ pub fn current(lines: &[Line], position: Duration) -> Option<usize> {
     lines.partition_point(|l| l.at <= position).checked_sub(1)
 }
 
+/// The line sung at `position`, when sound reaches the listener `delay_ms` after the
+/// player plays it.
+pub fn current_with_delay(lines: &[Line], position: Duration, delay_ms: u32) -> Option<usize> {
+    position.checked_sub(Duration::from_millis(delay_ms as u64)).and_then(|heard| current(lines, heard))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +218,12 @@ mod tests {
         let shifted = parse("[offset:+500]\n[00:02.00]a");
         assert_eq!(shifted[0].at, Duration::from_millis(1500), "a positive offset: sooner");
         assert!(parse("just words\nno times").is_empty());
+
+        let zero = parse("[00:00.00]start\n[00:02.00]next");
+        assert_eq!(current_with_delay(&zero, Duration::from_millis(100), 300), None, "300 ms audio delay: not heard yet at 100 ms");
+        assert_eq!(current_with_delay(&zero, Duration::from_millis(300), 300), Some(0));
+        assert_eq!(current_with_delay(&zero, Duration::from_millis(2200), 300), Some(0));
+        assert_eq!(current_with_delay(&zero, Duration::from_millis(2300), 300), Some(1));
     }
 
     #[test]

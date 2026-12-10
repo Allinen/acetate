@@ -73,6 +73,7 @@ const COMMANDS: &[Command] = &[
     Command { name: "Show every key", word: "keys", page: false, keys: "?", action: || Action::ShowKeys },
     Command { name: "Earlier messages", word: "messages", page: false, keys: "Alt+M", action: || Action::ShowMessages },
     Command { name: "Mute / unmute", word: "mute", page: false, keys: "m", action: || Action::ToggleMute },
+    Command { name: "Bluetooth lyrics timing on / off", word: "bluetooth", page: false, keys: "", action: || Action::ToggleLyricsBluetooth },
     Command { name: "Log out", word: "logout", page: false, keys: "", action: || Action::LogOut },
 ];
 
