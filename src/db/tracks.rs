@@ -199,6 +199,9 @@ pub struct Cover {
     pub position: i16,
     /// "embedded" (in the file), "upload", "copied".
     pub source: String,
+    /// Optional note on the cover (e.g. "unofficial cover", "scrapped version").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// If the track was merged into another: the one it redirects to.
@@ -595,7 +598,7 @@ pub async fn covers_of(conn: &mut PgConnection, owner_id: Uuid) -> sqlx::Result<
     sqlx::query_as!(
         Cover,
         r#"
-        SELECT id, blob_sha256, mime, width, height, position, source
+        SELECT id, blob_sha256, mime, width, height, position, source, description
         FROM covers
         WHERE (track_id = $1 OR album_id = $1) AND trashed_at IS NULL
         ORDER BY position, id

@@ -287,7 +287,7 @@ async fn move_covers(conn: &mut PgConnection, from: Uuid, into: Uuid) -> sqlx::R
 pub(crate) async fn copy_if_new(conn: &mut PgConnection, cover_id: Uuid, album_id: Uuid) -> anyhow::Result<Option<Uuid>> {
     let Some(cover) = sqlx::query!(
         r#"
-        SELECT blob_sha256, mime, width, height FROM covers c
+        SELECT blob_sha256, mime, width, height, description FROM covers c
         WHERE id = $1
           AND NOT EXISTS (SELECT 1 FROM covers k WHERE k.album_id = $2 AND k.blob_sha256 = c.blob_sha256
                                                    AND k.trashed_at IS NULL)
@@ -306,6 +306,7 @@ pub(crate) async fn copy_if_new(conn: &mut PgConnection, cover_id: Uuid, album_i
         width: cover.width,
         height: cover.height,
         source: "copied",
+        description: cover.description.as_deref(),
     };
     Ok(Some(super::covers::add(conn, CoverOwner::Album(album_id), &new).await?))
 }

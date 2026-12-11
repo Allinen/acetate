@@ -39,6 +39,12 @@ pub struct NewCover<'a> {
     pub height: Option<i32>,
     /// "upload", "copied", "embedded".
     pub source: &'a str,
+    /// Optional note on the cover (e.g. "unofficial cover", "scrapped version").
+    pub description: Option<&'a str>,
+}
+
+fn clean_description(description: Option<&str>) -> Option<&str> {
+    description.map(str::trim).filter(|s| !s.is_empty())
 }
 
 /// Adds a cover after the owner's existing ones. Fails with NotFound if the owner isn't
@@ -79,12 +85,13 @@ pub async fn add(conn: &mut PgConnection, owner: CoverOwner, cover: &NewCover<'_
         return Err(EditRejected::Invalid("it has that image as a cover already".to_string()).into());
     }
 
+    let description = clean_description(cover.description);
     Ok(sqlx::query_scalar!(
         r#"
-        INSERT INTO covers (track_id, album_id, blob_sha256, mime, width, height, source, position)
-        VALUES ($1, $2, $3, $4, $5, $6, $7,
+        INSERT INTO covers (track_id, album_id, blob_sha256, mime, width, height, source, description, position)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
                 (SELECT COALESCE(max(position) + 1, 0) FROM covers
-                 WHERE (track_id = $8 OR album_id = $8) AND trashed_at IS NULL))
+                 WHERE (track_id = $9 OR album_id = $9) AND trashed_at IS NULL))
         RETURNING id
         "#,
         track_id,
@@ -94,6 +101,7 @@ pub async fn add(conn: &mut PgConnection, owner: CoverOwner, cover: &NewCover<'_
         cover.width,
         cover.height,
         cover.source,
+        description,
         owner.id(),
     )
     .fetch_one(&mut *conn)
@@ -103,8 +111,19 @@ pub async fn add(conn: &mut PgConnection, owner: CoverOwner, cover: &NewCover<'_
 /// Adds a copy of a cover (same image, same blob) to `owner`, e.g. a track's cover to its
 /// album. The cover must be visible and not in the trash.
 pub async fn copy(conn: &mut PgConnection, owner: CoverOwner, cover_id: Uuid) -> anyhow::Result<Uuid> {
+    copy_with_description(conn, owner, cover_id, None).await
+}
+
+/// Like `copy`, optionally overriding the copied cover's description (if `description` is
+/// `None`, the source cover's description is kept).
+pub async fn copy_with_description(
+    conn: &mut PgConnection,
+    owner: CoverOwner,
+    cover_id: Uuid,
+    description: Option<&str>,
+) -> anyhow::Result<Uuid> {
     let Some(from) = sqlx::query!(
-        "SELECT blob_sha256, mime, width, height FROM covers WHERE id = $1 AND trashed_at IS NULL",
+        "SELECT blob_sha256, mime, width, height, description FROM covers WHERE id = $1 AND trashed_at IS NULL",
         cover_id
     )
     .fetch_optional(&mut *conn)
@@ -118,6 +137,7 @@ pub async fn copy(conn: &mut PgConnection, owner: CoverOwner, cover_id: Uuid) ->
         width: from.width,
         height: from.height,
         source: "copied",
+        description: description.or(from.description.as_deref()),
     };
     add(conn, owner, &cover).await
 }
@@ -167,6 +187,23 @@ pub async fn trash(conn: &mut PgConnection, cover_id: Uuid) -> sqlx::Result<bool
         WHERE id = $1 AND trashed_at IS NULL
         "#,
         cover_id
+    )
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Sets or clears a cover's optional description. False if there's no such live cover.
+pub async fn set_description(
+    conn: &mut PgConnection,
+    cover_id: Uuid,
+    description: Option<&str>,
+) -> sqlx::Result<bool> {
+    let cleaned = clean_description(description);
+    let result = sqlx::query!(
+        "UPDATE covers SET description = $2 WHERE id = $1 AND trashed_at IS NULL",
+        cover_id,
+        cleaned,
     )
     .execute(conn)
     .await?;
@@ -236,7 +273,12 @@ pub async fn stage(conn: &mut PgConnection, blob_sha256: &str, mime: Option<&str
 }
 
 /// A new cover of `owner` from an image the user staged (NotFound: they didn't).
-pub async fn add_staged(conn: &mut PgConnection, owner: CoverOwner, blob_sha256: &str) -> anyhow::Result<Uuid> {
+pub async fn add_staged(
+    conn: &mut PgConnection,
+    owner: CoverOwner,
+    blob_sha256: &str,
+    description: Option<&str>,
+) -> anyhow::Result<Uuid> {
     let Some(staged) = sqlx::query!(
         "SELECT mime, width, height FROM staged_covers WHERE blob_sha256 = $1
          ORDER BY (user_id = current_app_user()) DESC LIMIT 1",
@@ -253,6 +295,7 @@ pub async fn add_staged(conn: &mut PgConnection, owner: CoverOwner, blob_sha256:
         width: staged.width,
         height: staged.height,
         source: "upload",
+        description,
     };
     add(conn, owner, &cover).await
 }

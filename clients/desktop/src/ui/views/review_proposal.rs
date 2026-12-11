@@ -103,6 +103,12 @@ impl Proposals {
         }
         for cover in related.get("covers").and_then(|c| c.as_array()).into_iter().flatten() {
             let main = if cover.get("main").and_then(|m| m.as_bool()) == Some(true) { " (main)" } else { "" };
+            let desc = cover
+                .get("description")
+                .and_then(|d| d.as_str())
+                .map(str::trim)
+                .filter(|d| !d.is_empty());
+            let note = desc.map(|d| format!(" — {d}")).unwrap_or_default();
             if let Some(sha) = cover.get("staged").and_then(|s| s.as_str()) {
                 ui.horizontal(|ui| {
                     if let Some(key) = crate::catalog::model::CoverKey::from_hex(sha) {
@@ -114,10 +120,10 @@ impl Proposals {
                             shell.open_original(&ctx, c);
                         }
                     }
-                    ui.label(RichText::new(format!("Cover{main}")).color(P.muted).small());
+                    ui.label(RichText::new(format!("Cover{main}{note}")).color(P.muted).small());
                 });
             } else if let Some(copy_of) = cover.get("copy_of").and_then(|c| c.as_str()) {
-                ui.label(RichText::new(format!("Copy cover {copy_of}{main}")).color(P.muted).small());
+                ui.label(RichText::new(format!("Copy cover {copy_of}{main}{note}")).color(P.muted).small());
             }
         }
         for album in related.get("albums").and_then(|a| a.as_array()).into_iter().flatten() {

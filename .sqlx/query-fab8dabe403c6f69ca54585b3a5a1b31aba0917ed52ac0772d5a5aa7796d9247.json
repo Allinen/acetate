@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT blob_sha256, mime, width, height FROM covers c\n        WHERE id = $1\n          AND NOT EXISTS (SELECT 1 FROM covers k WHERE k.album_id = $2 AND k.blob_sha256 = c.blob_sha256\n                                                   AND k.trashed_at IS NULL)\n        ",
+  "query": "\n        SELECT blob_sha256, mime, width, height, description FROM covers c\n        WHERE id = $1\n          AND NOT EXISTS (SELECT 1 FROM covers k WHERE k.album_id = $2 AND k.blob_sha256 = c.blob_sha256\n                                                   AND k.trashed_at IS NULL)\n        ",
   "describe": {
     "columns": [
       {
@@ -46,6 +46,17 @@
             "name": "height"
           }
         }
+      },
+      {
+        "ordinal": 4,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "covers",
+            "name": "description"
+          }
+        }
       }
     ],
     "parameters": {
@@ -58,8 +69,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "13be94a12a2db6901621fd63389d66f048ccc238e4c3b38d56ebdbd867c730f0"
+  "hash": "fab8dabe403c6f69ca54585b3a5a1b31aba0917ed52ac0772d5a5aa7796d9247"
 }

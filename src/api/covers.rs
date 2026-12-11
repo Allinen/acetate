@@ -80,6 +80,7 @@ async fn upload(
         width: image.width,
         height: image.height,
         source: "upload",
+        description: None,
     };
     let id = db::covers::add(&mut tx, owner, &cover).await?;
     tx.commit().await?;
@@ -116,17 +117,19 @@ pub async fn stage(State(state): State<AppState>, user: CurrentUser, mut multipa
 #[derive(Debug, Deserialize)]
 pub struct CopyCover {
     cover_id: Uuid,
+    #[serde(default)]
+    description: Option<String>,
 }
 
-/// `POST /api/tracks/{id}/covers/copy`, JSON `{"cover_id": "..."}`: adds a copy of
-/// another cover (same image) to this track.
+/// `POST /api/tracks/{id}/covers/copy`, JSON `{"cover_id": "...", "description": "..."}`:
+/// adds a copy of another cover (same image) to this track.
 pub async fn copy_to_track(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
     Json(body): Json<CopyCover>,
 ) -> Result<Json<AddedCover>, AppError> {
-    copy(state, user, CoverOwner::Track(id), body.cover_id).await
+    copy(state, user, CoverOwner::Track(id), body.cover_id, body.description.as_deref()).await
 }
 
 /// `POST /api/albums/{id}/covers/copy`, e.g. to use one of its tracks' covers.
@@ -136,12 +139,18 @@ pub async fn copy_to_album(
     Path(id): Path<Uuid>,
     Json(body): Json<CopyCover>,
 ) -> Result<Json<AddedCover>, AppError> {
-    copy(state, user, CoverOwner::Album(id), body.cover_id).await
+    copy(state, user, CoverOwner::Album(id), body.cover_id, body.description.as_deref()).await
 }
 
-async fn copy(state: AppState, user: CurrentUser, owner: CoverOwner, cover_id: Uuid) -> Result<Json<AddedCover>, AppError> {
+async fn copy(
+    state: AppState,
+    user: CurrentUser,
+    owner: CoverOwner,
+    cover_id: Uuid,
+    description: Option<&str>,
+) -> Result<Json<AddedCover>, AppError> {
     let mut tx = state.db(&user).await?;
-    let id = db::covers::copy(&mut tx, owner, cover_id).await?;
+    let id = db::covers::copy_with_description(&mut tx, owner, cover_id, description).await?;
     tx.commit().await?;
     Ok(Json(AddedCover { id }))
 }
@@ -175,6 +184,28 @@ pub async fn order_album(
 async fn order(state: AppState, user: CurrentUser, owner: CoverOwner, ids: &[Uuid]) -> Result<Json<serde_json::Value>, AppError> {
     let mut tx = state.db(&user).await?;
     db::covers::set_order(&mut tx, owner, ids).await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateCover {
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// `PATCH /api/covers/{id}`, JSON `{"description": "..."}`: sets or clears a cover's
+/// optional description (empty string clears it).
+pub async fn update(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<UpdateCover>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut tx = state.db(&user).await?;
+    if !db::covers::set_description(&mut tx, id, body.description.as_deref()).await? {
+        return Err(AppError::NotFound);
+    }
     tx.commit().await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }

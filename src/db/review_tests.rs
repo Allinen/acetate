@@ -29,7 +29,7 @@ async fn add_cover(lib: &Library, owner: CoverOwner) -> anyhow::Result<Uuid> {
     let dir = tempfile::tempdir()?;
     let sha = BlobStore::open(dir.path())?.put_bytes(Uuid::now_v7().as_bytes()).await?;
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
-    let cover = NewCover { blob_sha256: &sha, mime: None, width: None, height: None, source: "upload" };
+    let cover = NewCover { blob_sha256: &sha, mime: None, width: None, height: None, source: "upload", description: None };
     let id = db::covers::add(&mut tx, owner, &cover).await?;
     tx.commit().await?;
     Ok(id)

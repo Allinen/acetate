@@ -102,7 +102,7 @@ async fn covers_purge_only_when_nothing_uses_the_blob(_: PgPoolOptions, connect:
 
     // A cover on V, copied to the album: two covers, one blob.
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
-    let cover = NewCover { blob_sha256: &sha, mime: None, width: None, height: None, source: "upload" };
+    let cover = NewCover { blob_sha256: &sha, mime: None, width: None, height: None, source: "upload", description: None };
     let on_track = db::covers::add(&mut tx, CoverOwner::Track(lib.v), &cover).await?;
     let on_album = db::covers::copy(&mut tx, CoverOwner::Album(lib.album), on_track).await?;
     assert!(db::covers::trash(&mut tx, on_track).await?);
@@ -242,7 +242,7 @@ async fn trash_respects_visibility(_: PgPoolOptions, connect: PgConnectOptions) 
 
     // A trashed cover of H, the track carol can't see.
     let mut tx = db::begin(&lib.owner, None).await?;
-    let cover = NewCover { blob_sha256: &"a".repeat(64), mime: None, width: None, height: None, source: "upload" };
+    let cover = NewCover { blob_sha256: &"a".repeat(64), mime: None, width: None, height: None, source: "upload", description: None };
     let h_cover = db::covers::add(&mut tx, CoverOwner::Track(lib.h), &cover).await?;
     db::covers::trash(&mut tx, h_cover).await?;
     tx.commit().await?;
@@ -274,7 +274,7 @@ async fn trash_respects_visibility(_: PgPoolOptions, connect: PgConnectOptions) 
 async fn album_cover_goes_on_its_tracks_once(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     let lib = setup(connect).await?;
     let sha = "b".repeat(64);
-    let cover = NewCover { blob_sha256: &sha, mime: None, width: None, height: None, source: "upload" };
+    let cover = NewCover { blob_sha256: &sha, mime: None, width: None, height: None, source: "upload", description: None };
 
     // carol can see V but not H (both on the album).
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
@@ -300,7 +300,7 @@ async fn album_cover_goes_on_its_tracks_once(_: PgPoolOptions, connect: PgConnec
 #[sqlx::test]
 async fn an_image_is_a_cover_once_per_owner(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     let lib = setup(connect).await?;
-    let cover = NewCover { blob_sha256: &"b".repeat(64), mime: None, width: None, height: None, source: "upload" };
+    let cover = NewCover { blob_sha256: &"b".repeat(64), mime: None, width: None, height: None, source: "upload", description: None };
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
     let first = db::covers::add(&mut tx, CoverOwner::Track(lib.v), &cover).await?;
     let err = db::covers::add(&mut tx, CoverOwner::Track(lib.v), &cover).await.unwrap_err();

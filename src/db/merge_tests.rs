@@ -59,7 +59,7 @@ async fn make_duplicate(lib: &Library) -> anyhow::Result<Dupe> {
     db::revisions::write_external(&mut tx, d, None, &facts, Source::Edit, "").await?;
 
     // Covers, lyrics, sources.
-    let cover = |sha: &'static str| NewCover { blob_sha256: sha, mime: None, width: None, height: None, source: "upload" };
+    let cover = |sha: &'static str| NewCover { blob_sha256: sha, mime: None, width: None, height: None, source: "upload", description: None };
     let v_cover = db::covers::add(&mut tx, CoverOwner::Track(lib.v), &cover("1111111111111111111111111111111111111111111111111111111111111111")).await?;
     let d_cover = db::covers::add(&mut tx, CoverOwner::Track(d), &cover("2222222222222222222222222222222222222222222222222222222222222222")).await?;
     let lyrics = LyricsData { body: "la la la".into(), ..Default::default() };

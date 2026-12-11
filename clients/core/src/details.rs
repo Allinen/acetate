@@ -436,6 +436,8 @@ pub struct Cover {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub source: String,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

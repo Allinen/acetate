@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE covers SET description = $2 WHERE id = $1 AND trashed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "60a0c538b5dedb6a44126ad66e43fe4262391ce735b6c3a2df36f581239d1446"
+}

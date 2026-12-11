@@ -51,7 +51,7 @@ mod users;
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router, middleware};
 use serde_json::json;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -371,7 +371,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/images/{hash}", require(&[Browse], get(media::image)))
         .route(
             "/api/covers/{id}",
-            require(&[Browse], get(media::cover)).merge(require(&[EditMetadata], delete(covers::trash))),
+            require(&[Browse], get(media::cover))
+                .merge(require(&[EditMetadata], patch(covers::update).delete(covers::trash))),
         )
         .route(
             "/api/albums",

@@ -38,7 +38,7 @@ async fn totals_say_whats_stored_per_volume(_: PgPoolOptions, connect: PgConnect
     let store = BlobStore::open(dir.path())?;
     let cover = store.put_bytes(b"an image").await?;
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
-    db::covers::add(&mut tx, CoverOwner::Track(lib.v), &NewCover { blob_sha256: &cover, mime: None, width: None, height: None, source: "upload" }).await?;
+    db::covers::add(&mut tx, CoverOwner::Track(lib.v), &NewCover { blob_sha256: &cover, mime: None, width: None, height: None, source: "upload", description: None }).await?;
     tx.commit().await?;
     let v_sha: String = sqlx::query_scalar("SELECT f.sha256 FROM tracks t JOIN files f ON f.id = t.file_id WHERE t.id = $1").bind(lib.v).fetch_one(&lib.owner).await?;
     let mut tx = db::begin(&lib.owner, None).await?;

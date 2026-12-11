@@ -20,7 +20,7 @@ fn on(album_id: Uuid, track_number: Option<i16>) -> AlbumMembership {
 }
 
 fn cover(sha: &str) -> NewCover<'_> {
-    NewCover { blob_sha256: sha, mime: None, width: None, height: None, source: "upload" }
+    NewCover { blob_sha256: sha, mime: None, width: None, height: None, source: "upload", description: None }
 }
 
 const SAME_IMAGE: &str = "4444444444444444444444444444444444444444444444444444444444444444";

@@ -1356,6 +1356,7 @@ async fn create_track_rows(
             width: cover.width,
             height: cover.height,
             source: cover.source,
+            description: None,
         };
         db::ingest::insert_track_cover(conn, track_id, &new, position as i16).await?;
     }

@@ -359,18 +359,18 @@ async fn covers_are_staged_copied_ordered_and_trashed_with_the_track(_: PgPoolOp
     stage(&lib, lib.bob, &pasted).await?;
 
     // A pasted image as the main cover, then a copy of V's.
-    let new = covers_edit(lib.o, vec![], vec![CoverItem::Staged { staged: pasted.clone() }, CoverItem::Copy { copy_of: v_cover }]);
+    let new = covers_edit(lib.o, vec![], vec![CoverItem::Staged { staged: pasted.clone(), description: None }, CoverItem::Copy { copy_of: v_cover, description: None }]);
     let preview = run(&lib, lib.bob, &edit(vec![new]), false).await?;
     assert!(preview.tracks[0].error.is_none(), "{:?}", preview.tracks[0].error);
     assert!(!preview.tracks[0].flags.contains(&"missing_cover".to_string()), "{:?}", preview.tracks[0].flags);
     assert!(covers_of(&lib, lib.o).await?.is_empty(), "a preview keeps nothing");
-    let new = covers_edit(lib.o, vec![], vec![CoverItem::Staged { staged: pasted.clone() }, CoverItem::Copy { copy_of: v_cover }]);
+    let new = covers_edit(lib.o, vec![], vec![CoverItem::Staged { staged: pasted.clone(), description: None }, CoverItem::Copy { copy_of: v_cover, description: None }]);
     run(&lib, lib.bob, &edit(vec![new]), true).await?;
     let covers = covers_of(&lib, lib.o).await?;
     assert_eq!(covers.iter().map(|c| c.1.clone()).collect::<Vec<_>>(), [pasted.clone(), on_v.clone()]);
 
     // Someone else's staged image isn't Carol's to use.
-    let carols = covers_edit(lib.o, covers.iter().map(|c| c.0).collect(), vec![CoverItem::Staged { staged: pasted.clone() }]);
+    let carols = covers_edit(lib.o, covers.iter().map(|c| c.0).collect(), vec![CoverItem::Staged { staged: pasted.clone(), description: None }]);
     assert!(run(&lib, lib.carol, &edit(vec![carols]), false).await?.tracks[0].error.is_some());
 
     // From covers it no longer has: stale, nothing written (its title neither).
@@ -408,7 +408,7 @@ async fn new_covers_go_along_to_albums_its_alone_on(_: PgPoolOptions, connect: P
     stage(&lib, lib.bob, &main).await?;
     stage(&lib, lib.bob, &second).await?;
 
-    let new = covers_edit(lib.o, vec![], vec![CoverItem::Staged { staged: main.clone() }, CoverItem::Staged { staged: second.clone() }]);
+    let new = covers_edit(lib.o, vec![], vec![CoverItem::Staged { staged: main.clone(), description: None }, CoverItem::Staged { staged: second.clone(), description: None }]);
     let edited = run(&lib, lib.bob, &edit(vec![new]), true).await?;
     let along = &edited.tracks[0].along;
     assert_eq!(along.iter().map(|a| (a.album_id, a.covers)).collect::<Vec<_>>(), [(ep, 2)]);
@@ -417,7 +417,7 @@ async fn new_covers_go_along_to_albums_its_alone_on(_: PgPoolOptions, connect: P
     assert_eq!(blobs, [main.clone(), old, second.clone()]);
 
     // Album A has two tracks to Bob: V's new cover stays V's.
-    let v = covers_edit(lib.v, vec![], vec![CoverItem::Staged { staged: main.clone() }]);
+    let v = covers_edit(lib.v, vec![], vec![CoverItem::Staged { staged: main.clone(), description: None }]);
     assert!(run(&lib, lib.bob, &edit(vec![v]), true).await?.tracks[0].along.is_empty());
     assert!(covers_of(&lib, lib.album).await?.is_empty());
     Ok(())
@@ -524,7 +524,7 @@ async fn a_single_of_its_own_as_the_edit_leaves_the_track(_: PgPoolOptions, conn
     let image = "f".repeat(64);
     stage(&lib, lib.bob, &image).await?;
     let mut change = meta_edit(&mut conn, lib.v, |m| m.title = "Song V (Edit)".into()).await?;
-    change.covers = Some(CoversEdit { base: vec![], covers: vec![CoverItem::Staged { staged: image.clone() }] });
+    change.covers = Some(CoversEdit { base: vec![], covers: vec![CoverItem::Staged { staged: image.clone(), description: None }] });
     change.single = true;
 
     let preview = run(&lib, lib.bob, &edit(vec![change]), false).await?;
@@ -533,7 +533,7 @@ async fn a_single_of_its_own_as_the_edit_leaves_the_track(_: PgPoolOptions, conn
     assert_eq!(singles().await?, 0, "a preview keeps nothing");
 
     let mut change = meta_edit(&mut conn, lib.v, |m| m.title = "Song V (Edit)".into()).await?;
-    change.covers = Some(CoversEdit { base: vec![], covers: vec![CoverItem::Staged { staged: image.clone() }] });
+    change.covers = Some(CoversEdit { base: vec![], covers: vec![CoverItem::Staged { staged: image.clone(), description: None }] });
     change.single = true;
     let edited = run(&lib, lib.bob, &edit(vec![change]), true).await?;
     let single = edited.tracks[0].single.expect("made");
@@ -1123,7 +1123,7 @@ async fn cover_proposals_cross_user_rls_and_adopt(_: PgPoolOptions, connect: PgC
     let proposal: Proposal = serde_json::from_value(json!({
         "key": "cover:main",
         "agent": "covers",
-        "covers": [{ "staged": sha, "main": true }],
+        "covers": [{ "staged": sha, "main": true, "description": "  unofficial cover  " }],
     }))?;
     assert!(db::review::propose(&mut tx, lib.o, &proposal).await?);
     let flag: Uuid = sqlx::query_scalar("SELECT id FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND resolved_at IS NULL")
@@ -1140,11 +1140,16 @@ async fn cover_proposals_cross_user_rls_and_adopt(_: PgPoolOptions, connect: PgC
     assert!(edited.tracks[0].error.is_none(), "{:?}", edited.tracks[0].error);
     tx.commit().await?;
 
-    let covers: Vec<String> = sqlx::query_scalar("SELECT blob_sha256 FROM covers WHERE track_id = $1 AND trashed_at IS NULL ORDER BY position")
-        .bind(lib.o)
-        .fetch_all(&lib.owner)
-        .await?;
-    assert_eq!(covers, [sha]);
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let covers = db::tracks::covers_of(&mut tx, lib.o).await?;
+    assert_eq!(covers.len(), 1);
+    assert_eq!(covers[0].blob_sha256, sha);
+    assert_eq!(covers[0].description.as_deref(), Some("unofficial cover"));
+    assert!(db::covers::set_description(&mut tx, covers[0].id, Some("scrapped version")).await?);
+    assert_eq!(db::tracks::covers_of(&mut tx, lib.o).await?[0].description.as_deref(), Some("scrapped version"));
+    assert!(db::covers::set_description(&mut tx, covers[0].id, Some("   ")).await?);
+    assert_eq!(db::tracks::covers_of(&mut tx, lib.o).await?[0].description, None);
+    tx.commit().await?;
 
     // Proposing the same cover again is refused.
     let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;

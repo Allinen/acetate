@@ -565,6 +565,7 @@ pub async fn add_album_covers(
             width: image.width,
             height: image.height,
             source: "import",
+            description: None,
         };
         db::blobs::register(conn, sha256, volume, Some(image.size)).await?;
         db::covers::add(conn, CoverOwner::Album(album_id), &cover).await?;

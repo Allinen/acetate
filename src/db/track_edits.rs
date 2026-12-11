@@ -202,9 +202,17 @@ pub enum CoverItem {
     /// One it has.
     Kept { id: Uuid },
     /// A copy of another cover the user can see (a track's or an album's): the same image.
-    Copy { copy_of: Uuid },
+    Copy {
+        copy_of: Uuid,
+        #[serde(default)]
+        description: Option<String>,
+    },
     /// An image the user staged (by its hash).
-    Staged { staged: String },
+    Staged {
+        staged: String,
+        #[serde(default)]
+        description: Option<String>,
+    },
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -656,8 +664,12 @@ async fn write_covers(conn: &mut PgConnection, track: Uuid, edit: &CoversEdit) -
     for (n, item) in edit.covers.iter().enumerate() {
         let id = match item {
             CoverItem::Kept { id } => *id,
-            CoverItem::Copy { copy_of } => covers::copy(conn, owner, *copy_of).await?,
-            CoverItem::Staged { staged } => covers::add_staged(conn, owner, staged).await?,
+            CoverItem::Copy { copy_of, description } => {
+                covers::copy_with_description(conn, owner, *copy_of, description.as_deref()).await?
+            }
+            CoverItem::Staged { staged, description } => {
+                covers::add_staged(conn, owner, staged, description.as_deref()).await?
+            }
         };
         if !matches!(item, CoverItem::Kept { .. }) {
             new.push((id, n == 0));
@@ -820,7 +832,7 @@ mod tests {
         let covers = edit.tracks[1].covers.as_ref().unwrap();
         assert_eq!(
             covers.covers,
-            [CoverItem::Staged { staged: "ab".into() }, CoverItem::Kept { id: Uuid::from_u128(6) }, CoverItem::Copy { copy_of: Uuid::from_u128(7) }]
+            [CoverItem::Staged { staged: "ab".into(), description: None }, CoverItem::Kept { id: Uuid::from_u128(6) }, CoverItem::Copy { copy_of: Uuid::from_u128(7), description: None }]
         );
         let sources = edit.tracks[1].sources.as_ref().unwrap();
         assert_eq!((sources.add[0].id, sources.trash.clone(), sources.origin), (Some(Uuid::from_u128(10)), vec![Uuid::from_u128(11)], Some(Uuid::from_u128(10))));

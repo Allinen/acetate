@@ -557,25 +557,34 @@ impl TrackPage {
             let set = self.set(Reveal::Merges);
             folds.push((Reveal::Merges, section_set(ui, "Merged into this track", true, set, |ui| self.merges(ui, shell, d))));
         }
-        if d.covers.len() > 1 {
+        if d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some()) {
             let shown = section_set(ui, &format!("Covers ({})", d.covers.len()), false, self.set(Reveal::Covers), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for c in &d.covers {
-                        let (rect, response) = ui.allocate_exact_size(Vec2::splat(140.0), Sense::click());
-                        shell.cover(ui, c.cover(), c.id, rect, 8, 0.2);
-                        let size = match (c.width, c.height) {
-                            (Some(w), Some(h)) => format!("{w}×{h} · {}", c.source),
-                            _ => c.source.clone(),
-                        };
-                        if let Some(cover) = c.cover() {
-                            shell.cover_menu(&response, cover);
-                        }
-                        let response = response.on_hover_cursor(egui::CursorIcon::ZoomIn).on_hover_text(format!("{size} · click: the original · right-click: copy it"));
-                        if response.clicked()
-                            && let Some(cover) = c.cover()
-                        {
-                            shell.open_original(ui.ctx(), cover);
-                        }
+                        ui.vertical(|ui| {
+                            let (rect, response) = ui.allocate_exact_size(Vec2::splat(140.0), Sense::click());
+                            shell.cover(ui, c.cover(), c.id, rect, 8, 0.2);
+                            let size = match (c.width, c.height) {
+                                (Some(w), Some(h)) => format!("{w}×{h} · {}", c.source),
+                                _ => c.source.clone(),
+                            };
+                            let tip = match c.description.as_deref() {
+                                Some(desc) => format!("{desc} · {size} · click: the original · right-click: copy it"),
+                                None => format!("{size} · click: the original · right-click: copy it"),
+                            };
+                            if let Some(cover) = c.cover() {
+                                shell.cover_menu(&response, cover);
+                            }
+                            let response = response.on_hover_cursor(egui::CursorIcon::ZoomIn).on_hover_text(tip);
+                            if response.clicked()
+                                && let Some(cover) = c.cover()
+                            {
+                                shell.open_original(ui.ctx(), cover);
+                            }
+                            if let Some(desc) = c.description.as_deref() {
+                                ui.add_sized([140.0, 0.0], egui::Label::new(RichText::new(desc).color(P.muted).small()).wrap());
+                            }
+                        });
                     }
                 });
             });
@@ -982,7 +991,7 @@ fn sections(shell: &Shell, d: &TrackDetail) -> Vec<Reveal> {
         (Reveal::Versions, d.variants.len() > 1),
         (Reveal::Sources, !d.sources.is_empty()),
         (Reveal::Merges, edit && !d.merges.is_empty()),
-        (Reveal::Covers, d.covers.len() > 1),
+        (Reveal::Covers, d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some())),
         (Reveal::Tags, d.file.embedded_tags.as_object().is_some_and(|t| !t.is_empty())),
         (Reveal::History, d.revisions.as_ref().is_some_and(|r| !r.is_empty())),
     ]

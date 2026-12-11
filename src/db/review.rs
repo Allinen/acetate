@@ -552,6 +552,8 @@ pub struct ProposedCover {
     pub copy_of: Option<Uuid>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub main: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1156,7 +1158,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
                     .fetch_optional(&mut *conn)
                     .await?
                     .ok_or(EditRejected::NotFound("staged image"))?;
-                    (found, CoverItem::Staged { staged: sha.clone() })
+                    (found, CoverItem::Staged { staged: sha.clone(), description: cover.description.clone() })
                 }
                 (None, Some(cover_id)) => {
                     let found = sqlx::query_scalar!(
@@ -1166,7 +1168,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
                     .fetch_optional(&mut *conn)
                     .await?
                     .ok_or(EditRejected::NotFound("cover"))?;
-                    (found, CoverItem::Copy { copy_of: cover_id })
+                    (found, CoverItem::Copy { copy_of: cover_id, description: cover.description.clone() })
                 }
                 _ => return Err(EditRejected::Invalid("each cover needs either `staged` or `copy_of`".into()).into()),
             };

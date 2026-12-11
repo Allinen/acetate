@@ -1,21 +1,10 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, blob_sha256, mime, width, height, position, source\n        FROM covers\n        WHERE (track_id = $1 OR album_id = $1) AND trashed_at IS NULL\n        ORDER BY position, id\n        ",
+  "query": "SELECT blob_sha256, mime, width, height, description FROM covers WHERE id = $1 AND trashed_at IS NULL",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
-        "type_info": "Uuid",
-        "origin": {
-          "Table": {
-            "table": "covers",
-            "name": "id"
-          }
-        }
-      },
-      {
-        "ordinal": 1,
         "name": "blob_sha256",
         "type_info": "Text",
         "origin": {
@@ -26,7 +15,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 1,
         "name": "mime",
         "type_info": "Text",
         "origin": {
@@ -37,7 +26,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 2,
         "name": "width",
         "type_info": "Int4",
         "origin": {
@@ -48,7 +37,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 3,
         "name": "height",
         "type_info": "Int4",
         "origin": {
@@ -59,24 +48,13 @@
         }
       },
       {
-        "ordinal": 5,
-        "name": "position",
-        "type_info": "Int2",
-        "origin": {
-          "Table": {
-            "table": "covers",
-            "name": "position"
-          }
-        }
-      },
-      {
-        "ordinal": 6,
-        "name": "source",
+        "ordinal": 4,
+        "name": "description",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "covers",
-            "name": "source"
+            "name": "description"
           }
         }
       }
@@ -88,13 +66,11 @@
     },
     "nullable": [
       false,
-      false,
       true,
       true,
       true,
-      false,
-      false
+      true
     ]
   },
-  "hash": "cc70c982034dd4127d5b63721d917431b083b5c912f0ecebccd9a4f463d76d77"
+  "hash": "79749c8918fc38ec96a0e03ebc4ee4eb7bf672c5a7b1040fee5720893dfaf318"
 }
