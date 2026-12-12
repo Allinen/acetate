@@ -39,8 +39,7 @@ empty line, closes the palette.
   the track that just ended. All of this can be changed in **Settings → Sound → Play order**
   (start over always, or stop; shuffle fully at random, where a track can come up twice before
   another comes once; keep the same shuffled order every round). It's kept per device.
-- `Shift+S` stars what's playing. In a list, `s` stars the selected track and `+`/`−` change
-  its rating by half a star.
+- `Shift+S` stars what's playing, and `+`/`−` change its rating by half a star. In a list, `s` stars the selected track.
 - `q` queues the selected track at the end; `Shift+Q` queues it first.
 - `p` adds to a playlist (typing a new name offers to create it); `Shift+P` takes it out of one
   (a list of your playlists that have it to choose from).
@@ -54,8 +53,7 @@ here, `i` for a track's page, and `/` to [filter](searching.md) the list.
 In a track list, mark several tracks to do something to all of them: `x` or `Ctrl+click`
 marks one, `Shift+click` (or `Shift+↑`/`↓`) marks everything from the track the cursor is on,
 `Ctrl+A` marks all shown, `Esc` clears. While tracks are marked, `s` stars them all (or
-unstars them, if all were starred), `+`/`−` rate them, `p` adds them to a playlist, and `q`
-queues them (`Shift+Q`: first). With the `edit_metadata` permission, `Ctrl+E` edits them
+unstars them, if all were starred), `p` adds them to a playlist, and `q` queues them (`Shift+Q`: first). With the `edit_metadata` permission, `Ctrl+E` edits them
 together; [edit mode](editing/README.md) adds merging and the other editing tools.
 
 ## Playlists

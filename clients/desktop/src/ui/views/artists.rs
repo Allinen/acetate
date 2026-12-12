@@ -72,9 +72,6 @@ impl Artists {
             if moved.star {
                 shell.act(Action::ToggleStar(Kind::Artist, id));
             }
-            if moved.rate_by != 0 {
-                shell.act(Action::RateBy(Kind::Artist, id, moved.rate_by));
-            }
             if let Some(next) = moved.queue {
                 shell.act(Action::Enqueue { tracks: catalog.artist_tracks(id).to_vec(), next });
             }

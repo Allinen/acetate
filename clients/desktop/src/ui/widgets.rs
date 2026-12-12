@@ -258,8 +258,6 @@ pub struct Moved {
     pub play: bool,
     /// `s`: star (or unstar) the selected one.
     pub star: bool,
-    /// `+` / `-`: rate it half a star up or down.
-    pub rate_by: i16,
     /// `p`: add it to a playlist.
     pub add: bool,
     /// Shift+P: take it out of a playlist.
@@ -272,7 +270,7 @@ pub struct Moved {
 
 /// Moves `selected` through `len` items laid out in `columns` (1 for a list) with the
 /// arrow keys or hjkl, Page Up/Down and Home/End; also reads the keys for the selected
-/// item (Enter, `s` star, `+`/`-` rate, `p` add to a playlist, Shift+P take out of one, `q`/Shift+Q queue). Does nothing while a text field has
+/// item (Enter, `s` star, `p` add to a playlist, Shift+P take out of one, `q`/Shift+Q queue). Does nothing while a text field has
 /// the keyboard, or with Ctrl/Alt held (those keys belong to playback and navigation).
 pub fn move_selection(ctx: &egui::Context, selected: &mut usize, len: usize, columns: usize, page: usize) -> Moved {
     let mut out = Moved::default();
@@ -331,11 +329,6 @@ pub fn move_selection(ctx: &egui::Context, selected: &mut usize, len: usize, col
     }
     if key(Key::Q) {
         out.queue = Some(modifiers.shift);
-    }
-    if key(Key::Plus) || key(Key::Equals) {
-        out.rate_by = 1;
-    } else if key(Key::Minus) {
-        out.rate_by = -1;
     }
     out
 }

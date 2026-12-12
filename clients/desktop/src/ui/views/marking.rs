@@ -357,19 +357,6 @@ impl Marking {
         }
     }
 
-    /// The marked tracks rated half a star up (or down, `by` -1).
-    pub fn rate_by(&self, shell: &mut Shell, by: i16) {
-        let tracks = self.tracks();
-        if tracks.len() > MANY {
-            let text = format!("Rating is for up to {} tracks at once ({} marked).", thousands(MANY), thousands(tracks.len()));
-            shell.playlists.notice = Some((text, std::time::Instant::now()));
-            return;
-        }
-        for id in tracks {
-            shell.act(Action::RateBy(Kind::Track, id, by));
-        }
-    }
-
     /// The marked tracks added to a playlist (chosen in the palette), in the order shown.
     pub fn add(&self, shell: &mut Shell, len: usize, id_at: impl Fn(usize) -> Option<Key>) {
         shell.act(Action::AddToPlaylist(self.ordered(len, id_at)));

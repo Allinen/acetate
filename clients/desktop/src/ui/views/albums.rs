@@ -142,13 +142,10 @@ impl Albums {
 }
 
 /// What the keys asked for the album selected in a grid (`widgets::move_selection`):
-/// star, rate, queue, add to a playlist, Enter opens it (Shift+Enter or Ctrl+Enter plays it).
+/// star, queue, add to a playlist, Enter opens it (Shift+Enter or Ctrl+Enter plays it).
 pub fn album_keys(shell: &mut Shell, catalog: &Catalog, moved: &widgets::Moved, id: uuid::Uuid) {
     if moved.star {
         shell.act(Action::ToggleStar(Kind::Album, id));
-    }
-    if moved.rate_by != 0 {
-        shell.act(Action::RateBy(Kind::Album, id, moved.rate_by));
     }
     if let Some(next) = moved.queue {
         shell.act(Action::Enqueue { tracks: catalog.album_tracks(id).to_vec(), next });

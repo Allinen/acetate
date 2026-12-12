@@ -418,9 +418,6 @@ impl TrackTable {
             if moved.star {
                 self.marking.star(shell);
             }
-            if moved.rate_by != 0 {
-                self.marking.rate_by(shell, moved.rate_by);
-            }
             if add {
                 self.marking.add(shell, order.len(), id_at);
             }
@@ -431,9 +428,6 @@ impl TrackTable {
             let id = catalog.track_at(rows.track(row)).id();
             if moved.star {
                 shell.act(Action::ToggleStar(Kind::Track, id));
-            }
-            if moved.rate_by != 0 {
-                shell.act(Action::RateBy(Kind::Track, id, moved.rate_by));
             }
             if add {
                 shell.act(Action::AddToPlaylist(vec![id]));
