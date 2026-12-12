@@ -253,6 +253,12 @@ pub async fn ingest_staged(
         Ok(report) => {
             if !dry_run {
                 tx.commit().await?;
+                if report.status == ReportStatus::Created
+                    && let Some(track_id) = report.track_id
+                    && let Err(err) = print_and_flag_duplicates(pool, store, track_id, &sha256, &report.same_song_as).await
+                {
+                    tracing::warn!("audio duplicate check skipped for track {track_id}: {err:#}");
+                }
             }
             Ok(report)
         }
@@ -763,17 +769,88 @@ async fn new_track(
     Ok(report)
 }
 
-/// Flags a track imported with `IngestOptions::edited_after` as a possible duplicate of tracks by
-/// the same artists with a similar title, as an import does, once the edit has given its
-/// title and artists. `same_song_as`: from the import's report (already flagged as such).
-pub async fn flag_possible_duplicates(conn: &mut PgConnection, track_id: Uuid, same_song_as: &[Uuid]) -> anyhow::Result<()> {
-    // Across the whole library, like the import (see `new_track`).
-    let system = db::as_system(conn).await?;
-    let title = sqlx::query_scalar!("SELECT title FROM tracks WHERE id = $1", track_id).fetch_one(&mut *conn).await?;
-    let artist_ids = sqlx::query_scalar!("SELECT artist_id FROM track_credits WHERE track_id = $1 ORDER BY position", track_id)
-        .fetch_all(&mut *conn)
+/// Prints `sha256` (if not already current) and runs the two-stage audio duplicate check
+/// for `track_id` across the library. Also annotates any `same_song` flag raised during
+/// ingest with audio evidence when the other track's print is available.
+pub async fn print_and_flag_duplicates(
+    pool: &PgPool,
+    store: &BlobStore,
+    track_id: Uuid,
+    sha256: &str,
+    same_song_as: &[Uuid],
+) -> anyhow::Result<()> {
+    let Some(print_bytes) = db::prints::ensure_printed(pool, store, sha256).await? else {
+        return Ok(());
+    };
+    let print = acetate_audioprint::Print::from_bytes(&print_bytes)
+        .map_err(|e| anyhow::anyhow!("invalid print for {sha256}: {e}"))?;
+
+    let mut tx = db::begin(pool, None).await?;
+    let system = db::as_system(&mut tx).await?;
+    let Some(coarse) = db::prints::stored_coarse_hashes(&mut tx, sha256).await? else {
+        system.end(&mut tx).await?;
+        return Ok(());
+    };
+    db::review::flag_audio_duplicates(&mut tx, store, track_id, sha256, &print, &coarse, same_song_as).await?;
+
+    if !same_song_as.is_empty() {
+        let open_flags: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+            "SELECT id, related FROM review_flags WHERE track_id = $1 AND kind = 'possible_duplicate' AND resolved_at IS NULL",
+        )
+        .bind(track_id)
+        .fetch_all(&mut *tx)
         .await?;
-    db::review::flag_possible_duplicates(conn, track_id, &title, &artist_ids, same_song_as).await?;
+        for (flag_id, related) in open_flags {
+            db::review::annotate_open_duplicate_flag(&mut tx, store, flag_id, sha256, &related).await?;
+        }
+    }
+
+    system.end(&mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Checks `track_id` for audio duplicates inside an existing transaction (used by the
+/// ingest-problem resolver, including preview mode). Computes the print in memory from
+/// `store` if not yet indexed, without writing to disk on preview.
+pub async fn flag_possible_duplicates(
+    conn: &mut PgConnection,
+    store: &BlobStore,
+    track_id: Uuid,
+    same_song_as: &[Uuid],
+) -> anyhow::Result<()> {
+    let system = db::as_system(conn).await?;
+    let sha256: Option<String> = sqlx::query_scalar(
+        "SELECT f.sha256 FROM tracks t JOIN files f ON f.id = t.file_id WHERE t.id = $1 AND f.purged_at IS NULL",
+    )
+    .bind(track_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(sha256) = sha256 else {
+        system.end(conn).await?;
+        return Ok(());
+    };
+
+    let (print, coarse) = match (store.read_print(&sha256).await?, db::prints::stored_coarse_hashes(conn, &sha256).await?) {
+        (Some(bytes), Some(coarse)) if acetate_audioprint::Print::from_bytes(&bytes).is_ok() => {
+            (acetate_audioprint::Print::from_bytes(&bytes).unwrap(), coarse)
+        }
+        _ => {
+            let Some((_, path)) = store.find(&sha256).await else {
+                system.end(conn).await?;
+                return Ok(());
+            };
+            match tokio::task::spawn_blocking(move || acetate_audioprint::print_and_hash_file(&path)).await? {
+                Ok((print, full)) => (print, acetate_audioprint::constellation::thin_coarse(&full)),
+                Err(err) => {
+                    tracing::warn!("audioprint skipped for {sha256}: {err}");
+                    system.end(conn).await?;
+                    return Ok(());
+                }
+            }
+        }
+    };
+    db::review::flag_audio_duplicates(conn, store, track_id, &sha256, &print, &coarse, same_song_as).await?;
     system.end(conn).await?;
     Ok(())
 }
@@ -1477,12 +1554,6 @@ async fn create_track_rows(
     }
     if !same_song_as.is_empty() {
         db::review::flag_same_song(conn, track_id, &same_song_as, &same_song_reasons.join(", "))
-            .await?;
-    }
-    // With an edit to follow, on what it leaves instead (`flag_possible_duplicates`).
-    if !options.edited_after {
-        let artist_ids: Vec<Uuid> = metadata.credits.iter().map(|c| c.artist_id).collect();
-        db::review::flag_possible_duplicates(conn, track_id, &metadata.title, &artist_ids, &same_song_as)
             .await?;
     }
 

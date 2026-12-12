@@ -29,6 +29,7 @@ use tokio::io::AsyncWriteExt;
 pub struct Volume {
     pub name: String,
     blobs_dir: PathBuf,
+    prints_dir: PathBuf,
     /// Temp files for this volume: on the same filesystem, so moving a finished blob into
     /// place is an atomic rename (and reflinks work).
     tmp_dir: PathBuf,
@@ -59,14 +60,18 @@ impl BlobStore {
         let mut opened = Vec::new();
         for (name, dir) in volumes {
             let blobs_dir = dir.join("blobs");
+            let prints_dir = dir.join("prints");
             let tmp_dir = dir.join("tmp");
             std::fs::create_dir_all(&blobs_dir)
                 .with_context(|| format!("creating {}", blobs_dir.display()))?;
+            std::fs::create_dir_all(&prints_dir)
+                .with_context(|| format!("creating {}", prints_dir.display()))?;
             std::fs::create_dir_all(&tmp_dir)
                 .with_context(|| format!("creating {}", tmp_dir.display()))?;
             opened.push(Volume {
                 name: name.clone(),
                 blobs_dir,
+                prints_dir,
                 tmp_dir,
             });
         }
@@ -190,8 +195,52 @@ impl BlobStore {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                 Err(err) => return Err(err).with_context(|| format!("deleting blob {sha256}")),
             }
+            // Also remove derived audio prints if present on this volume.
+            let _ = tokio::fs::remove_file(volume.prints_dir.join(&rel)).await;
+            let _ = tokio::fs::remove_file(volume.prints_dir.join(format!("{}.pdh", rel.display()))).await;
         }
         Ok(deleted)
+    }
+
+    /// Where an audio print is stored on disk (on any volume), if present.
+    pub async fn find_print(&self, sha256: &str) -> Option<(String, PathBuf)> {
+        let rel = blob_relative_path(sha256)?;
+        for volume in &self.volumes {
+            let path = volume.prints_dir.join(&rel);
+            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                return Some((volume.name.clone(), path));
+            }
+        }
+        None
+    }
+
+    /// Reads a stored audio print's raw `APRT` bytes, or `None` if not stored yet.
+    pub async fn read_print(&self, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let Some((_, path)) = self.find_print(sha256).await else {
+            return Ok(None);
+        };
+        Ok(Some(tokio::fs::read(&path).await.with_context(|| format!("reading print {}", path.display()))?))
+    }
+
+    /// Atomically writes both the `APRT` print and `.pdh` constellation hash sidecar onto
+    /// `volume` (falling back to the default volume if `volume` is unknown).
+    pub async fn write_print(
+        &self,
+        sha256: &str,
+        volume: &str,
+        print_bytes: &[u8],
+        pdh_bytes: &[u8],
+    ) -> anyhow::Result<(String, PathBuf)> {
+        let rel = blob_relative_path(sha256).with_context(|| format!("not a sha256: {sha256}"))?;
+        let target = self.volume(volume).unwrap_or(&self.volumes[0]);
+        let print_dest = target.prints_dir.join(&rel);
+        let pdh_dest = target.prints_dir.join(format!("{}.pdh", rel.display()));
+        if let Some(parent) = print_dest.parent() {
+            tokio::fs::create_dir_all(parent).await?;
+        }
+        write_atomic(&target.tmp_dir, &print_dest, print_bytes).await?;
+        write_atomic(&target.tmp_dir, &pdh_dest, pdh_bytes).await?;
+        Ok((target.name.clone(), print_dest))
     }
 
     /// A blob's size in bytes, or None if it isn't there.
@@ -356,6 +405,18 @@ fn blob_relative_path(sha256: &str) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(&sha256[0..2]).join(&sha256[2..4]).join(sha256))
+}
+
+async fn write_atomic(tmp_dir: &Path, dest: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    let tmp = tmp_dir.join(format!("print-{}", uuid::Uuid::now_v7()));
+    tokio::fs::write(&tmp, bytes)
+        .await
+        .with_context(|| format!("writing temp file {}", tmp.display()))?;
+    if let Err(err) = tokio::fs::rename(&tmp, dest).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err).with_context(|| format!("moving print into {}", dest.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

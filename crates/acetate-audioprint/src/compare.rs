@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::print::{
     BANDS, CHROMA_BINS, ENV_HOP, Info, Print, band_edges, chroma_frame_seconds, dequantize_db, dequantize_width,
@@ -855,5 +855,131 @@ fn precise(al: &Aligned, level_a_minus_b: f64) -> Precise {
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
+}
+
+/// Concise verdict distilled from a [`Report`] for duplicate review flags and bulk merge.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AudioSummary {
+    /// One of: `"identical"`, `"same_master_partial"`, `"different_master"`, `"transformed"`, `"different"`.
+    pub verdict: String,
+    /// Short human-readable description for the Review UI.
+    pub summary: String,
+    /// Fraction of A's sounding duration covered by matched segments (0.0..=1.0).
+    pub matched_a: f64,
+    /// Fraction of B's sounding duration covered by matched segments (0.0..=1.0).
+    pub matched_b: f64,
+    pub level_b_vs_a_db: Option<f64>,
+    pub offset_s: Option<f64>,
+}
+
+impl AudioSummary {
+    pub fn is_duplicate_candidate(&self) -> bool {
+        matches!(self.verdict.as_str(), "identical" | "same_master_partial" | "different_master")
+    }
+}
+
+pub fn summarize(report: &Report) -> AudioSummary {
+    let matched_a_s: f64 = report.segments.iter().map(|s| (s.a[1] - s.a[0]).max(0.0)).sum();
+    let matched_b_s: f64 = report.segments.iter().map(|s| (s.b[1] - s.b[0]).max(0.0)).sum();
+    let matched_a = if report.a.sound_s > 0.0 { (matched_a_s / report.a.sound_s).min(1.0) } else { 0.0 };
+    let matched_b = if report.b.sound_s > 0.0 { (matched_b_s / report.b.sound_s).min(1.0) } else { 0.0 };
+    let offset_s = report.segments.first().and_then(|s| s.precise.as_ref()).map(|p| p.offset_s);
+
+    if report.segments.is_empty() || (matched_a < 0.25 && matched_b < 0.25 && matched_a_s < 15.0) {
+        return AudioSummary {
+            verdict: "different".into(),
+            summary: "different audio".into(),
+            matched_a: round(matched_a, 2),
+            matched_b: round(matched_b, 2),
+            level_b_vs_a_db: report.level_b_vs_a_db,
+            offset_s,
+        };
+    }
+
+    let all_unchanged = report.segments.iter().all(|s| s.transform.kind == "none");
+    if !all_unchanged {
+        let primary = &report.segments[0].transform;
+        let detail = match primary.kind {
+            "pitch" => format!("pitch {:+.1} st", primary.semitones),
+            "speed" => format!("tempo {:.2}×", primary.speed),
+            "speed_and_pitch" => format!("speed {:.2}× ({:+.1} st)", primary.speed, primary.semitones),
+            _ => "transformed".into(),
+        };
+        return AudioSummary {
+            verdict: "transformed".into(),
+            summary: format!("transformed ({detail})"),
+            matched_a: round(matched_a, 2),
+            matched_b: round(matched_b, 2),
+            level_b_vs_a_db: report.level_b_vs_a_db,
+            offset_s,
+        };
+    }
+
+    let all_precise_identical = report.segments.iter().all(|s| s.precise.as_ref().is_some_and(|p| p.verdict == "identical"));
+    let any_precise_identical = report.segments.iter().any(|s| s.precise.as_ref().is_some_and(|p| p.verdict == "identical"));
+    let full_coverage = report.unmatched_a.is_empty() && report.unmatched_b.is_empty() && matched_a >= 0.90 && matched_b >= 0.90;
+
+    if all_precise_identical && full_coverage {
+        let mut parts = Vec::new();
+        if let Some(off) = offset_s
+            && off.abs() >= 0.05
+        {
+            parts.push(format!("offset {off:+.1}s"));
+        }
+        if let Some(lvl) = report.level_b_vs_a_db
+            && lvl.abs() >= 0.3
+        {
+            parts.push(format!("{lvl:+.1} dB"));
+        }
+        let summary = if parts.is_empty() { "identical".into() } else { format!("identical ({})", parts.join(", ")) };
+        return AudioSummary {
+            verdict: "identical".into(),
+            summary,
+            matched_a: round(matched_a, 2),
+            matched_b: round(matched_b, 2),
+            level_b_vs_a_db: report.level_b_vs_a_db,
+            offset_s,
+        };
+    }
+
+    if any_precise_identical {
+        let a_pct = (matched_a * 100.0).round() as u32;
+        let b_pct = (matched_b * 100.0).round() as u32;
+        return AudioSummary {
+            verdict: "same_master_partial".into(),
+            summary: format!("same master, partial match ({a_pct}% / {b_pct}%)"),
+            matched_a: round(matched_a, 2),
+            matched_b: round(matched_b, 2),
+            level_b_vs_a_db: report.level_b_vs_a_db,
+            offset_s,
+        };
+    }
+
+    // Same alignment, but precise differs (EQ, stereo width, limiter, overlaid section).
+    let note = report
+        .segments
+        .iter()
+        .find_map(|s| s.precise.as_ref())
+        .map(|p| {
+            if let Some(eq) = p.eq.first() {
+                format!("EQ {:+.1} dB {:.0}-{:.0} Hz", eq.b_vs_a_db, eq.from_hz, eq.to_hz)
+            } else if let Some(w) = p.stereo_width_b_vs_a_db
+                && w.abs() >= WIDTH_TOLERANCE_DB
+            {
+                format!("stereo width {w:+.1} dB")
+            } else {
+                format!("deviation {:.1} dB", p.deviation_db)
+            }
+        })
+        .unwrap_or_else(|| "differs".into());
+
+    AudioSummary {
+        verdict: "different_master".into(),
+        summary: format!("different master ({note})"),
+        matched_a: round(matched_a, 2),
+        matched_b: round(matched_b, 2),
+        level_b_vs_a_db: report.level_b_vs_a_db,
+        offset_s,
+    }
 }
 

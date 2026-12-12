@@ -661,56 +661,125 @@ async fn a_hint_matches_its_tag_name_ignoring_case(
     Ok(())
 }
 
-/// Whether `track`, if it were called "Glass Harbor" by `artists`, gets a possible
-/// duplicate flag (the flags from before are cleared first).
-async fn flagged_as_glass_harbor(pool: &PgPool, track: Uuid, artists: &[Uuid]) -> anyhow::Result<bool> {
-    sqlx::query("DELETE FROM review_flags").execute(pool).await?;
-    let mut tx = db::begin(pool, None).await?;
-    db::review::flag_possible_duplicates(&mut tx, track, "Glass Harbor", artists, &[]).await?;
-    tx.commit().await?;
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM review_flags WHERE track_id = $1")
-        .bind(track)
-        .fetch_one(pool)
-        .await?;
-    Ok(n > 0)
-}
-
-async fn set_length(pool: &PgPool, track: Uuid, ms: Option<i64>) -> anyhow::Result<()> {
-    sqlx::query("UPDATE files SET duration_ms = $2 WHERE id = (SELECT file_id FROM tracks WHERE id = $1)")
-        .bind(track)
-        .bind(ms)
-        .execute(pool)
-        .await?;
+/// Writes a deterministic 20-second stereo 16-bit PCM WAV with rich low/mid harmonic content
+/// (enough frames for constellation hashing and audioprint comparison), optionally preceded by
+/// `lead_silence_s` seconds of silence.
+fn write_synthetic_wav(path: &Path, seed: u64, seconds: f64, lead_silence_s: f64) -> anyhow::Result<()> {
+    let sr = 44_100u32;
+    let lead = (lead_silence_s * sr as f64) as usize;
+    let body = (seconds * sr as f64) as usize;
+    let total = lead + body;
+    let mut rng = seed;
+    let mut next_f = || -> f64 {
+        rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((rng >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+    };
+    let chord_len = (0.5 * sr as f64) as usize;
+    let hit_len = (0.25 * sr as f64) as usize;
+    let roots: Vec<f64> = (0..body / chord_len + 1)
+        .map(|_| 110.0 * 2f64.powf(((next_f() + 1.0) * 6.0).floor() / 12.0))
+        .collect();
+    let mut pcm = Vec::with_capacity(total * 4);
+    for _ in 0..lead {
+        pcm.extend_from_slice(&0i16.to_le_bytes());
+        pcm.extend_from_slice(&0i16.to_le_bytes());
+    }
+    for i in 0..body {
+        let t = i as f64 / sr as f64;
+        let root = roots[i / chord_len];
+        let decay = (-((i % chord_len) as f64 / sr as f64) * 3.0).exp();
+        let mut s = 0.0;
+        for (interval, amp) in [(0.0, 1.0), (4.0, 0.7), (7.0, 0.6)] {
+            let f = root * 2f64.powf(interval / 12.0);
+            for h in 1..=4 {
+                s += amp / h as f64 * (2.0 * std::f64::consts::PI * f * h as f64 * t).sin();
+            }
+        }
+        let hit = (-((i % hit_len) as f64 / sr as f64) * 40.0).exp();
+        let val = ((s * 0.12 * decay + 0.15 * next_f() * hit).clamp(-0.95, 0.95) * i16::MAX as f64) as i16;
+        pcm.extend_from_slice(&val.to_le_bytes());
+        pcm.extend_from_slice(&val.to_le_bytes());
+    }
+    let data_len = pcm.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 4).to_le_bytes());
+    wav.extend_from_slice(&4u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    std::fs::write(path, wav)?;
     Ok(())
 }
 
 #[sqlx::test]
-async fn similar_titles_are_flagged_only_at_about_the_same_length(
+async fn same_audio_is_flagged_across_different_titles_and_artists(
     _: PgPoolOptions,
     connect: PgConnectOptions,
 ) -> anyhow::Result<()> {
     let lib = setup(connect).await?;
     let dir = tempfile::tempdir()?;
     let store = BlobStore::open(dir.path())?;
-    // "Glass Harbor" by Mira Vale and "Undertow", both 4 s long.
-    let glass = ingest_file(&lib.owner, &store, "01 - Glass Harbor.flac", &options(None, 1, Hints::default()), false).await?;
-    let other = ingest_file(&lib.owner, &store, "02 - Undertow.flac", &options(None, 2, Hints::default()), false).await?;
-    let (glass, other) = (glass.track_id.unwrap(), other.track_id.unwrap());
-    let mira: Vec<Uuid> = sqlx::query_scalar("SELECT artist_id FROM track_credits WHERE track_id = $1")
-        .bind(glass)
-        .fetch_all(&lib.owner)
-        .await?;
-    let pool = &lib.owner;
+    let a_path = dir.path().join("first.wav");
+    let b_path = dir.path().join("padded.wav");
+    let c_path = dir.path().join("other.wav");
+    write_synthetic_wav(&a_path, 1, 40.0, 0.0)?;
+    write_synthetic_wav(&b_path, 1, 40.0, 3.0)?;
+    write_synthetic_wav(&c_path, 42, 40.0, 0.0)?;
 
-    assert!(flagged_as_glass_harbor(pool, other, &mira).await?, "same title, same length");
-    set_length(pool, glass, Some(6_500)).await?;
-    assert!(flagged_as_glass_harbor(pool, other, &mira).await?, "2.5 s apart: rips differ like that");
-    set_length(pool, glass, Some(9_000)).await?;
-    assert!(!flagged_as_glass_harbor(pool, other, &mira).await?, "5 s apart: another song, whatever the title says");
-    set_length(pool, glass, None).await?;
-    assert!(flagged_as_glass_harbor(pool, other, &mira).await?, "unknown length: not ruled out");
-    sqlx::query("UPDATE tracks SET title = 'Glass Harbor (Instrumental)' WHERE id = $1").bind(glass).execute(pool).await?;
-    assert!(!flagged_as_glass_harbor(pool, other, &mira).await?, "another version of the song");
+    let ingest_wav = |path: &Path, song_id: i64, title: &str, artist: &str| {
+        let hints = Hints {
+            given: crate::ingest::describe::GivenValues {
+                title: Some(title.into()),
+                title_from: "test".into(),
+                artists: vec![artist.into()],
+                artists_from: "test".into(),
+                artists_over_tags: true,
+            },
+            ..Default::default()
+        };
+        let mut opts = options(None, song_id, hints);
+        opts.uploaded_filename = path.file_name().unwrap().to_string_lossy().into();
+        let pool = lib.owner.clone();
+        let store = store.clone();
+        let path = path.to_path_buf();
+        async move {
+            let pending = crate::ingest::receive_path(&store, &path, "main").await?;
+            crate::ingest::ingest_with_report(&pool, &store, pending, &opts, false).await
+        }
+    };
+
+    let first = ingest_wav(&a_path, 1, "Glass Harbor", "Mira Vale").await?;
+    let first_id = first.track_id.unwrap();
+
+    // Completely different title, artist, and +3s leading silence -> still flagged as identical audio.
+    let padded = ingest_wav(&b_path, 2, "Mira Vale - Glass Harbor (@reposter)", "Different Artist").await?;
+    let padded_id = padded.track_id.unwrap();
+
+    let related: serde_json::Value = sqlx::query_scalar(
+        "SELECT related FROM review_flags WHERE track_id = $1 AND kind = 'possible_duplicate' AND resolved_at IS NULL",
+    )
+    .bind(padded_id)
+    .fetch_one(&lib.owner)
+    .await?;
+    assert_eq!(related["audio"][first_id.to_string()]["verdict"], "identical", "{related}");
+
+    // Unrelated audio with the exact same title and artist is NOT flagged.
+    let other = ingest_wav(&c_path, 3, "Glass Harbor", "Mira Vale").await?;
+    let other_flags: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM review_flags WHERE track_id = $1 AND kind = 'possible_duplicate'",
+    )
+    .bind(other.track_id.unwrap())
+    .fetch_one(&lib.owner)
+    .await?;
+    assert_eq!(other_flags, 0, "unrelated audio must not be flagged by title alone");
     Ok(())
 }
 

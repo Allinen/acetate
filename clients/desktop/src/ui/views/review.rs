@@ -854,7 +854,15 @@ impl Review {
                     if others.is_empty() {
                         ui.label(RichText::new("Nothing left to compare (merged already): d marks it done.").color(P.faint).small());
                     }
+                    let audio = f.related.get("audio").and_then(|a| a.as_object());
                     for other in others {
+                        if let Some(summary) = audio
+                            .and_then(|m| m.get(&other.to_string()))
+                            .and_then(|v| v.get("summary"))
+                            .and_then(|s| s.as_str())
+                        {
+                            ui.label(RichText::new(format!("Audio: {summary}")).color(P.muted).small());
+                        }
                         let judged = self.not_same.contains(&(id, other));
                         let text = if judged { "judged not the same" } else { "Compare and merge…  (Ctrl+M)" };
                         if ui.add_enabled(!judged, egui::Button::new(text).small()).clicked() {

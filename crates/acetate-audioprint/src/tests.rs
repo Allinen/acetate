@@ -252,5 +252,69 @@ fn nightcore_is_named() {
 fn different_music_does_not_match() {
     let r = run(&music(1, 40.0), &music(4, 40.0));
     assert!(r.segments.is_empty(), "{:?}", r.segments);
+    assert_eq!(crate::summarize(&r).verdict, "different");
+}
+
+#[test]
+fn constellation_matches_padded_and_eq_and_rejects_unrelated() {
+    use crate::constellation::{
+        MAX_HASH_REPEATS, cap_repeats, deserialize_hashes, score_pair, serialize_hashes, thin_coarse,
+    };
+
+    let a = music(1, 40.0);
+    let (_, ha) = crate::print_and_hash_samples(&a);
+    assert!(!ha.is_empty(), "expected constellation hashes");
+
+    // Round-trip .pdh binary serialization.
+    let bytes = serialize_hashes(&ha);
+    assert_eq!(deserialize_hashes(&bytes).unwrap(), ha);
+
+    // Silence produces zero hashes (guards against the silence collision bug).
+    let (_, h_silent) = crate::print_and_hash_samples(&silence(15.0));
+    assert!(h_silent.is_empty(), "silent audio must produce no hashes");
+
+    // Leading silence shifts offsets but preserves aligned delta score.
+    let padded = cat(&[&silence(4.0), &a]);
+    let (_, h_padded) = crate::print_and_hash_samples(&padded);
+    let (score_pad, _) = score_pair(&cap_repeats(&thin_coarse(&ha), MAX_HASH_REPEATS), &thin_coarse(&h_padded));
+    assert!(score_pad >= 3, "padded coarse score too low: {score_pad}");
+
+    // Bass boost still matches strongly in constellation space.
+    let boosted = low_shelf(&a, 6.0, 150.0);
+    let (_, h_boost) = crate::print_and_hash_samples(&boosted);
+    let (score_eq, _) = score_pair(&cap_repeats(&thin_coarse(&ha), MAX_HASH_REPEATS), &thin_coarse(&h_boost));
+    assert!(score_eq >= 3, "bass-boosted coarse score too low: {score_eq}");
+
+    // Partial match (second half replaced with another song) still matches.
+    let half_replaced = cat(&[&slice(&a, 0.0, 22.0), &music(9, 18.0)]);
+    let (_, h_part) = crate::print_and_hash_samples(&half_replaced);
+    let (score_part, _) = score_pair(&cap_repeats(&thin_coarse(&ha), MAX_HASH_REPEATS), &thin_coarse(&h_part));
+    assert!(score_part >= 3, "partial-match coarse score too low: {score_part}");
+
+    // Unrelated song scores near zero.
+    let (_, h_other) = crate::print_and_hash_samples(&music(4, 40.0));
+    let (score_other, _) = score_pair(&cap_repeats(&thin_coarse(&ha), MAX_HASH_REPEATS), &thin_coarse(&h_other));
+    assert!(score_other < score_pad && score_other <= 2, "unrelated score too high: {score_other}");
+}
+
+#[test]
+fn summarize_distinguishes_verdicts() {
+    let a = music(1, 40.0);
+
+    // Identical with silence padding.
+    let padded = cat(&[&a, &silence(5.0)]);
+    assert_eq!(crate::summarize(&run(&a, &padded)).verdict, "identical");
+
+    // Same master, partial (cut).
+    let cut = slice(&a, 0.0, 25.0);
+    assert_eq!(crate::summarize(&run(&a, &cut)).verdict, "same_master_partial");
+
+    // Different master (bass boost).
+    let boosted = low_shelf(&a, 6.0, 150.0);
+    assert_eq!(crate::summarize(&run(&a, &boosted)).verdict, "different_master");
+
+    // Transformed (nightcore).
+    let nc = speed_up(&a, 1.25);
+    assert_eq!(crate::summarize(&run(&a, &nc)).verdict, "transformed");
 }
 

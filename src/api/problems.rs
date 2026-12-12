@@ -345,7 +345,7 @@ pub async fn import_with(
         missing.push("artist");
     }
     if missing.is_empty() {
-        ingest::flag_possible_duplicates(&mut tx, track_id, &report.same_song_as).await?;
+        ingest::flag_possible_duplicates(&mut tx, &state.store, track_id, &report.same_song_as).await?;
         db::track_edits::read_flags(&mut tx, std::slice::from_mut(&mut edited)).await?;
     }
 

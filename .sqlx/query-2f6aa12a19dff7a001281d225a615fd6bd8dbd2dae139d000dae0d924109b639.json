@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT rf.track_id,\n               listed.id::uuid AS \"other!\",\n               rf.related -> 'audio' -> listed.id ->> 'verdict' AS audio_verdict\n        FROM review_flags rf\n        CROSS JOIN jsonb_array_elements_text(rf.related -> 'tracks') AS listed(id)\n        WHERE rf.kind = 'possible_duplicate' AND rf.resolved_at IS NULL\n          AND ($1::uuid[] IS NULL OR rf.id = ANY($1))\n        ORDER BY rf.id, listed.id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "track_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "review_flags",
+            "name": "track_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "other!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "audio_verdict",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "2f6aa12a19dff7a001281d225a615fd6bd8dbd2dae139d000dae0d924109b639"
+}

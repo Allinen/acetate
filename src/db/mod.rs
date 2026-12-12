@@ -20,6 +20,7 @@ pub mod lookup;
 pub mod lost_songs;
 pub mod proposals;
 pub mod playlists;
+pub mod prints;
 pub mod review;
 pub mod review_bulk;
 pub mod credited_as;

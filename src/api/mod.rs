@@ -363,6 +363,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/extensions", require(&[Browse, Upload], get(sources::extensions)))
         // Previous (replaced) files additionally need `view_history`, checked in the handler.
         .route("/api/files/{id}/stream", require(&[Stream], get(media::stream_file)))
+        .route("/api/files/{id}/print", require(&[], get(media::file_print)))
         .route("/api/qualities", require(&[Stream, Share], get(media::qualities)))
         .route("/api/tracks/{id}/download", require(&[DownloadOriginal], get(media::download)))
         .route("/api/files/{id}/origin", require(&[EditSources], put(sources::set_origin)))

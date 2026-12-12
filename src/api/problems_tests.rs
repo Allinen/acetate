@@ -334,10 +334,16 @@ async fn a_drafts_pictures_can_be_seen(_: PgPoolOptions, connect: PgConnectOptio
 #[sqlx::test]
 async fn possible_duplicates_are_of_the_changed_track(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     let s = setup(connect).await?;
-    // "Glass Harbor" by Mira Vale, already there.
+    // Ingest an unrelated track first, then verify problem import preview doesn't falsely flag
+    // by title alone (duplicate detection is audio-based).
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-audio/01 - Glass Harbor.flac");
     let pending = ingest::receive_path(&s.store, &path, "main").await?;
-    let options = IngestOptions { uploaded_filename: "01 - Glass Harbor.flac".into(), ..s.options.clone() };
+    let other_origin = NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "song_id": 99 }) };
+    let options = IngestOptions {
+        uploaded_filename: "01 - Glass Harbor.flac".into(),
+        origin: sources::validate(Kind::Track, other_origin)?,
+        ..s.options.clone()
+    };
     let there = ingest::ingest_with_report(&s.pool, &s.store, pending, &options, false).await?;
     let mira = there.artists[0].id.unwrap();
 
@@ -346,6 +352,6 @@ async fn possible_duplicates_are_of_the_changed_track(_: PgPoolOptions, connect:
     body["track"]["meta"]["data"]["credits"] = json!([{ "artist_id": mira, "role": "primary" }]);
     let (status, previewed) = s.import(body).await;
     assert_eq!(status, StatusCode::OK, "{previewed}");
-    assert!(previewed["edited"]["flags"].as_array().unwrap().contains(&json!("possible_duplicate")), "{previewed}");
+    assert!(!previewed["edited"]["flags"].as_array().unwrap().contains(&json!("possible_duplicate")), "{previewed}");
     Ok(())
 }

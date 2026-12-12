@@ -244,10 +244,12 @@ pub struct FailedPair {
 /// A track merged by an earlier pair is looked at as the track it went into (A looks like
 /// B, B like C: C is compared with A, once B is A). Rolled back, it's an exact preview.
 pub async fn merge_duplicates(conn: &mut PgConnection, flags: Option<&[Uuid]>, same: SameTrack, reason: &str) -> anyhow::Result<MergedDuplicates> {
-    // Every pair a flag names: (flagged track, one of the tracks it looks like).
+    // Every pair a flag names: (flagged track, one of the tracks it looks like, optional audio verdict).
     let pairs = sqlx::query!(
         r#"
-        SELECT rf.track_id, listed.id::uuid AS "other!"
+        SELECT rf.track_id,
+               listed.id::uuid AS "other!",
+               rf.related -> 'audio' -> listed.id ->> 'verdict' AS audio_verdict
         FROM review_flags rf
         CROSS JOIN jsonb_array_elements_text(rf.related -> 'tracks') AS listed(id)
         WHERE rf.kind = 'possible_duplicate' AND rf.resolved_at IS NULL
@@ -273,12 +275,22 @@ pub async fn merge_duplicates(conn: &mut PgConnection, flags: Option<&[Uuid]>, s
         if !seen.insert((a.id.min(b.id), a.id.max(b.id))) {
             continue;
         }
-        let length_ok = match (a.duration_ms, b.duration_ms) {
-            (Some(x), Some(y)) => (x - y).abs() <= same.max_length_difference_ms,
-            _ => false,
+        let eligible = match pair.audio_verdict.as_deref() {
+            // Audio-verified identical master: merge regardless of title/length differences.
+            Some("identical") => true,
+            // Audio-verified non-identical (different ending, different master, different audio): never bulk-merge.
+            Some(_) => false,
+            // Legacy/unprinted flag without an audio verdict: fall back to title + length check.
+            None => {
+                let length_ok = match (a.duration_ms, b.duration_ms) {
+                    (Some(x), Some(y)) => (x - y).abs() <= same.max_length_difference_ms,
+                    _ => false,
+                };
+                let same_title = if same.ignore_case { a.title.to_lowercase() == b.title.to_lowercase() } else { a.title == b.title };
+                same_title && length_ok
+            }
         };
-        let same_title = if same.ignore_case { a.title.to_lowercase() == b.title.to_lowercase() } else { a.title == b.title };
-        if !same_title || !length_ok {
+        if !eligible {
             done.different += 1;
             continue;
         }

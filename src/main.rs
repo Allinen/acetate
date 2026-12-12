@@ -9,6 +9,7 @@ mod ingest_client;
 mod ingest_command;
 mod model;
 mod navidrome;
+mod prints_worker;
 mod reread_dates_command;
 mod reprobe_extras_command;
 mod storage;
@@ -459,6 +460,7 @@ async fn serve(config: Config, owner_pool: sqlx::PgPool, store: BlobStore) -> an
     // Mirrors waiting for changes hear of them through this.
     let blob_changes = std::sync::Arc::new(api::mirror::BlobChanges::default());
     tokio::spawn(api::mirror::listen(pool.clone(), blob_changes.clone()));
+    prints_worker::spawn(pool.clone(), store.clone(), config.print_workers);
     let app = api::router(api::AppState {
         uploads: Default::default(),
         blob_changes,

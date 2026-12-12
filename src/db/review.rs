@@ -3,6 +3,9 @@
 //! changed automatically; resolving a flag just records that someone looked (and what
 //! they did).
 
+use std::collections::HashMap;
+
+use acetate_audioprint::{AudioSummary, Print};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -12,84 +15,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::model::Credit;
-
-/// How similar a title must be (pg_trgm `similarity`, 0 to 1) to count as a possible
-/// duplicate. "Northbound" vs "Northbound (Live)" is about 0.6.
-const DUPLICATE_SIMILARITY: f32 = 0.5;
-
-/// How far apart two tracks' lengths may be (in milliseconds) and still be the same song.
-/// Encoders and rips differ by a second or so; songs that differ by more are different
-/// songs (an edit, the extended version), whatever their titles say.
-const DUPLICATE_MAX_LENGTH_DIFFERENCE_MS: i64 = 3_000;
-
-/// Words that make a title another version of a song: "Song" and "Song (Instrumental)"
-/// aren't duplicates, however similar the titles. The library's own (the `version_word`
-/// list of the vocabulary). Each maps to a mark, so spellings of the same thing agree
-/// ("Remastered" and "Remaster"). Several words are matched in a row; the ones marked
-/// `substring` (for languages written without spaces between words) are found anywhere in
-/// the title.
-pub struct VersionWords {
-    phrases: Vec<(Vec<String>, String)>,
-    substrings: Vec<(String, String)>,
-}
-
-impl VersionWords {
-    pub async fn load(conn: &mut PgConnection) -> sqlx::Result<VersionWords> {
-        let rows = sqlx::query!(
-            r#"SELECT lower(word) AS "word!", data ->> 'mark' AS "mark!", COALESCE((data ->> 'substring')::boolean, false) AS "substring!"
-               FROM vocabulary WHERE list = 'version_word' ORDER BY word"#
-        )
-        .fetch_all(conn)
-        .await?;
-        let mut words = VersionWords { phrases: Vec::new(), substrings: Vec::new() };
-        for row in rows {
-            if row.substring {
-                words.substrings.push((row.word, row.mark));
-            } else {
-                let phrase: Vec<String> = row.word.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect();
-                if !phrase.is_empty() {
-                    words.phrases.push((phrase, row.mark));
-                }
-            }
-        }
-        // Longer phrases first: "speed up" before a "speed" of its own.
-        words.phrases.sort_by_key(|(phrase, _)| std::cmp::Reverse(phrase.len()));
-        Ok(words)
-    }
-
-    /// What makes a title a particular version: its version words and its numbers ("Song
-    /// 2", "Part II"), each as often as it appears. Two tracks are possible duplicates
-    /// only if theirs are the same: "Song" and "Song (Sped Up)" aren't, nor "Song" and
-    /// "Song 2", nor "Live Forever" and "Live Forever (Live)"; "Song (Remix)" and "Song -
-    /// remix" are.
-    pub fn marks(&self, title: &str) -> Vec<String> {
-        let title = title.to_lowercase();
-        let words: Vec<&str> = title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-        let mut marks = Vec::new();
-        let mut i = 0;
-        while i < words.len() {
-            if let Some((phrase, mark)) = self.phrases.iter().find(|(phrase, _)| words[i..].len() >= phrase.len() && phrase.iter().zip(&words[i..]).all(|(a, b)| a == b)) {
-                marks.push(mark.clone());
-                i += phrase.len();
-                continue;
-            }
-            let word = words[i];
-            let roman = ["ii", "iii", "iv", "vi", "vii", "viii", "ix"].iter().position(|r| *r == word);
-            if let Some(n) = roman {
-                marks.push([2, 3, 4, 6, 7, 8, 9][n].to_string());
-            } else if word.bytes().all(|b| b.is_ascii_digit()) {
-                let n = word.trim_start_matches('0');
-                marks.push(if n.is_empty() { "0" } else { n }.to_string());
-            }
-            i += 1;
-        }
-        for (text, mark) in &self.substrings {
-            marks.extend(std::iter::repeat_n(mark.clone(), title.matches(text.as_str()).count()));
-        }
-        marks.sort();
-        marks
-    }
-}
+use crate::storage::BlobStore;
 
 /// Flags a track whose artist name from the tags matched several artists; `chosen` (the
 /// oldest) was credited.
@@ -195,53 +121,111 @@ pub async fn flag_same_song(
     Ok(())
 }
 
-/// Flags a new track if tracks by the same artists have a similar title and about the same
-/// length (a track or file without a known length isn't ruled out), and are the same
-/// version (`VersionWords::marks`). `except`: tracks already flagged for another reason (see
-/// `flag_same_song`).
-///
-/// Starts from the artists' tracks rather than from all similar titles: an artist has at
-/// most thousands of tracks, while a short title like "Intro" is similar to far more.
-pub async fn flag_possible_duplicates(
-    conn: &mut PgConnection,
-    track_id: Uuid,
-    title: &str,
-    artist_ids: &[Uuid],
-    except: &[Uuid],
-) -> sqlx::Result<()> {
-    let candidates = sqlx::query!(
+/// Whether `(a, b)` is already covered by any `possible_duplicate` flag (open or resolved)
+/// in either direction. Resolved flags suppress re-flagging pairs a person already judged.
+async fn pair_already_flagged(conn: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
         r#"
-        WITH new AS (
-            SELECT f.duration_ms FROM tracks t JOIN files f ON f.id = t.file_id WHERE t.id = $1
+        SELECT EXISTS (
+            SELECT 1 FROM review_flags rf
+            WHERE rf.kind = 'possible_duplicate'
+              AND (
+                  (rf.track_id = $1 AND (rf.related -> 'tracks') ? $2)
+                  OR (rf.track_id = $3 AND (rf.related -> 'tracks') ? $4)
+              )
         )
-        SELECT t.id, t.title FROM tracks t
-        JOIN files f ON f.id = t.file_id
-        WHERE t.id IN (SELECT track_id FROM track_credits WHERE artist_id = ANY($3))
-          AND t.id <> $1
-          AND t.id <> ALL($5)
-          AND t.merged_into IS NULL
-          AND similarity(t.title, $2) >= $4
-          AND (f.duration_ms IS NULL OR (SELECT duration_ms FROM new) IS NULL
-               OR abs(f.duration_ms - (SELECT duration_ms FROM new)) <= $6)
-        ORDER BY similarity(t.title, $2) DESC, t.id
-        LIMIT 100
         "#,
-        track_id,
-        title,
-        artist_ids,
-        DUPLICATE_SIMILARITY,
-        except,
-        DUPLICATE_MAX_LENGTH_DIFFERENCE_MS,
     )
-    .fetch_all(&mut *conn)
-    .await?;
-    let words = VersionWords::load(&mut *conn).await?;
-    let marks = words.marks(title);
-    let similar: Vec<Uuid> = candidates.into_iter().filter(|t| words.marks(&t.title) == marks).map(|t| t.id).take(10).collect();
-    if similar.is_empty() {
-        return Ok(());
+    .bind(a)
+    .bind(b.to_string())
+    .bind(b)
+    .bind(a.to_string())
+    .fetch_one(&mut *conn)
+    .await
+}
+
+/// Two-stage audio duplicate check for `track_id` (whose file has `sha256`, `print`, and
+/// `K = 16` `coarse_hashes`): Stage 1 queries `audio_print_hashes` across the entire library,
+/// Stage 2 verifies candidates with `acetate_audioprint::compare`. Raises a
+/// `possible_duplicate` flag with `related.audio` summaries for verified matches not already
+/// in `except` or covered by an existing open/resolved flag.
+///
+/// Caller must already be inside `db::as_system`.
+pub async fn flag_audio_duplicates(
+    conn: &mut PgConnection,
+    store: &BlobStore,
+    track_id: Uuid,
+    sha256: &str,
+    print: &Print,
+    coarse_hashes: &[(i32, i32)],
+    except: &[Uuid],
+) -> anyhow::Result<bool> {
+    let candidates = super::prints::query_candidates(conn, sha256, coarse_hashes).await?;
+    if candidates.is_empty() {
+        return Ok(false);
     }
-    let related = json!({ "tracks": similar });
+    let shas: Vec<String> = candidates.into_iter().map(|c| c.sha256).collect();
+    let tracks = super::prints::active_tracks_for_hashes(conn, &shas, track_id).await?;
+    if tracks.is_empty() {
+        return Ok(false);
+    }
+
+    // Filter out `except` and already-flagged pairs before loading prints from disk.
+    let mut to_check: Vec<(Uuid, String)> = Vec::new();
+    for (other_id, other_sha) in tracks {
+        if except.contains(&other_id) {
+            continue;
+        }
+        if pair_already_flagged(conn, track_id, other_id).await? {
+            continue;
+        }
+        to_check.push((other_id, other_sha));
+    }
+    if to_check.is_empty() {
+        return Ok(false);
+    }
+
+    // Compare once per unique candidate sha256.
+    let mut summaries_by_sha: HashMap<String, Option<AudioSummary>> = HashMap::new();
+    for (_, other_sha) in &to_check {
+        if summaries_by_sha.contains_key(other_sha) {
+            continue;
+        }
+        let Some(bytes) = store.read_print(other_sha).await? else {
+            summaries_by_sha.insert(other_sha.clone(), None);
+            continue;
+        };
+        let Ok(other_print) = Print::from_bytes(&bytes) else {
+            summaries_by_sha.insert(other_sha.clone(), None);
+            continue;
+        };
+        let a = print.clone();
+        let summary = tokio::task::spawn_blocking(move || {
+            let report = acetate_audioprint::compare(&a, &other_print);
+            acetate_audioprint::summarize(&report)
+        })
+        .await?;
+        summaries_by_sha.insert(other_sha.clone(), Some(summary));
+    }
+
+    let mut matched_tracks: Vec<Uuid> = Vec::new();
+    let mut audio_map = serde_json::Map::new();
+    for (other_id, other_sha) in to_check {
+        if let Some(Some(summary)) = summaries_by_sha.get(&other_sha)
+            && summary.is_duplicate_candidate()
+        {
+            matched_tracks.push(other_id);
+            audio_map.insert(other_id.to_string(), serde_json::to_value(summary)?);
+        }
+    }
+    if matched_tracks.is_empty() {
+        return Ok(false);
+    }
+
+    let related = json!({
+        "tracks": matched_tracks,
+        "audio": audio_map,
+    });
     sqlx::query!(
         "INSERT INTO review_flags (kind, track_id, related) VALUES ('possible_duplicate', $1, $2)",
         track_id,
@@ -249,7 +233,87 @@ pub async fn flag_possible_duplicates(
     )
     .execute(&mut *conn)
     .await?;
-    Ok(())
+    Ok(true)
+}
+
+/// Compares prints for an existing open `possible_duplicate` flag and writes `related.audio`
+/// entries for any listed track that lacks one (and whose print is on disk). Returns whether
+/// the flag was updated. Caller must be inside `db::as_system`.
+pub async fn annotate_open_duplicate_flag(
+    conn: &mut PgConnection,
+    store: &BlobStore,
+    flag_id: Uuid,
+    track_sha256: &str,
+    related: &serde_json::Value,
+) -> anyhow::Result<bool> {
+    let Some(track_ids) = related.get("tracks").and_then(|v| v.as_array()) else {
+        return Ok(false);
+    };
+    let existing_audio = related.get("audio").and_then(|v| v.as_object());
+    let mut missing: Vec<Uuid> = Vec::new();
+    for v in track_ids {
+        let Some(s) = v.as_str() else { continue };
+        if existing_audio.is_some_and(|m| m.contains_key(s)) {
+            continue;
+        }
+        if let Ok(id) = Uuid::parse_str(s) {
+            missing.push(id);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(false);
+    }
+    let Some(a_bytes) = store.read_print(track_sha256).await? else {
+        return Ok(false);
+    };
+    let Ok(a_print) = Print::from_bytes(&a_bytes) else {
+        return Ok(false);
+    };
+
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"
+        SELECT t.id, f.sha256
+        FROM tracks t
+        JOIN files f ON f.id = t.file_id
+        WHERE t.id = ANY($1) AND f.purged_at IS NULL
+        "#,
+    )
+    .bind(&missing)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut audio_map = existing_audio.cloned().unwrap_or_default();
+    let mut updated = false;
+    for (other_id, other_sha) in rows {
+        let Some(b_bytes) = store.read_print(&other_sha).await? else {
+            continue;
+        };
+        let Ok(b_print) = Print::from_bytes(&b_bytes) else {
+            continue;
+        };
+        let a = a_print.clone();
+        let summary = tokio::task::spawn_blocking(move || {
+            let report = acetate_audioprint::compare(&a, &b_print);
+            acetate_audioprint::summarize(&report)
+        })
+        .await?;
+        audio_map.insert(other_id.to_string(), serde_json::to_value(&summary)?);
+        updated = true;
+    }
+    if !updated {
+        return Ok(false);
+    }
+
+    let mut new_related = related.clone();
+    if let Some(obj) = new_related.as_object_mut() {
+        obj.insert("audio".into(), serde_json::Value::Object(audio_map));
+    }
+    sqlx::query("UPDATE review_flags SET related = $2 WHERE id = $1")
+        .bind(flag_id)
+        .bind(&new_related)
+        .execute(&mut *conn)
+        .await?;
+    Ok(true)
 }
 
 #[derive(Debug, Serialize)]
@@ -1379,43 +1443,4 @@ pub async fn set_checked(conn: &mut PgConnection, kind: &str, checked: bool) -> 
     Ok(open)
 }
 
-#[cfg(test)]
-mod tests {
-    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
-    use super::VersionWords;
-
-    #[sqlx::test]
-    async fn versions_of_a_song_are_told_apart(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
-        let pool = PgPoolOptions::new().connect_with(connect).await?;
-        let words = VersionWords::load(&mut *pool.acquire().await?).await?;
-        let same = |a: &str, b: &str| words.marks(a) == words.marks(b);
-        assert!(same("Northbound", "northbound"));
-        assert!(same("Northbound (feat. Someone)", "Northbound"));
-        assert!(same("Northbound (Remix)", "Northbound - remix"));
-        assert!(same("Northbound (Remastered 2011)", "Northbound - 2011 Remaster"));
-        assert!(!same("Northbound (Remastered)", "Northbound [2011 Remaster]"), "the year is a number too");
-        assert!(same("Part II", "Part 2"));
-        assert!(same("Track 07", "Track 7"));
-        for other in [
-            "Northbound (Instrumental)",
-            "Northbound (Inst.)",
-            "Northbound (Off Vocal)",
-            "Northbound (Sped Up)",
-            "Northbound - sped up + reverb",
-            "Northbound (Slowed Down)",
-            "Northbound (Remastered)",
-            "Northbound 2",
-            "Northbound Pt. 3",
-            "Northbound (Live)",
-            "Northbound (Extended Mix)",
-            "Northbound (伴奏)",
-        ] {
-            assert!(!same("Northbound", other), "{other}");
-        }
-        assert!(!same("Live Forever", "Live Forever (Live)"));
-        assert!(!same("Northbound (Sped Up)", "Northbound (Slowed)"));
-        assert!(same("Northbound (Sped Up)", "Northbound - SPED UP"));
-        Ok(())
-    }
-}

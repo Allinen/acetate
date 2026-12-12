@@ -41,6 +41,9 @@ pub struct Config {
     /// Behind a reverse proxy: take the client's address from `X-Forwarded-For`. Only
     /// turn on if a proxy always sets it, or clients can claim any address they like.
     pub trust_proxy: bool,
+    /// Number of background workers generating audio prints for unprinted files
+    /// (`ACETATE_PRINT_WORKERS`, default 1; 0 disables the background worker).
+    pub print_workers: usize,
 }
 
 impl Config {
@@ -83,6 +86,7 @@ impl Config {
             extensions_dir: std::env::var_os("ACETATE_EXTENSIONS_DIR").filter(|d| !d.is_empty()).map(PathBuf::from),
             secure_cookies: flag("ACETATE_SECURE_COOKIES")?,
             trust_proxy: flag("ACETATE_TRUST_PROXY")?,
+            print_workers: number("ACETATE_PRINT_WORKERS", 1)? as usize,
         })
     }
 }

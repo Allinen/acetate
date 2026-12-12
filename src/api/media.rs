@@ -82,6 +82,64 @@ pub async fn stream_file(
     serve_audio(&state, &blob, original_allowed, kbps, request).await
 }
 
+/// `GET /api/files/{id}/print`: the file's `acetate-audioprint` binary (`APRT` format).
+/// Computes and caches the print on demand if the background worker hasn't reached it yet.
+/// Previous (replaced) files of a track need `view_history`.
+pub async fn file_print(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(file_id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let mut tx = state.db(&user).await?;
+    let file = sqlx::query!(
+        r#"
+        SELECT f.sha256, f.purged_at,
+               EXISTS (SELECT 1 FROM tracks t WHERE t.file_id = f.id) AS "is_current!",
+               EXISTS (
+                   SELECT 1 FROM track_file_history h
+                   JOIN tracks t ON t.id = h.track_id
+                   WHERE h.old_file_id = f.id
+               ) AS "is_previous!"
+        FROM files f
+        WHERE f.id = $1
+        "#,
+        file_id
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    drop(tx);
+
+    let Some(file) = file else {
+        return Err(AppError::NotFound);
+    };
+    let visible = file.is_current || (file.is_previous && user.has(Permission::ViewHistory));
+    if !visible {
+        return Err(AppError::NotFound);
+    }
+    if let Some(purged_at) = file.purged_at {
+        return Err(AppError::Gone(format!(
+            "this file was purged on {}: its record is kept, but the audio is gone",
+            purged_at.format("%Y-%m-%d")
+        )));
+    }
+
+    let bytes = crate::db::prints::ensure_printed(&state.pool, &state.store, &file.sha256)
+        .await?
+        .ok_or(AppError::NotFound)?;
+
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/octet-stream"));
+    headers.insert(
+        axum::http::HeaderName::from_static("x-print-format"),
+        axum::http::HeaderValue::from_str(&acetate_audioprint::FORMAT.to_string()).unwrap(),
+    );
+    if let Ok(etag) = axum::http::HeaderValue::from_str(&format!("\"{}\"", file.sha256)) {
+        headers.insert(axum::http::header::ETAG, etag);
+    }
+    Ok(response)
+}
+
 #[derive(Debug, serde::Deserialize)]
 pub struct DownloadQuery {
     /// `false`: the stored file exactly as it is, without the library's tags written in.

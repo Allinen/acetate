@@ -193,6 +193,7 @@ async fn a_restricted_tracks_files_and_covers_reach_no_one_outside_its_groups(_:
     let secret_routes = [
         format!("/api/files/{secret_file}/stream"),
         format!("/api/files/{secret_file}/stream?transcode=true"),
+        format!("/api/files/{secret_file}/print"),
         format!("/api/tracks/{secret_track}/download"),
         format!("/api/tracks/{secret_track}/download?tags=false"),
         format!("/api/covers/{secret_cover}"),

@@ -231,3 +231,53 @@ async fn proposals_adopt_in_bulk_each_on_its_own(_: PgPoolOptions, connect: PgCo
     assert_eq!(open, [ids[2]], "only the stale one is left open");
     Ok(())
 }
+
+#[sqlx::test]
+async fn bulk_merge_uses_audio_verdict_regardless_of_title(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    // V ("Visible") and O ("Orphan") have completely different titles, but an audio-identical
+    // verdict allows bulk merge, whereas a non-identical verdict blocks it.
+    let identical_related = json!({
+        "tracks": [lib.o],
+        "audio": { lib.o.to_string(): { "verdict": "identical", "summary": "identical" } }
+    });
+    let flag_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO review_flags (kind, track_id, related) VALUES ('possible_duplicate', $1, $2) RETURNING id",
+    )
+    .bind(lib.v)
+    .bind(&identical_related)
+    .fetch_one(&lib.owner)
+    .await?;
+
+    let same = db::review_bulk::SameTrack { max_length_difference_ms: 2_000, ignore_case: true };
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let merged = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag_id]), same, "audio identical").await?;
+    tx.commit().await?;
+    assert_eq!(merged.merged.len(), 1);
+    assert_eq!(merged.different, 0);
+
+    // A non-identical audio verdict (e.g. different ending) is never bulk-merged, even if titles match.
+    sqlx::query("UPDATE tracks SET title = (SELECT title FROM tracks WHERE id = $1) WHERE id = $2")
+        .bind(lib.v)
+        .bind(lib.h)
+        .execute(&lib.owner)
+        .await?;
+    let partial_related = json!({
+        "tracks": [lib.h],
+        "audio": { lib.h.to_string(): { "verdict": "same_master_partial", "summary": "same master, partial match (70% / 100%)" } }
+    });
+    let flag2: Uuid = sqlx::query_scalar(
+        "INSERT INTO review_flags (kind, track_id, related) VALUES ('possible_duplicate', $1, $2) RETURNING id",
+    )
+    .bind(lib.v)
+    .bind(&partial_related)
+    .fetch_one(&lib.owner)
+    .await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let skipped = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag2]), same, "partial").await?;
+    tx.commit().await?;
+    assert_eq!(skipped.merged.len(), 0);
+    assert_eq!(skipped.different, 1);
+    Ok(())
+}

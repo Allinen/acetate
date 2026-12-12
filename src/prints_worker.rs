@@ -1,0 +1,123 @@
+//! Background worker that computes audio prints and constellation hashes for unprinted files
+//! while the server is running. Resumable across restarts and automatically re-prints files
+//! if the print format or constellation profile is bumped.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sqlx::PgPool;
+use tokio::sync::Semaphore;
+
+use crate::db;
+use crate::storage::BlobStore;
+
+const IDLE_POLL_SECS: u64 = 60;
+const LOG_EVERY: u64 = 250;
+
+pub fn spawn(pool: PgPool, store: BlobStore, workers: usize) {
+    if workers == 0 {
+        tracing::info!("background audio print worker disabled (ACETATE_PRINT_WORKERS=0)");
+        return;
+    }
+    tracing::info!("starting background audio print worker ({workers} worker{})", if workers == 1 { "" } else { "s" });
+    tokio::spawn(run(pool, store, workers));
+}
+
+async fn run(pool: PgPool, store: BlobStore, workers: usize) {
+    let mut failed: HashSet<String> = HashSet::new();
+    let sem = Arc::new(Semaphore::new(workers));
+    let mut processed_since_idle: u64 = 0;
+    let mut batch_started = Instant::now();
+
+    loop {
+        let batch_size = (workers as i64 * 16).max(16);
+        let candidates = match fetch_unprinted(&pool, batch_size).await {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!("audio print worker couldn't query unprinted files: {err:#}");
+                tokio::time::sleep(Duration::from_secs(IDLE_POLL_SECS)).await;
+                continue;
+            }
+        };
+
+        let todo: Vec<String> = candidates.into_iter().filter(|sha| !failed.contains(sha)).collect();
+        if todo.is_empty() {
+            if processed_since_idle > 0 {
+                if let Ok(stats) = fetch_stats(&pool).await {
+                    tracing::info!(
+                        "audio print worker caught up: {}/{} files printed ({} failed this run)",
+                        stats.printed,
+                        stats.total,
+                        failed.len()
+                    );
+                }
+                processed_since_idle = 0;
+            }
+            tokio::time::sleep(Duration::from_secs(IDLE_POLL_SECS)).await;
+            continue;
+        }
+
+        if processed_since_idle == 0 {
+            batch_started = Instant::now();
+        }
+
+        let mut handles = Vec::with_capacity(todo.len());
+        for sha in todo {
+            let permit = sem.clone().acquire_owned().await.expect("semaphore open");
+            let pool = pool.clone();
+            let store = store.clone();
+            handles.push(tokio::spawn(async move {
+                let _permit = permit;
+                let res = db::prints::ensure_printed(&pool, &store, &sha).await;
+                (sha, res)
+            }));
+        }
+
+        for handle in handles {
+            match handle.await {
+                Ok((_sha, Ok(Some(_)))) => {
+                    processed_since_idle += 1;
+                    if processed_since_idle.is_multiple_of(LOG_EVERY)
+                        && let Ok(stats) = fetch_stats(&pool).await
+                    {
+                        let elapsed = batch_started.elapsed().as_secs_f64().max(0.1);
+                        let rate = processed_since_idle as f64 / elapsed;
+                        tracing::info!(
+                            "audio prints: {}/{} ({rate:.1} files/s)",
+                            stats.printed,
+                            stats.total
+                        );
+                    }
+                }
+                Ok((sha, Ok(None))) => {
+                    // Blob missing on disk; don't spin on it.
+                    failed.insert(sha);
+                }
+                Ok((sha, Err(err))) => {
+                    tracing::warn!("audio print failed for {sha}: {err:#}");
+                    failed.insert(sha);
+                }
+                Err(err) => {
+                    tracing::warn!("audio print task panicked: {err:#}");
+                }
+            }
+        }
+    }
+}
+
+async fn fetch_unprinted(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<String>> {
+    let mut tx = db::begin(pool, None).await?;
+    let system = db::as_system(&mut tx).await?;
+    let list = db::prints::unprinted_files(&mut tx, limit).await?;
+    system.end(&mut tx).await?;
+    Ok(list)
+}
+
+async fn fetch_stats(pool: &PgPool) -> anyhow::Result<db::prints::PrintStats> {
+    let mut tx = db::begin(pool, None).await?;
+    let system = db::as_system(&mut tx).await?;
+    let stats = db::prints::stats(&mut tx).await?;
+    system.end(&mut tx).await?;
+    Ok(stats)
+}
