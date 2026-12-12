@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT p.id, p.kind, p.artist_id, a.name AS \"artist_name?\", p.extra_id, e.name AS \"name?\",\n               ARRAY(SELECT x.name FROM extra_links l JOIN artists x ON x.id = l.artist_id\n                     WHERE l.extra_id = p.extra_id ORDER BY lower(x.name)) AS \"artists!\",\n               p.platform, p.account, p.proposal, p.was,\n               COALESCE(ta.name, tg.name) AS \"to_name?\", m.name AS \"merge_from_name?\",\n               p.created_at, p.resolved_at, u.username AS \"resolved_by?\", p.resolution\n        FROM proposals p\n        LEFT JOIN artists a ON a.id = p.artist_id\n        LEFT JOIN extras e ON e.id = p.extra_id\n        LEFT JOIN artists ta ON ta.id = (p.proposal #>> '{to,artist_id}')::uuid\n        LEFT JOIN groupings tg ON tg.id = (p.proposal #>> '{to,grouping_id}')::uuid\n        LEFT JOIN artists m ON m.id = (p.proposal #>> '{patch,merge_from}')::uuid\n        LEFT JOIN users u ON u.id = p.resolved_by\n        WHERE (p.resolved_at IS NOT NULL) = $1\n          AND ($2::text IS NULL OR p.kind = $2)\n          AND ($3::uuid IS NULL OR CASE WHEN p.kind = 'lost_song'\n                   THEN p.extra_id IN (SELECT l.extra_id FROM merged_artists($3) mm(id) JOIN extra_links l ON l.artist_id = mm.id)\n                   ELSE p.artist_id = $3 END)\n          AND ($4::uuid IS NULL OR p.extra_id = $4)\n          AND ($5::text IS NULL OR (p.platform = $5 AND p.account = $6))\n          AND ($7::uuid IS NULL OR p.id < $7)\n        ORDER BY p.id DESC\n        LIMIT $8\n        ",
+  "query": "\n        SELECT p.id, p.kind, p.artist_id, a.name AS \"artist_name?\", p.album_id, p.extra_id,\n               COALESCE(e.name, al.title) AS \"name?\",\n               CASE WHEN p.kind = 'album'\n                    THEN ARRAY(SELECT x.name FROM album_credits ac JOIN artists x ON x.id = ac.artist_id\n                               WHERE ac.album_id = p.album_id ORDER BY ac.position)\n                    ELSE ARRAY(SELECT x.name FROM extra_links l JOIN artists x ON x.id = l.artist_id\n                               WHERE l.extra_id = p.extra_id ORDER BY lower(x.name))\n               END AS \"artists!\",\n               p.platform, p.account, p.proposal, p.was,\n               COALESCE(ta.name, tg.name) AS \"to_name?\", m.name AS \"merge_from_name?\",\n               p.created_at, p.resolved_at, u.username AS \"resolved_by?\", p.resolution\n        FROM proposals p\n        LEFT JOIN artists a ON a.id = p.artist_id\n        LEFT JOIN albums al ON al.id = p.album_id\n        LEFT JOIN extras e ON e.id = p.extra_id\n        LEFT JOIN artists ta ON ta.id = (p.proposal #>> '{to,artist_id}')::uuid\n        LEFT JOIN groupings tg ON tg.id = (p.proposal #>> '{to,grouping_id}')::uuid\n        LEFT JOIN artists m ON m.id = (p.proposal #>> '{patch,merge_from}')::uuid\n        LEFT JOIN users u ON u.id = p.resolved_by\n        WHERE (p.resolved_at IS NOT NULL) = $1\n          AND ($2::text IS NULL OR p.kind = $2)\n          AND ($3::uuid IS NULL OR CASE\n                   WHEN p.kind = 'lost_song' THEN p.extra_id IN (SELECT l.extra_id FROM merged_artists($3) mm(id) JOIN extra_links l ON l.artist_id = mm.id)\n                   WHEN p.kind = 'album' THEN p.album_id IN (SELECT ac.album_id FROM merged_artists($3) mm(id) JOIN album_credits ac ON ac.artist_id = mm.id)\n                   ELSE p.artist_id = $3 END)\n          AND ($4::uuid IS NULL OR p.album_id = $4)\n          AND ($5::uuid IS NULL OR p.extra_id = $5)\n          AND ($6::text IS NULL OR (p.platform = $6 AND p.account = $7))\n          AND ($8::uuid IS NULL OR p.id < $8)\n        ORDER BY p.id DESC\n        LIMIT $9\n        ",
   "describe": {
     "columns": [
       {
@@ -49,6 +49,17 @@
       },
       {
         "ordinal": 4,
+        "name": "album_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "proposals",
+            "name": "album_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "extra_id",
         "type_info": "Uuid",
         "origin": {
@@ -59,24 +70,19 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "name?",
         "type_info": "Text",
-        "origin": {
-          "Table": {
-            "table": "extras",
-            "name": "name"
-          }
-        }
+        "origin": "Expression"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "artists!",
         "type_info": "TextArray",
         "origin": "Expression"
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "platform",
         "type_info": "Text",
         "origin": {
@@ -87,7 +93,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "account",
         "type_info": "Text",
         "origin": {
@@ -98,7 +104,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "proposal",
         "type_info": "Jsonb",
         "origin": {
@@ -109,7 +115,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "was",
         "type_info": "Jsonb",
         "origin": {
@@ -120,13 +126,13 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "to_name?",
         "type_info": "Text",
         "origin": "Expression"
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "merge_from_name?",
         "type_info": "Text",
         "origin": {
@@ -137,7 +143,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -148,7 +154,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "resolved_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -159,7 +165,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "resolved_by?",
         "type_info": "Text",
         "origin": {
@@ -170,7 +176,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "resolution",
         "type_info": "Text",
         "origin": {
@@ -187,6 +193,7 @@
         "Text",
         "Uuid",
         "Uuid",
+        "Uuid",
         "Text",
         "Text",
         "Uuid",
@@ -199,7 +206,8 @@
       true,
       false,
       true,
-      false,
+      true,
+      null,
       null,
       true,
       true,
@@ -213,5 +221,5 @@
       false
     ]
   },
-  "hash": "2449c556835a2efd781f6001e8412fc13e216e2b2be44c75509f7482c7ceff2f"
+  "hash": "021a9b5b94800ad48a754c33180681b2d8cedb043d1f15fcf72cd92031e59521"
 }

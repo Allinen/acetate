@@ -109,7 +109,7 @@ impl ProposalsFromTools {
         let busy = self.sent.is_running();
         let title = format!("Proposals from tools ({})", thousands(self.items.len()));
         egui::CollapsingHeader::new(RichText::new(title).font(font(14.0, semibold()))).id_salt("review-proposals-from-tools").show(ui, |ui| {
-            ui.label(RichText::new("Changes a tool suggests for artists, accounts and lost songs: adopt to make the change, or reject with why.").color(P.faint).small());
+            ui.label(RichText::new("Changes a tool suggests for artists, albums, accounts and lost songs: adopt to make the change, or reject with why.").color(P.faint).small());
             ui.horizontal_wrapped(|ui| {
                 let count_of = |kind: Option<Kind>| self.items.iter().filter(|p| kind.is_none_or(|k| p.kind == k)).count();
                 for kind in std::iter::once(None).chain(Kind::ALL.map(Some)) {
@@ -222,6 +222,7 @@ impl ProposalsFromTools {
             }
             if !item.subject().is_empty() {
                 let page = match item.kind {
+                    Kind::Album => item.album_id.map(Page::Album),
                     Kind::LostSong => item.extra_id.map(Page::Extra),
                     _ => item.artist_id.map(Page::Artist),
                 };
@@ -233,7 +234,7 @@ impl ProposalsFromTools {
                 }
             }
             match item.kind {
-                Kind::LostSong if !item.artists.is_empty() => {
+                Kind::Album | Kind::LostSong if !item.artists.is_empty() => {
                     ui.label(RichText::new(item.artists.join(", ")).color(P.muted));
                 }
                 Kind::Account => {
@@ -249,12 +250,12 @@ impl ProposalsFromTools {
                 }
                 _ => {}
             }
-            // An artist's or an account's change reads on after its name; a lost song's, below.
-            if item.kind != Kind::LostSong {
+            // An artist's or an account's change reads on after its name; an album's or lost song's, below.
+            if !matches!(item.kind, Kind::Album | Kind::LostSong) {
                 ui.label(RichText::new(item.describe().join("; ")).color(P.text));
             }
         });
-        if item.kind == Kind::LostSong {
+        if matches!(item.kind, Kind::Album | Kind::LostSong) {
             for line in item.lines() {
                 let text = capitalized(&line.text);
                 match &line.url {

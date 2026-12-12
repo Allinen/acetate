@@ -116,6 +116,7 @@ pub(super) async fn prepare(conn: &mut PgConnection, artist: Option<Uuid>, propo
     let data = revisions::latest_artist_data(conn, artist).await?;
     Ok(Prepared {
         artist_id: Some(artist),
+        album_id: None,
         extra_id: None,
         platform: None,
         account: None,

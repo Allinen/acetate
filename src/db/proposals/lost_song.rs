@@ -29,6 +29,9 @@ pub struct Proposal {
     /// with a `secondary_source` it doesn't have sets the flag there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ProposedSource>,
+    /// Sources of the lost song to move to the trash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_sources: Vec<Uuid>,
     /// The lost song's release date as it's to be: "2019", "2019-05" or "2019-05-12".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_date: Option<String>,
@@ -56,11 +59,13 @@ struct Current {
 /// What adopting the proposal would change now.
 struct Checked {
     current: Current,
-    /// The sources to add or to set the flag of: those the lost song lacks, and those it has
+    /// Sources to add or to set the flag of: those the lost song lacks, and those it has
     /// with another `secondary_source`.
     sources: Vec<ValidSource>,
     /// How many of those it lacks.
     added: usize,
+    /// Sources of the lost song to trash: `(id, platform, external_id)`.
+    remove_sources: Vec<(Uuid, String, Option<String>)>,
     /// Its facts as they're to be, when the proposal changes them.
     lost: Option<Lost>,
     /// The proposal less what the lost song has already: what's stored and shown.
@@ -68,7 +73,8 @@ struct Checked {
 }
 
 impl Checked {
-    /// The date and length as they are, for those the proposal changes (`was`).
+    /// The date and length as they are, for those the proposal changes (`was`), plus metadata
+    /// of any sources being removed so the Review UI can label them.
     fn was(&self) -> serde_json::Value {
         let mut was = serde_json::Map::new();
         if self.proposal.release_date.is_some() {
@@ -76,6 +82,16 @@ impl Checked {
         }
         if self.proposal.duration_ms.is_some() {
             was.insert("duration_ms".into(), json!(self.current.lost.duration_ms));
+        }
+        if !self.remove_sources.is_empty() {
+            was.insert(
+                "remove_sources".into(),
+                json!(self.remove_sources.iter().map(|(id, platform, external_id)| json!({
+                    "id": id,
+                    "platform": platform,
+                    "external_id": external_id,
+                })).collect::<Vec<_>>()),
+            );
         }
         was.into()
     }
@@ -96,13 +112,13 @@ async fn check(conn: &mut PgConnection, extra: Uuid, proposal: &Proposal) -> any
     let lost: Lost = serde_json::from_value(row.lost.ok_or_else(|| anyhow::anyhow!("lost song {extra} has no facts"))?)?;
     let current = Current { name: row.name, kind: row.kind, about: About { description: row.description, source: row.source }, lost };
 
-    // (platform, platform id, secondary_source) of what it has.
-    let had: Vec<(String, Option<String>, Option<bool>)> =
-        sqlx::query!("SELECT platform, external_id, secondary_source FROM sources WHERE extra_id = $1 AND trashed_at IS NULL", extra)
+    // (id, platform, platform id, secondary_source) of what it has.
+    let had: Vec<(Uuid, String, Option<String>, Option<bool>)> =
+        sqlx::query!("SELECT id, platform, external_id, secondary_source FROM sources WHERE extra_id = $1 AND trashed_at IS NULL", extra)
             .fetch_all(&mut *conn)
             .await?
             .into_iter()
-            .map(|r| (r.platform, r.external_id, r.secondary_source))
+            .map(|r| (r.id, r.platform, r.external_id, r.secondary_source))
             .collect();
     // With whether the lost song lacks it.
     let mut lacking: Vec<(ValidSource, ProposedSource, bool)> = Vec::new();
@@ -116,7 +132,7 @@ async fn check(conn: &mut PgConnection, extra: Uuid, proposal: &Proposal) -> any
         if lacking.iter().any(|(v, _, _)| (v.platform.clone(), v.external_id.clone()) == key) {
             continue;
         }
-        if let Some((_, _, flag)) = had.iter().find(|(platform, id, _)| (platform.clone(), id.clone()) == key) {
+        if let Some((_, _, _, flag)) = had.iter().find(|(_, platform, id, _)| (platform.clone(), id.clone()) == key) {
             // Has it: naming it again matters only to say it's a secondary source (or not).
             if valid.secondary_source.is_some_and(|said| *flag != Some(said)) {
                 lacking.push((valid, given.clone(), false));
@@ -129,6 +145,17 @@ async fn check(conn: &mut PgConnection, extra: Uuid, proposal: &Proposal) -> any
         lacking.push((valid, given.clone(), true));
     }
 
+    let mut remove_sources: Vec<(Uuid, String, Option<String>)> = Vec::new();
+    for &source_id in &proposal.remove_sources {
+        if remove_sources.iter().any(|(id, _, _)| *id == source_id) {
+            return Err(invalid("the same source is listed twice"));
+        }
+        let Some((_, platform, external_id, _)) = had.iter().find(|(id, _, _, _)| *id == source_id) else {
+            return Err(invalid(format!("source {source_id} isn't on this lost song")));
+        };
+        remove_sources.push((source_id, platform.clone(), external_id.clone()));
+    }
+
     let asked = Lost { release_date: proposal.release_date.clone(), duration_ms: proposal.duration_ms, ..current.lost.clone() }.checked()?;
     let release_date = asked.release_date.filter(|d| proposal.release_date.is_some() && current.lost.release_date.as_ref() != Some(d));
     let duration_ms = asked.duration_ms.filter(|d| proposal.duration_ms.is_some() && current.lost.duration_ms != Some(*d));
@@ -137,13 +164,14 @@ async fn check(conn: &mut PgConnection, extra: Uuid, proposal: &Proposal) -> any
         duration_ms: duration_ms.or(current.lost.duration_ms),
         ..current.lost.clone()
     });
-    if lacking.is_empty() && lost.is_none() {
+    if lacking.is_empty() && remove_sources.is_empty() && lost.is_none() {
         return Err(invalid("nothing new: the lost song has all of it already"));
     }
     let added = lacking.iter().filter(|(_, _, new)| *new).count();
     let (sources, given): (Vec<ValidSource>, Vec<ProposedSource>) = lacking.into_iter().map(|(valid, given, _)| (valid, given)).unzip();
-    let proposal = Proposal { sources: given, release_date, duration_ms, ..proposal.clone() };
-    Ok(Ok(Checked { current, sources, added, lost, proposal }))
+    let remove_ids: Vec<Uuid> = remove_sources.iter().map(|(id, _, _)| *id).collect();
+    let proposal = Proposal { sources: given, remove_sources: remove_ids, release_date, duration_ms, ..proposal.clone() };
+    Ok(Ok(Checked { current, sources, added, remove_sources, lost, proposal }))
 }
 
 pub(super) async fn prepare(conn: &mut PgConnection, extra: Option<Uuid>, proposal: &Proposal) -> anyhow::Result<Result<Prepared, Known>> {
@@ -154,6 +182,7 @@ pub(super) async fn prepare(conn: &mut PgConnection, extra: Option<Uuid>, propos
     };
     Ok(Ok(Prepared {
         artist_id: None,
+        album_id: None,
         extra_id: Some(extra),
         platform: None,
         account: None,
@@ -168,6 +197,8 @@ pub struct Adopted {
     pub extra_id: Uuid,
     /// Sources the lost song lacked (not those that only got their `secondary_source` set).
     pub sources_added: usize,
+    /// Sources moved to the trash.
+    pub sources_removed: usize,
     /// Whether its date or length changed.
     pub facts_changed: bool,
 }
@@ -199,9 +230,17 @@ pub(super) async fn adopt(conn: &mut PgConnection, row: &Open, proposal: &Propos
     for source in &checked.sources {
         crate::db::sources::add_snapshot(conn, SourceOwner::Extra(extra), source).await?;
     }
+    for &(source_id, _, _) in &checked.remove_sources {
+        crate::db::sources::trash(conn, source_id).await?;
+    }
     if let Some(lost) = &checked.lost {
         let current = &checked.current;
         crate::db::extras::edit(conn, extra, &current.name, &current.kind, &current.about, Some(lost), &reason).await?;
     }
-    Ok(Adopted { extra_id: extra, sources_added: checked.added, facts_changed: checked.lost.is_some() })
+    Ok(Adopted {
+        extra_id: extra,
+        sources_added: checked.added,
+        sources_removed: checked.remove_sources.len(),
+        facts_changed: checked.lost.is_some(),
+    })
 }

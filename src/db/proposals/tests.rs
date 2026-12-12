@@ -611,6 +611,7 @@ fn lost_proposal(key: &str, sources: Vec<ProposedSource>, release_date: Option<&
         agent: "research.hunt/code".into(),
         job_id: Some("hunt-test".into()),
         sources,
+        remove_sources: Vec::new(),
         release_date: release_date.map(str::to_string),
         duration_ms,
         reason: "the artist's own upload, deleted".into(),
@@ -659,7 +660,7 @@ async fn what_a_lost_song_lacks_is_proposed_once_and_adopted(_: PgPoolOptions, c
     assert_eq!((extra.sources.len(), extra.lost.unwrap().release_date), (1, None), "nothing changes until it's adopted");
     let adopted = adopt(&mut tx, listed[0].id).await?;
     tx.commit().await?;
-    assert_eq!(adopted.details, Details::LostSong(lost_song::Adopted { extra_id: id, sources_added: 1, facts_changed: true }));
+    assert_eq!(adopted.details, Details::LostSong(lost_song::Adopted { extra_id: id, sources_added: 1, sources_removed: 0, facts_changed: true }));
 
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
     let extra = db::extras::get(&mut tx, id).await?.unwrap();
@@ -882,6 +883,8 @@ async fn proposals_are_stored_with_the_columns_their_kind_needs(_: PgPoolOptions
     for (kind, artist, extra, platform) in [
         ("artist", None, None, None),
         ("artist", Some(lib.both), Some(lost), None),
+        ("album", None, None, None),
+        ("album", Some(lib.both), None, None),
         ("account", Some(lib.both), None, None),
         ("account", Some(lib.both), Some(lost), Some("soundcloud")),
         ("lost_song", Some(lib.both), Some(lost), None),
@@ -897,5 +900,80 @@ async fn proposals_are_stored_with_the_columns_their_kind_needs(_: PgPoolOptions
             .await;
         assert!(made.is_err(), "{kind} {artist:?} {extra:?} {platform:?}");
     }
+    Ok(())
+}
+
+#[sqlx::test]
+async fn lost_song_proposal_can_remove_a_source(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let id = gone(&mut tx, lib.x).await?;
+    let source_id = db::extras::get(&mut tx, id).await?.unwrap().sources[0].id;
+
+    // Removing a source not on this lost song is refused.
+    let mut bad = lost_proposal("remove:wrong", vec![], None, None);
+    bad.remove_sources = vec![Uuid::now_v7()];
+    assert!(propose_lost(&mut tx, id, bad).await.is_err());
+
+    let mut remove = lost_proposal("remove:99", vec![], None, None);
+    remove.remove_sources = vec![source_id];
+    assert!(propose_lost(&mut tx, id, remove).await?.unwrap());
+    let listed = db::proposals::list(&mut tx, &Filter { extra: Some(id), ..Default::default() }, 10).await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].was["remove_sources"][0]["platform"], "soundcloud");
+    assert_eq!(listed[0].was["remove_sources"][0]["external_id"], "99");
+
+    let adopted = adopt(&mut tx, listed[0].id).await?;
+    tx.commit().await?;
+    assert_eq!(
+        adopted.details,
+        Details::LostSong(lost_song::Adopted { extra_id: id, sources_added: 0, sources_removed: 1, facts_changed: false })
+    );
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    assert!(db::extras::get(&mut tx, id).await?.unwrap().sources.is_empty());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn album_proposal_adds_and_removes_sources(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::proposals::album;
+    let lib = setup(connect).await?;
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let existing_src = crate::model::sources::validate(
+        crate::model::sources::Kind::Album,
+        crate::model::sources::NewSource { platform: "netease".into(), source_id: None, captured_at: None, secondary_source: None, data: json!({ "album_id": 111 }) },
+    )?;
+    let existing = db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Album(lib.album), &existing_src).await?;
+
+    let prop = Proposal::Album(album::Proposal {
+        key: "album:fix".into(),
+        agent: "research/code".into(),
+        job_id: None,
+        sources: vec![ProposedSource { platform: "netease".into(), secondary_source: None, data: json!({ "album_id": 222 }) }],
+        remove_sources: vec![existing.source_id],
+        reason: "wrong release id".into(),
+        evidence: Vec::new(),
+    });
+    // Needs edit_sources.
+    assert!(db::proposals::propose(&mut tx, May { sources: false }, Some(lib.album), &prop).await.is_err());
+    assert!(db::proposals::propose(&mut tx, May { sources: true }, Some(lib.album), &prop).await?.unwrap());
+
+    let listed = db::proposals::list(&mut tx, &Filter { album: Some(lib.album), ..Default::default() }, 10).await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].kind, listed[0].album_id), (Kind::Album, Some(lib.album)));
+    assert_eq!(listed[0].was["remove_sources"][0]["external_id"], "111");
+
+    let adopted = adopt(&mut tx, listed[0].id).await?;
+    tx.commit().await?;
+    assert_eq!(
+        adopted.details,
+        Details::Album(album::Adopted { album_id: lib.album, sources_added: 1, sources_removed: 1 })
+    );
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let sources = db::sources::list_for(&mut tx, lib.album).await?;
+    let ids: Vec<String> = sources.iter().filter_map(|s| s.external_id.clone()).collect();
+    assert_eq!(ids, ["222"]);
     Ok(())
 }

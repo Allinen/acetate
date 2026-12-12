@@ -68,6 +68,7 @@ pub struct ListParams {
     #[serde(default)]
     resolved: bool,
     artist: Option<Uuid>,
+    album: Option<Uuid>,
     lost_song: Option<Uuid>,
     platform: Option<String>,
     account: Option<String>,
@@ -87,7 +88,15 @@ pub async fn list(State(state): State<AppState>, user: CurrentUser, Query(params
         _ => return Err(AppError::BadRequest("`platform` and `account` go together".into())),
     };
     let mut tx = state.db(&user).await?;
-    let filter = Filter { kind: params.kind, resolved: params.resolved, artist: params.artist, extra: params.lost_song, account, before: params.before };
+    let filter = Filter {
+        kind: params.kind,
+        resolved: params.resolved,
+        artist: params.artist,
+        album: params.album,
+        extra: params.lost_song,
+        account,
+        before: params.before,
+    };
     Ok(Json(db::proposals::list(&mut tx, &filter, limit).await?))
 }
 

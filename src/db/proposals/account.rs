@@ -250,6 +250,7 @@ pub(super) async fn prepare(conn: &mut PgConnection, artist: Option<Uuid>, propo
     let (source, _) = check(conn, artist, proposal).await?;
     Ok(Prepared {
         artist_id: artist,
+        album_id: None,
         extra_id: None,
         platform: Some(source.platform),
         account: source.external_id,

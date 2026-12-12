@@ -372,6 +372,25 @@ async fn untrash(conn: &mut PgConnection, source_id: Uuid) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// If one of this source's snapshots is a file's origin, returns that file's display name.
+/// Caller must already have verified the user can see the source.
+pub(crate) async fn origin_of(conn: &mut PgConnection, source_id: Uuid) -> sqlx::Result<Option<String>> {
+    let system = super::as_system(conn).await?;
+    let filename = sqlx::query_scalar!(
+        r#"
+        SELECT COALESCE(f.original_filename, f.uploaded_filename) AS "filename!" FROM files f
+        JOIN source_snapshots ss ON ss.id = f.origin_snapshot_id
+        WHERE ss.source_id = $1
+        LIMIT 1
+        "#,
+        source_id
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    system.end(conn).await?;
+    Ok(filename)
+}
+
 /// Moves a source (with its snapshots) to the trash. False if there's no such source (or
 /// it's in the trash already).
 ///
@@ -388,20 +407,7 @@ pub async fn trash(conn: &mut PgConnection, source_id: Uuid) -> anyhow::Result<b
     if !seen {
         return Ok(false);
     }
-    let system = super::as_system(conn).await?;
-    let origin_of = sqlx::query_scalar!(
-        r#"
-        SELECT COALESCE(f.original_filename, f.uploaded_filename) AS "filename!" FROM files f
-        JOIN source_snapshots ss ON ss.id = f.origin_snapshot_id
-        WHERE ss.source_id = $1
-        LIMIT 1
-        "#,
-        source_id
-    )
-    .fetch_optional(&mut *conn)
-    .await?;
-    system.end(conn).await?;
-    if let Some(filename) = origin_of {
+    if let Some(filename) = origin_of(conn, source_id).await? {
         return Err(super::revisions::EditRejected::Invalid(format!(
             "it's where the file \"{filename}\" came from, and a file's origin can't be removed"
         ))

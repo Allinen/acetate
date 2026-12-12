@@ -593,6 +593,9 @@ pub struct Proposal {
     /// Sources to add to the track, as `POST /api/tracks/edit` takes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<ProposedSource>,
+    /// Sources of the track to move to the trash (refused for a file's origin).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove_sources: Vec<Uuid>,
     /// Covers to add to the track (staged uploads or copies of existing covers).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<ProposedCover>,
@@ -829,11 +832,12 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
         && proposal.new_variant.is_none()
         && proposal.status.is_none()
         && proposal.sources.is_empty()
+        && proposal.remove_sources.is_empty()
         && proposal.covers.is_empty()
         && proposal.albums.is_empty()
         && !proposal.single
     {
-        return Err(invalid("it proposes nothing: give a `patch`, a `new_variant`, a `status`, `sources`, `covers`, `albums`, or `single`".into()));
+        return Err(invalid("it proposes nothing: give a `patch`, a `new_variant`, a `status`, `sources`, `remove_sources`, `covers`, `albums`, or `single`".into()));
     }
     if proposal.patch.is_some() && proposal.new_variant.is_some() {
         return Err(invalid("a `patch` of one version or a `new_variant`, not both (they'd be one edit of the metadata)".into()));
@@ -893,7 +897,29 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
         let new = crate::model::sources::NewSource { platform: source.platform.clone(), source_id: None, captured_at: None, secondary_source: source.secondary_source, data: source.data.clone() };
         crate::model::sources::validate(crate::model::sources::Kind::Track, new).map_err(|e| invalid(e.to_string()))?;
     }
-    if !proposal.sources.is_empty() {
+    let mut remove_sources_info: Vec<serde_json::Value> = Vec::new();
+    if !proposal.remove_sources.is_empty() {
+        let mut seen: Vec<Uuid> = Vec::new();
+        for &source_id in &proposal.remove_sources {
+            if seen.contains(&source_id) {
+                return Err(invalid("the same source is listed twice".into()));
+            }
+            seen.push(source_id);
+            let found = sqlx::query!(
+                "SELECT platform, external_id FROM sources WHERE id = $1 AND track_id = $2 AND trashed_at IS NULL",
+                source_id,
+                track_id
+            )
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or_else(|| invalid(format!("source {source_id} isn't on this track")))?;
+            if let Some(filename) = super::sources::origin_of(conn, source_id).await? {
+                return Err(invalid(format!("source {source_id} is where the file \"{filename}\" came from, and a file's origin can't be removed")));
+            }
+            remove_sources_info.push(json!({ "id": source_id, "platform": found.platform, "external_id": found.external_id }));
+        }
+    }
+    if !proposal.sources.is_empty() || !proposal.remove_sources.is_empty() {
         fields.push("sources".into());
     }
     if !proposal.covers.is_empty() {
@@ -1010,6 +1036,9 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
     if let Some(was) = status_was {
         related["status_was"] = json!(was);
     }
+    if !remove_sources_info.is_empty() {
+        related["remove_sources_info"] = json!(remove_sources_info);
+    }
     let made = sqlx::query!(
         "INSERT INTO review_flags (kind, track_id, related) VALUES ('proposal', $1, $2)
          ON CONFLICT (track_id, (related ->> 'key')) WHERE kind = 'proposal' AND resolved_at IS NULL DO NOTHING",
@@ -1042,6 +1071,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
         status_was = object.remove("status_was").and_then(|v| v.as_str().map(String::from));
         // Stored by an earlier version of `propose`; not part of what was sent either.
         object.remove("facts_revision_id");
+        object.remove("remove_sources_info");
     }
     let proposal: Proposal = serde_json::from_value(related)?;
     let mut new_artists = Vec::new();
@@ -1261,9 +1291,22 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
             return Err(EditRejected::Stale { latest: None }.into());
         }
     }
+    for &source_id in &proposal.remove_sources {
+        let still_there = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM sources WHERE id = $1 AND track_id = $2 AND trashed_at IS NULL) AS "e!""#,
+            source_id,
+            row.track_id
+        )
+        .fetch_one(&mut *conn)
+        .await?;
+        if !still_there {
+            return Err(EditRejected::Stale { latest: None }.into());
+        }
+    }
     let made_variant = proposal.new_variant.is_some();
-    let sources = (!proposal.sources.is_empty()).then(|| SourcesEdit {
+    let sources = (!proposal.sources.is_empty() || !proposal.remove_sources.is_empty()).then(|| SourcesEdit {
         add: proposal.sources.iter().map(|s| AddSource { id: None, platform: s.platform.clone(), secondary_source: s.secondary_source, data: s.data.clone() }).collect(),
+        trash: proposal.remove_sources.clone(),
         ..Default::default()
     });
     let track = TrackEdit {

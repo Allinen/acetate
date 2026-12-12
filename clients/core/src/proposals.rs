@@ -24,17 +24,19 @@ const BATCH: usize = 1000;
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Artist,
+    Album,
     Account,
     LostSong,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Artist, Kind::Account, Kind::LostSong];
+    pub const ALL: [Kind; 4] = [Kind::Artist, Kind::Album, Kind::Account, Kind::LostSong];
 
     /// For a chip: "Artists".
     pub fn plural(self) -> &'static str {
         match self {
             Kind::Artist => "Artists",
+            Kind::Album => "Albums",
             Kind::Account => "Accounts",
             Kind::LostSong => "Lost songs",
         }
@@ -51,6 +53,9 @@ pub struct Listed {
     pub artist_id: Option<Uuid>,
     #[serde(default)]
     pub artist_name: Option<String>,
+    /// An album proposal's album (`name` is its title, `artists` its credited artists).
+    #[serde(default)]
+    pub album_id: Option<Uuid>,
     /// A lost song proposal's lost song, its title and its artists' names.
     #[serde(default)]
     pub extra_id: Option<Uuid>,
@@ -137,10 +142,10 @@ impl Listed {
             .collect()
     }
 
-    /// What the proposal is about, as a person names it: the artist, or the lost song.
+    /// What the proposal is about, as a person names it: the artist, album, or lost song.
     pub fn subject(&self) -> &str {
         match self.kind {
-            Kind::LostSong => self.name.as_deref().unwrap_or("?"),
+            Kind::Album | Kind::LostSong => self.name.as_deref().unwrap_or("?"),
             _ => self.artist_name.as_deref().unwrap_or(""),
         }
     }
@@ -207,6 +212,26 @@ impl Listed {
                 }
                 lines
             }
+            Kind::Album => {
+                let mut lines = Vec::new();
+                for (n, source) in self.proposal.get("sources").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                    let url = self.source_urls.get(n).cloned().flatten();
+                    let shown = match &url {
+                        Some(url) => url.trim_start_matches("https://").trim_start_matches("http://").to_string(),
+                        None => format!("{} {}", text(source, &["platform"]).unwrap_or("?"), source.get("data").map(Value::to_string).unwrap_or_default()),
+                    };
+                    let flag = match source.get("secondary_source").and_then(Value::as_bool) {
+                        Some(true) => ", a copy someone else posted",
+                        Some(false) => ", the maker's own",
+                        None => "",
+                    };
+                    lines.push(Line { text: format!("Add the source {shown}{flag}"), url });
+                }
+                for removed in removed_source_labels(self) {
+                    lines.push(plain(format!("Remove the source {removed}")));
+                }
+                lines
+            }
             Kind::LostSong => {
                 let mut lines = Vec::new();
                 for (n, source) in self.proposal.get("sources").and_then(Value::as_array).into_iter().flatten().enumerate() {
@@ -222,6 +247,9 @@ impl Listed {
                         None => "",
                     };
                     lines.push(Line { text: format!("Add the source {shown}{flag}"), url });
+                }
+                for removed in removed_source_labels(self) {
+                    lines.push(plain(format!("Remove the source {removed}")));
                 }
                 if let Some(change) = fact_change(self, "release_date", |v| v.as_str().unwrap_or("?").to_string()) {
                     lines.push(plain(format!("release date: {change}")));
@@ -253,6 +281,29 @@ impl Listed {
         .to_lowercase();
         words.iter().all(|w| haystack.contains(w.as_str()))
     }
+}
+
+/// Human-readable labels for `remove_sources`, using `was.remove_sources` when present.
+fn removed_source_labels(item: &Listed) -> Vec<String> {
+    let info = item.was.get("remove_sources").and_then(Value::as_array);
+    item.proposal
+        .get("remove_sources")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|id| {
+            if let Some(meta) = info.and_then(|arr| arr.iter().find(|v| text(v, &["id"]) == Some(id))) {
+                let platform = text(meta, &["platform"]).unwrap_or("?");
+                match text(meta, &["external_id"]) {
+                    Some(ext) => format!("{platform} {ext}"),
+                    None => format!("{platform} ({id})"),
+                }
+            } else {
+                id.to_string()
+            }
+        })
+        .collect()
 }
 
 /// A typed filter as the words `Listed::matches` takes.

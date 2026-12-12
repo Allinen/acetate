@@ -101,6 +101,24 @@ impl Proposals {
             };
             ui.label(RichText::new(format!("Source: {platform} {data}{secondary}")).color(P.muted).small());
         }
+        let remove_info = related.get("remove_sources_info").and_then(|s| s.as_array());
+        for source_id in related.get("remove_sources").and_then(|s| s.as_array()).into_iter().flatten().filter_map(|v| v.as_str()) {
+            let label = if let Some(info) = remove_info.and_then(|arr| arr.iter().find(|i| i.get("id").and_then(|v| v.as_str()) == Some(source_id))) {
+                let platform = info.get("platform").and_then(|p| p.as_str()).unwrap_or("?");
+                match info.get("external_id").and_then(|e| e.as_str()) {
+                    Some(ext) => format!("{platform} {ext}"),
+                    None => format!("{platform} ({source_id})"),
+                }
+            } else if let Some(src) = detail.and_then(|d| d.sources.iter().find(|s| s.id.to_string() == source_id)) {
+                match &src.external_id {
+                    Some(ext) => format!("{} {ext}", src.platform),
+                    None => format!("{} ({source_id})", src.platform),
+                }
+            } else {
+                source_id.to_string()
+            };
+            ui.label(RichText::new(format!("Remove source: {label}")).color(P.danger).small());
+        }
         for cover in related.get("covers").and_then(|c| c.as_array()).into_iter().flatten() {
             let main = if cover.get("main").and_then(|m| m.as_bool()) == Some(true) { " (main)" } else { "" };
             let desc = cover

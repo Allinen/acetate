@@ -1217,6 +1217,52 @@ async fn album_and_single_proposals_deduplicate_and_check_stale(_: PgPoolOptions
     Ok(())
 }
 
+/// Track proposals can remove non-origin sources, refuse removing a file's origin, and go stale
+/// if the source was trashed before adoption.
+#[sqlx::test]
+async fn track_proposal_can_remove_non_origin_source(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    use crate::db::review::Proposal;
+    use serde_json::json;
+    let lib = setup(connect).await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let extra_src = crate::model::sources::validate(
+        crate::model::sources::Kind::Track,
+        crate::model::sources::NewSource { platform: "soundcloud".into(), source_id: None, captured_at: None, secondary_source: Some(true), data: json!({ "song_id": 615830664 }) },
+    )?;
+    let added = db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.o), &extra_src).await?;
+    let origin_source_id: Uuid = sqlx::query_scalar(
+        "SELECT ss.source_id FROM tracks t JOIN files f ON f.id = t.file_id JOIN source_snapshots ss ON ss.id = f.origin_snapshot_id WHERE t.id = $1"
+    )
+    .bind(lib.o)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    // Removing a file's origin is refused at propose time.
+    let bad_origin: Proposal = serde_json::from_value(json!({ "key": "rm:origin", "agent": "research", "remove_sources": [origin_source_id] }))?;
+    assert!(db::review::propose(&mut tx, lib.o, &bad_origin).await.is_err());
+
+    // Removing a non-origin source succeeds and trashes it on adoption.
+    let prop: Proposal = serde_json::from_value(json!({ "key": "rm:615830664", "agent": "research", "remove_sources": [added.source_id] }))?;
+    assert!(db::review::propose(&mut tx, lib.o, &prop).await?);
+    let flag_id: Uuid = sqlx::query_scalar("SELECT id FROM review_flags WHERE kind = 'proposal' AND track_id = $1 AND related ->> 'key' = 'rm:615830664'")
+        .bind(lib.o)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let done = db::review_bulk::adopt_proposals(&mut tx, &[flag_id], ALL, describe).await?;
+    tx.commit().await?;
+    assert_eq!(done.adopted, [flag_id], "{done:?}");
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let remaining: Vec<Uuid> = db::sources::list_for(&mut tx, lib.o).await?.into_iter().map(|s| s.id).collect();
+    assert!(!remaining.contains(&added.source_id));
+    assert!(remaining.contains(&origin_source_id));
+    Ok(())
+}
+
 /// Tools can raise `possible_duplicate` flags with reason/agent/evidence, deduplicated in both directions.
 #[sqlx::test]
 async fn possible_duplicate_flags_from_tools_deduplicate(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {

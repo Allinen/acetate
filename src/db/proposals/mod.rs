@@ -13,6 +13,7 @@
 //! The JSON a tool sends for each kind is documented in `docs/tools.md`.
 
 pub mod account;
+pub mod album;
 pub mod artist;
 pub mod lost_song;
 
@@ -29,6 +30,7 @@ use super::revisions::EditRejected;
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     Artist,
+    Album,
     Account,
     LostSong,
 }
@@ -38,6 +40,7 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Artist => "artist",
+            Kind::Album => "album",
             Kind::Account => "account",
             Kind::LostSong => "lost_song",
         }
@@ -46,6 +49,7 @@ impl Kind {
     fn from_db(kind: &str) -> anyhow::Result<Kind> {
         match kind {
             "artist" => Ok(Kind::Artist),
+            "album" => Ok(Kind::Album),
             "account" => Ok(Kind::Account),
             "lost_song" => Ok(Kind::LostSong),
             other => anyhow::bail!("unknown proposal kind {other:?}"),
@@ -56,14 +60,15 @@ impl Kind {
     fn noun(self) -> &'static str {
         match self {
             Kind::Artist => "artist proposal",
+            Kind::Album => "album proposal",
             Kind::Account => "account proposal",
             Kind::LostSong => "lost song proposal",
         }
     }
 
-    /// Whether proposing and adopting also need `edit_sources`: they add sources, or move them.
+    /// Whether proposing and adopting also need `edit_sources`: they add, remove, or move sources.
     pub fn needs_sources(self) -> bool {
-        matches!(self, Kind::Account | Kind::LostSong)
+        matches!(self, Kind::Album | Kind::Account | Kind::LostSong)
     }
 }
 
@@ -103,6 +108,7 @@ pub(crate) fn invalid(kind: Kind, msg: impl Into<String>) -> anyhow::Error {
 #[derive(Debug, Clone)]
 pub enum Proposal {
     Artist(artist::Proposal),
+    Album(album::Proposal),
     Account(account::Proposal),
     LostSong(lost_song::Proposal),
 }
@@ -113,6 +119,7 @@ impl Proposal {
     pub fn parse(kind: Kind, value: serde_json::Value) -> Result<Proposal, serde_json::Error> {
         Ok(match kind {
             Kind::Artist => Proposal::Artist(serde_json::from_value(value)?),
+            Kind::Album => Proposal::Album(serde_json::from_value(value)?),
             Kind::Account => Proposal::Account(serde_json::from_value(value)?),
             Kind::LostSong => Proposal::LostSong(serde_json::from_value(value)?),
         })
@@ -121,6 +128,7 @@ impl Proposal {
     pub fn kind(&self) -> Kind {
         match self {
             Proposal::Artist(_) => Kind::Artist,
+            Proposal::Album(_) => Kind::Album,
             Proposal::Account(_) => Kind::Account,
             Proposal::LostSong(_) => Kind::LostSong,
         }
@@ -129,6 +137,7 @@ impl Proposal {
     fn key_and_agent(&self) -> (&str, &str) {
         match self {
             Proposal::Artist(p) => (&p.key, &p.agent),
+            Proposal::Album(p) => (&p.key, &p.agent),
             Proposal::Account(p) => (&p.key, &p.agent),
             Proposal::LostSong(p) => (&p.key, &p.agent),
         }
@@ -149,6 +158,7 @@ fn check_header(kind: Kind, key: &str, agent: &str) -> anyhow::Result<()> {
 /// What a kind's check made of a proposal, as stored.
 pub(crate) struct Prepared {
     pub artist_id: Option<Uuid>,
+    pub album_id: Option<Uuid>,
     pub extra_id: Option<Uuid>,
     pub platform: Option<String>,
     pub account: Option<String>,
@@ -161,6 +171,7 @@ pub(crate) struct Prepared {
 pub(crate) struct Open {
     pub id: Uuid,
     pub artist_id: Option<Uuid>,
+    pub album_id: Option<Uuid>,
     pub extra_id: Option<Uuid>,
     pub was: serde_json::Value,
 }
@@ -178,6 +189,7 @@ pub async fn propose(conn: &mut PgConnection, may: May, on: Option<Uuid>, propos
     check_header(kind, key, agent)?;
     let prepared = match proposal {
         Proposal::Artist(p) => artist::prepare(conn, on, p).await?,
+        Proposal::Album(p) => album::prepare(conn, on, p).await?,
         Proposal::Account(p) => account::prepare(conn, on, p).await?,
         Proposal::LostSong(p) => match lost_song::prepare(conn, on, p).await? {
             Ok(prepared) => prepared,
@@ -185,11 +197,12 @@ pub async fn propose(conn: &mut PgConnection, may: May, on: Option<Uuid>, propos
         },
     };
     let added = sqlx::query!(
-        "INSERT INTO proposals (kind, artist_id, extra_id, platform, account, proposal, was) VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (kind, (COALESCE(artist_id, extra_id, '00000000-0000-0000-0000-000000000000'::uuid)), (proposal ->> 'key'))
+        "INSERT INTO proposals (kind, artist_id, album_id, extra_id, platform, account, proposal, was) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (kind, (COALESCE(artist_id, album_id, extra_id, '00000000-0000-0000-0000-000000000000'::uuid)), (proposal ->> 'key'))
          WHERE resolved_at IS NULL DO NOTHING",
         kind.as_str(),
         prepared.artist_id,
+        prepared.album_id,
         prepared.extra_id,
         prepared.platform,
         prepared.account,
@@ -211,6 +224,8 @@ pub struct Listed {
     /// change `group`, about an account no artist holds.
     pub artist_id: Option<Uuid>,
     pub artist_name: Option<String>,
+    /// The album an album proposal is on (`name` is its title, `artists` its credited artists).
+    pub album_id: Option<Uuid>,
     /// The lost song a lost song proposal is on, and its title and the names of the artists
     /// it's on, as they are now.
     pub extra_id: Option<Uuid>,
@@ -250,9 +265,11 @@ pub struct Listed {
 pub struct Filter<'a> {
     pub kind: Option<Kind>,
     pub resolved: bool,
-    /// An artist or account proposal on this artist; a lost song proposal on a lost song by
-    /// this artist (or by one merged into it).
+    /// An artist or account proposal on this artist; an album proposal on an album by this
+    /// artist; a lost song proposal on a lost song by this artist (or by one merged into it).
     pub artist: Option<Uuid>,
+    /// On this album.
+    pub album: Option<Uuid>,
     /// On this lost song.
     pub extra: Option<Uuid>,
     /// (platform, account)
@@ -266,14 +283,20 @@ pub async fn list(conn: &mut PgConnection, filter: &Filter<'_>, limit: i64) -> s
     let (platform, account) = filter.account.unzip();
     let rows = sqlx::query!(
         r#"
-        SELECT p.id, p.kind, p.artist_id, a.name AS "artist_name?", p.extra_id, e.name AS "name?",
-               ARRAY(SELECT x.name FROM extra_links l JOIN artists x ON x.id = l.artist_id
-                     WHERE l.extra_id = p.extra_id ORDER BY lower(x.name)) AS "artists!",
+        SELECT p.id, p.kind, p.artist_id, a.name AS "artist_name?", p.album_id, p.extra_id,
+               COALESCE(e.name, al.title) AS "name?",
+               CASE WHEN p.kind = 'album'
+                    THEN ARRAY(SELECT x.name FROM album_credits ac JOIN artists x ON x.id = ac.artist_id
+                               WHERE ac.album_id = p.album_id ORDER BY ac.position)
+                    ELSE ARRAY(SELECT x.name FROM extra_links l JOIN artists x ON x.id = l.artist_id
+                               WHERE l.extra_id = p.extra_id ORDER BY lower(x.name))
+               END AS "artists!",
                p.platform, p.account, p.proposal, p.was,
                COALESCE(ta.name, tg.name) AS "to_name?", m.name AS "merge_from_name?",
                p.created_at, p.resolved_at, u.username AS "resolved_by?", p.resolution
         FROM proposals p
         LEFT JOIN artists a ON a.id = p.artist_id
+        LEFT JOIN albums al ON al.id = p.album_id
         LEFT JOIN extras e ON e.id = p.extra_id
         LEFT JOIN artists ta ON ta.id = (p.proposal #>> '{to,artist_id}')::uuid
         LEFT JOIN groupings tg ON tg.id = (p.proposal #>> '{to,grouping_id}')::uuid
@@ -281,18 +304,21 @@ pub async fn list(conn: &mut PgConnection, filter: &Filter<'_>, limit: i64) -> s
         LEFT JOIN users u ON u.id = p.resolved_by
         WHERE (p.resolved_at IS NOT NULL) = $1
           AND ($2::text IS NULL OR p.kind = $2)
-          AND ($3::uuid IS NULL OR CASE WHEN p.kind = 'lost_song'
-                   THEN p.extra_id IN (SELECT l.extra_id FROM merged_artists($3) mm(id) JOIN extra_links l ON l.artist_id = mm.id)
+          AND ($3::uuid IS NULL OR CASE
+                   WHEN p.kind = 'lost_song' THEN p.extra_id IN (SELECT l.extra_id FROM merged_artists($3) mm(id) JOIN extra_links l ON l.artist_id = mm.id)
+                   WHEN p.kind = 'album' THEN p.album_id IN (SELECT ac.album_id FROM merged_artists($3) mm(id) JOIN album_credits ac ON ac.artist_id = mm.id)
                    ELSE p.artist_id = $3 END)
-          AND ($4::uuid IS NULL OR p.extra_id = $4)
-          AND ($5::text IS NULL OR (p.platform = $5 AND p.account = $6))
-          AND ($7::uuid IS NULL OR p.id < $7)
+          AND ($4::uuid IS NULL OR p.album_id = $4)
+          AND ($5::uuid IS NULL OR p.extra_id = $5)
+          AND ($6::text IS NULL OR (p.platform = $6 AND p.account = $7))
+          AND ($8::uuid IS NULL OR p.id < $8)
         ORDER BY p.id DESC
-        LIMIT $8
+        LIMIT $9
         "#,
         filter.resolved,
         filter.kind.map(Kind::as_str),
         filter.artist,
+        filter.album,
         filter.extra,
         platform,
         account,
@@ -329,6 +355,12 @@ pub async fn list(conn: &mut PgConnection, filter: &Filter<'_>, limit: i64) -> s
                 .flatten()
                 .map(|s| registry.open_url(s["platform"].as_str().unwrap_or_default(), "track", &s["data"]))
                 .collect(),
+            Kind::Album => row.proposal["sources"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| registry.open_url(s["platform"].as_str().unwrap_or_default(), "album", &s["data"]))
+                .collect(),
             _ => Vec::new(),
         };
         listed.push(Listed {
@@ -336,6 +368,7 @@ pub async fn list(conn: &mut PgConnection, filter: &Filter<'_>, limit: i64) -> s
             kind,
             artist_id: row.artist_id,
             artist_name: row.artist_name,
+            album_id: row.album_id,
             extra_id: row.extra_id,
             name: row.name,
             artists: row.artists,
@@ -390,6 +423,7 @@ async fn also_named(conn: &mut PgConnection, asked: &[(Uuid, Uuid, String)]) -> 
 #[serde(untagged)]
 pub enum Details {
     Artist(artist::Adopted),
+    Album(album::Adopted),
     Account(account::Adopted),
     LostSong(lost_song::Adopted),
 }
@@ -408,7 +442,7 @@ pub struct Adopted {
 /// made over was changed since: then it stays open, to reject.
 pub async fn adopt(conn: &mut PgConnection, id: Uuid, may: May) -> anyhow::Result<Option<Adopted>> {
     let Some(row) = sqlx::query!(
-        "SELECT kind, artist_id, extra_id, was, proposal FROM proposals WHERE id = $1 AND resolved_at IS NULL FOR UPDATE",
+        "SELECT kind, artist_id, album_id, extra_id, was, proposal FROM proposals WHERE id = $1 AND resolved_at IS NULL FOR UPDATE",
         id
     )
     .fetch_optional(&mut *conn)
@@ -418,12 +452,13 @@ pub async fn adopt(conn: &mut PgConnection, id: Uuid, may: May) -> anyhow::Resul
     };
     let kind = Kind::from_db(&row.kind)?;
     may.check(kind)?;
-    let open = Open { id, artist_id: row.artist_id, extra_id: row.extra_id, was: row.was };
+    let open = Open { id, artist_id: row.artist_id, album_id: row.album_id, extra_id: row.extra_id, was: row.was };
     let proposal = Proposal::parse(kind, row.proposal)?;
     let (key, agent) = proposal.key_and_agent();
     check_header(kind, key, agent)?;
     let details = match &proposal {
         Proposal::Artist(p) => Details::Artist(artist::adopt(conn, &open, p).await?),
+        Proposal::Album(p) => Details::Album(album::adopt(conn, &open, p).await?),
         Proposal::Account(p) => Details::Account(account::adopt(conn, &open, p).await?),
         Proposal::LostSong(p) => Details::LostSong(lost_song::adopt(conn, &open, p).await?),
     };

@@ -185,7 +185,14 @@ class _Client:
         return (yield _Call("POST", "/api/proposals", json_body={"kind": kind, "on": on, "proposal": proposal, "preview": preview}))
 
     def _proposals(
-        self, kind: str | None, resolved: bool, artist_id: str | None, lost_song_id: str | None, platform: str | None = None, account: str | None = None
+        self,
+        kind: str | None,
+        resolved: bool,
+        artist_id: str | None,
+        lost_song_id: str | None,
+        platform: str | None = None,
+        account: str | None = None,
+        album_id: str | None = None,
     ) -> _Operation[list[dict[str, Any]]]:
         listed: list[dict[str, Any]] = []
         before = None
@@ -194,6 +201,7 @@ class _Client:
                 "kind": kind,
                 "resolved": "true" if resolved else None,
                 "artist": artist_id,
+                "album": album_id,
                 "lost_song": lost_song_id,
                 "platform": platform,
                 "account": account,
@@ -570,18 +578,36 @@ class Acetate(_Client):
         `resolution`: a rejection's says why). Of one artist if `artist_id` is given."""
         return self._run(self._proposals("artist", resolved, artist_id, None))
 
+    def propose_album(self, album_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+        """Proposes adding or removing external sources on an album, for a person to adopt or
+        reject on the Review page. `proposal`: `{"key", "agent", "job_id"?, "sources"?,
+        "remove_sources"?, "reason"?, "evidence"?}`. Needs `edit_sources` too. Answers
+        `{"added": bool}`: false if one with the same key is open."""
+        return self._run(self._propose("album", album_id, proposal, preview))
+
+    def album_proposals(self, *, resolved: bool = False, album_id: str | None = None, artist_id: str | None = None) -> list[dict[str, Any]]:
+        """Album proposals, newest first: open ones, or settled ones (`resolved`). Of one
+        album, or on one artist's albums."""
+        return self._run(self._proposals("album", resolved, artist_id, None, album_id=album_id))
+
     def proposals(
-        self, *, kind: str | None = None, resolved: bool = False, artist_id: str | None = None, lost_song_id: str | None = None
+        self,
+        *,
+        kind: str | None = None,
+        resolved: bool = False,
+        artist_id: str | None = None,
+        album_id: str | None = None,
+        lost_song_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Proposals of every kind (or only `kind`: `"artist"`, `"account"` or `"lost_song"`),
+        """Proposals of every kind (or only `kind`: `"artist"`, `"album"`, `"account"` or `"lost_song"`),
         newest first: open ones, or settled ones (`resolved`, with their `resolution`: a
-        rejection's says why). On one artist (and, for lost songs, those by it) or one lost
-        song. Every page is fetched. Each has `id`, `kind`, `artist_id`, `artist_name`,
-        `extra_id`, `name`, `artists`, `platform`, `account`, `proposal`, `was` (what its
-        subject was when proposed), `to_name`, `merge_from_name`, `also_named`, `account_url`,
-        `source_urls`, `created_at`, `resolved_at`, `resolved_by` and `resolution`; what
-        doesn't apply to its kind is None, or empty."""
-        return self._run(self._proposals(kind, resolved, artist_id, lost_song_id))
+        rejection's says why). On one artist (and, for albums/lost songs, those by it), one
+        album, or one lost song. Every page is fetched. Each has `id`, `kind`, `artist_id`,
+        `artist_name`, `album_id`, `extra_id`, `name`, `artists`, `platform`, `account`,
+        `proposal`, `was` (what its subject was when proposed), `to_name`, `merge_from_name`,
+        `also_named`, `account_url`, `source_urls`, `created_at`, `resolved_at`, `resolved_by`
+        and `resolution`; what doesn't apply to its kind is None, or empty."""
+        return self._run(self._proposals(kind, resolved, artist_id, lost_song_id, album_id=album_id))
 
     def review_flags(self, *, kind: str | None = None, resolved: bool = False, track_id: str | None = None) -> list[dict[str, Any]]:
         """Review flags, newest first: open ones, or settled ones (`resolved`, with their
@@ -878,11 +904,25 @@ class AsyncAcetate(_Client):
         """As `Acetate.artist_proposals`."""
         return await self._run(self._proposals("artist", resolved, artist_id, None))
 
+    async def propose_album(self, album_id: str, proposal: dict[str, Any], *, preview: bool = False) -> dict[str, Any]:
+        """As `Acetate.propose_album`."""
+        return await self._run(self._propose("album", album_id, proposal, preview))
+
+    async def album_proposals(self, *, resolved: bool = False, album_id: str | None = None, artist_id: str | None = None) -> list[dict[str, Any]]:
+        """As `Acetate.album_proposals`."""
+        return await self._run(self._proposals("album", resolved, artist_id, None, album_id=album_id))
+
     async def proposals(
-        self, *, kind: str | None = None, resolved: bool = False, artist_id: str | None = None, lost_song_id: str | None = None
+        self,
+        *,
+        kind: str | None = None,
+        resolved: bool = False,
+        artist_id: str | None = None,
+        album_id: str | None = None,
+        lost_song_id: str | None = None,
     ) -> list[dict[str, Any]]:
         """As `Acetate.proposals`."""
-        return await self._run(self._proposals(kind, resolved, artist_id, lost_song_id))
+        return await self._run(self._proposals(kind, resolved, artist_id, lost_song_id, album_id=album_id))
 
     async def review_flags(self, *, kind: str | None = None, resolved: bool = False, track_id: str | None = None) -> list[dict[str, Any]]:
         """As `Acetate.review_flags`."""
