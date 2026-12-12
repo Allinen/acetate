@@ -47,7 +47,7 @@ impl ConstellationHasher {
 
     pub fn push(&mut self, stereo: &[f32]) {
         self.mono_buf.reserve(stereo.len() / 2);
-        for frame in stereo.chunks_exact(2) {
+        for frame in stereo.as_chunks::<2>().0 {
             self.mono_buf.push(0.5 * (frame[0] + frame[1]));
         }
         // Boxcar low-pass + decimate at 29.4 samples/step (44,100 / 1,500).
@@ -215,7 +215,7 @@ fn hash_triplet(f1: usize, f2: usize, dt: usize) -> i32 {
 
 /// Symmetric coarse-index thinning: keeps only hashes divisible by [`COARSE_THIN_K`].
 pub fn thin_coarse(hashes: &[(i32, i32)]) -> Vec<(i32, i32)> {
-    hashes.iter().copied().filter(|(h, _)| (*h as u32) % COARSE_THIN_K == 0).collect()
+    hashes.iter().copied().filter(|(h, _)| (*h as u32).is_multiple_of(COARSE_THIN_K)).collect()
 }
 
 /// Drops occurrences of any single hash beyond `max_repeats` (query-time anti-loop guard).
@@ -262,7 +262,7 @@ pub fn deserialize_hashes(bytes: &[u8]) -> Result<Vec<(i32, i32)>, String> {
         return Err("constellation hash file truncated".into());
     }
     let mut out = Vec::with_capacity(count);
-    for chunk in body.chunks_exact(8) {
+    for chunk in body.as_chunks::<8>().0 {
         let h = i32::from_le_bytes(chunk[0..4].try_into().unwrap());
         let t = i32::from_le_bytes(chunk[4..8].try_into().unwrap());
         out.push((h, t));
