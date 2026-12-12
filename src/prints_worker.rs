@@ -29,10 +29,11 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
     let sem = Arc::new(Semaphore::new(workers));
     let mut processed_since_idle: u64 = 0;
     let mut batch_started = Instant::now();
+    let mut after: Option<String> = None;
 
     loop {
         let batch_size = (workers as i64 * 16).max(16);
-        let candidates = match fetch_unprinted(&pool, batch_size).await {
+        let candidates = match fetch_unprinted(&pool, after.as_deref(), batch_size).await {
             Ok(list) => list,
             Err(err) => {
                 tracing::warn!("audio print worker couldn't query unprinted files: {err:#}");
@@ -41,8 +42,8 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
             }
         };
 
-        let todo: Vec<String> = candidates.into_iter().filter(|sha| !failed.contains(sha)).collect();
-        if todo.is_empty() {
+        if candidates.is_empty() {
+            after = None;
             if processed_since_idle > 0 {
                 if let Ok(stats) = fetch_stats(&pool).await {
                     tracing::info!(
@@ -55,6 +56,14 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
                 processed_since_idle = 0;
             }
             tokio::time::sleep(Duration::from_secs(IDLE_POLL_SECS)).await;
+            continue;
+        }
+
+        // Advance the keyset cursor past this page before filtering `failed` so a full
+        // batch of unprintable/missing files cannot stall the worker on the first page.
+        after = candidates.last().cloned();
+        let todo: Vec<String> = candidates.into_iter().filter(|sha| !failed.contains(sha)).collect();
+        if todo.is_empty() {
             continue;
         }
 
@@ -92,6 +101,7 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
                 }
                 Ok((sha, Ok(None))) => {
                     // Blob missing on disk; don't spin on it.
+                    tracing::warn!("audio print skipped for {sha}: blob missing on disk");
                     failed.insert(sha);
                 }
                 Ok((sha, Err(err))) => {
@@ -106,10 +116,10 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
     }
 }
 
-async fn fetch_unprinted(pool: &PgPool, limit: i64) -> anyhow::Result<Vec<String>> {
+async fn fetch_unprinted(pool: &PgPool, after: Option<&str>, limit: i64) -> anyhow::Result<Vec<String>> {
     let mut tx = db::begin(pool, None).await?;
     let system = db::as_system(&mut tx).await?;
-    let list = db::prints::unprinted_files(&mut tx, limit).await?;
+    let list = db::prints::unprinted_files(&mut tx, after, limit).await?;
     system.end(&mut tx).await?;
     Ok(list)
 }

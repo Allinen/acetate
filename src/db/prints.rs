@@ -186,9 +186,14 @@ pub async fn stored_coarse_hashes(conn: &mut PgConnection, sha256: &str) -> sqlx
     Ok(Some(rows))
 }
 
-/// Unique unpurged audio file `sha256`s that do not yet have a current print row.
+/// Unique unpurged audio file `sha256`s that do not yet have a current print row,
+/// ordered by `sha256` and optionally starting strictly after `after`.
 /// Caller must be inside `db::as_system`.
-pub async fn unprinted_files(conn: &mut PgConnection, limit: i64) -> sqlx::Result<Vec<String>> {
+pub async fn unprinted_files(
+    conn: &mut PgConnection,
+    after: Option<&str>,
+    limit: i64,
+) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
         r#"
         SELECT DISTINCT f.sha256
@@ -197,12 +202,14 @@ pub async fn unprinted_files(conn: &mut PgConnection, limit: i64) -> sqlx::Resul
           ON p.sha256 = f.sha256 AND p.format = $1 AND p.pd_profile = $2
         WHERE f.purged_at IS NULL
           AND p.id IS NULL
+          AND ($3::text IS NULL OR f.sha256 > $3)
         ORDER BY f.sha256
-        LIMIT $3
+        LIMIT $4
         "#,
     )
     .bind(PRINT_FORMAT as i32)
     .bind(CONSTELLATION_PROFILE)
+    .bind(after)
     .bind(limit)
     .fetch_all(&mut *conn)
     .await
