@@ -107,6 +107,7 @@ pub struct Controller {
     loudness_pending: Mutex<HashSet<Uuid>>,
     loudness_slots: Mutex<HashMap<Uuid, Arc<loudness::TrackLoudnessSlot>>>,
     loudness_cache_path: Mutex<Option<PathBuf>>,
+    runtime: tokio::runtime::Handle,
     ctx: egui::Context,
 }
 
@@ -147,6 +148,7 @@ impl Controller {
             loudness_pending: Mutex::default(),
             loudness_slots: Mutex::default(),
             loudness_cache_path: Mutex::default(),
+            runtime: tokio::runtime::Handle::current(),
             ctx,
         })
     }
@@ -690,7 +692,7 @@ impl Controller {
             return slot;
         }
         let this = self.clone();
-        tokio::spawn(async move {
+        self.runtime.spawn(async move {
             let path = format!("/api/files/{file_id}/loudness");
             let res = this.api.send_json::<TrackLoudness>(reqwest::Method::GET, &path, None).await;
             this.loudness_pending.lock().unwrap().remove(&file_id);
@@ -990,5 +992,26 @@ mod tests {
         assert_ne!(items, (0..100).collect::<Vec<_>>(), "(1 in 100! to fail by chance)");
         items.sort();
         assert_eq!(items, (0..100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn enabling_loudness_outside_tokio_runtime_does_not_panic() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("acetate-loudness-test-{}", std::process::id()));
+        let controller = runtime.block_on(async { Controller::new(Api::new(dir), egui::Context::default()) });
+        controller.view.lock().unwrap().current = Some(QueueItem {
+            track_id: Uuid::nil(),
+            file_id: Uuid::nil(),
+            source: AudioSource::File,
+            title: String::new(),
+            artist: String::new(),
+            album: None,
+            duration_ms: None,
+            cover: None,
+            codec: None,
+            sha256: None,
+        });
+        // UI calls `set_loudness` from the UI thread, outside `runtime.block_on` / `enter`.
+        controller.set_loudness(true, DEFAULT_TARGET_LUFS);
     }
 }

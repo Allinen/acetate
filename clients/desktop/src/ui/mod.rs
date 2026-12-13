@@ -1111,9 +1111,7 @@ impl App {
         shell.runtime.block_on(shell.controller.set_quality(shell.settings.stream_kbps));
         shell.controller.set_equalizer(shell.settings.eq_enabled, shell.settings.eq_gains);
         shell.controller.set_loudness_cache_dir(&shell.data_dir);
-        let _guard = shell.runtime.enter();
         shell.controller.set_loudness(shell.settings.loudness_enabled, shell.settings.loudness_target_lufs);
-        drop(_guard);
         shell.runtime.block_on(shell.controller.set_order(shell.settings.play_order));
         if let Some(output) = shell.settings.output.clone() {
             let c = shell.controller.clone();
