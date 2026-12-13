@@ -8,12 +8,14 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 use crate::db;
 use crate::storage::BlobStore;
 
 const IDLE_POLL_SECS: u64 = 60;
 const LOG_EVERY: u64 = 250;
+const LOG_INTERVAL: Duration = Duration::from_secs(30);
 
 pub fn spawn(pool: PgPool, store: BlobStore, workers: usize) {
     if workers == 0 {
@@ -29,7 +31,17 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
     let sem = Arc::new(Semaphore::new(workers));
     let mut processed_since_idle: u64 = 0;
     let mut batch_started = Instant::now();
+    let mut last_log = Instant::now();
     let mut after: Option<String> = None;
+
+    match fetch_stats(&pool).await {
+        Ok(stats) => {
+            tracing::info!("audio print worker status: {}/{} files printed", stats.printed, stats.total);
+        }
+        Err(err) => {
+            tracing::warn!("audio print worker couldn't query initial print stats: {err:#}");
+        }
+    }
 
     loop {
         let batch_size = (workers as i64 * 16).max(16);
@@ -69,25 +81,26 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
 
         if processed_since_idle == 0 {
             batch_started = Instant::now();
+            last_log = Instant::now();
         }
 
-        let mut handles = Vec::with_capacity(todo.len());
+        let mut tasks = JoinSet::new();
         for sha in todo {
             let permit = sem.clone().acquire_owned().await.expect("semaphore open");
             let pool = pool.clone();
             let store = store.clone();
-            handles.push(tokio::spawn(async move {
+            tasks.spawn(async move {
                 let _permit = permit;
                 let res = db::prints::ensure_printed(&pool, &store, &sha).await;
                 (sha, res)
-            }));
+            });
         }
 
-        for handle in handles {
-            match handle.await {
+        while let Some(joined) = tasks.join_next().await {
+            match joined {
                 Ok((_sha, Ok(Some(_)))) => {
                     processed_since_idle += 1;
-                    if processed_since_idle.is_multiple_of(LOG_EVERY)
+                    if (processed_since_idle.is_multiple_of(LOG_EVERY) || last_log.elapsed() >= LOG_INTERVAL)
                         && let Ok(stats) = fetch_stats(&pool).await
                     {
                         let elapsed = batch_started.elapsed().as_secs_f64().max(0.1);
@@ -97,6 +110,7 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
                             stats.printed,
                             stats.total
                         );
+                        last_log = Instant::now();
                     }
                 }
                 Ok((sha, Ok(None))) => {
