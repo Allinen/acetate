@@ -118,6 +118,10 @@ pub enum Action {
     SetPlayOrder(acetate_core::playback::PlayOrder),
     /// The equalizer: on or off, and each band's gain (dB).
     SetEqualizer(bool, [f32; 10]),
+    /// ReplayGain / loudness normalization: on or off, and target loudness (LUFS).
+    SetLoudness(bool, f32),
+    /// Toggle ReplayGain / loudness normalization on or off.
+    ToggleLoudness,
     /// Lyrics timing: whether Bluetooth is in use, and the Bluetooth and other audio delays (ms).
     SetLyricsTiming { bluetooth: bool, bluetooth_delay_ms: u32, other_delay_ms: u32 },
     /// Switch between the Bluetooth and other lyrics timing delays.
@@ -1106,6 +1110,10 @@ impl App {
         shell.controller.set_volume(shell.settings.volume, shell.settings.muted);
         shell.runtime.block_on(shell.controller.set_quality(shell.settings.stream_kbps));
         shell.controller.set_equalizer(shell.settings.eq_enabled, shell.settings.eq_gains);
+        shell.controller.set_loudness_cache_dir(&shell.data_dir);
+        let _guard = shell.runtime.enter();
+        shell.controller.set_loudness(shell.settings.loudness_enabled, shell.settings.loudness_target_lufs);
+        drop(_guard);
         shell.runtime.block_on(shell.controller.set_order(shell.settings.play_order));
         if let Some(output) = shell.settings.output.clone() {
             let c = shell.controller.clone();
@@ -1394,6 +1402,18 @@ impl App {
                     self.shell.settings.eq_gains = gains;
                     self.shell.controller.set_equalizer(enabled, gains);
                     self.settings_changed = Some(Instant::now());
+                }
+                Action::SetLoudness(enabled, target_lufs) => {
+                    self.shell.settings.loudness_enabled = enabled;
+                    self.shell.settings.loudness_target_lufs = target_lufs;
+                    self.shell.controller.set_loudness(enabled, target_lufs);
+                    self.settings_changed = Some(Instant::now());
+                }
+                Action::ToggleLoudness => {
+                    let enabled = !self.shell.settings.loudness_enabled;
+                    self.shell.settings.loudness_enabled = enabled;
+                    self.shell.controller.set_loudness(enabled, self.shell.settings.loudness_target_lufs);
+                    self.shell.settings.save(&self.shell.data_dir);
                 }
                 Action::SetLyricsTiming { bluetooth, bluetooth_delay_ms, other_delay_ms } => {
                     self.shell.settings.lyrics_bluetooth = bluetooth;

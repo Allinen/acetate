@@ -105,11 +105,13 @@ impl SoundTab {
         section(ui, "Lyrics timing");
         self.lyrics_timing(ui, shell, player);
 
+        section(ui, "Loudness normalization");
+        loudness_normalization(ui, shell);
+
         section(ui, "Equalizer");
         self.equalizer(ui, shell);
     }
 
-    /// Ten bands, an octave apart; heard as they're moved.
     fn equalizer(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
         use crate::playback::eq::{headroom_db, BANDS, RANGE_DB};
         let (mut enabled, mut gains) = (shell.settings.eq_enabled, shell.settings.eq_gains);
@@ -147,6 +149,31 @@ impl SoundTab {
         let note = if enabled && headroom < -0.05 { format!(" The sound is lowered by {:.0} dB to make room for the boosts, so they can't clip.", -headroom) } else { String::new() };
         hint(ui, &format!("Gain in dB per band (Hz); double-click a band to flatten it.{note}"));
     }
+}
+
+fn loudness_normalization(ui: &mut egui::Ui, shell: &mut Shell) {
+    use acetate_core::playback::loudness::{DEFAULT_TARGET_LUFS, MAX_TARGET_LUFS, MIN_TARGET_LUFS};
+    let mut enabled = shell.settings.loudness_enabled;
+    let mut target = shell.settings.loudness_target_lufs;
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut enabled, "On");
+        ui.add_space(12.0);
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.label(RichText::new("Target").color(P.muted));
+            let slider = egui::Slider::new(&mut target, MIN_TARGET_LUFS..=MAX_TARGET_LUFS).step_by(0.5).show_value(false);
+            if ui.add_sized([180.0, 20.0], slider).double_clicked() {
+                target = DEFAULT_TARGET_LUFS;
+            }
+            ui.label(RichText::new(format!("{target:.1} LUFS")).color(P.muted));
+            if (target - DEFAULT_TARGET_LUFS).abs() > 0.05 && ui.button("Default").clicked() {
+                target = DEFAULT_TARGET_LUFS;
+            }
+        });
+    });
+    if (enabled, target) != (shell.settings.loudness_enabled, shell.settings.loudness_target_lufs) {
+        shell.act(Action::SetLoudness(enabled, target));
+    }
+    hint(ui, "Evens out volume differences between tracks (ReplayGain) using integrated loudness, without clipping peaks. Double-click the slider for -18.0 LUFS.");
 }
 
 /// What happens at the end of a list, and how shuffle picks (repeat-one, `r`, and shuffle,

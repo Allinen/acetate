@@ -25,6 +25,7 @@ use rodio::source::SeekError;
 use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, Player, Sample, SampleRate, Source};
 
 use super::eq::{Equalized, Equalizer, Gains};
+use super::loudness::{LoudnessConfig, Normalized, TrackLoudnessSlot};
 use super::opus::OpusSource;
 use super::stream::RemoteFile;
 
@@ -42,10 +43,10 @@ pub enum Command {
     Compare { a: (Uuid, RemoteFile), b: (Uuid, RemoteFile), side_b: bool, at: Duration, follow: bool },
     /// Opens two files for a `Compare` at `at`, ahead of it, so it starts at once.
     Warm { a: (Uuid, RemoteFile), b: (Uuid, RemoteFile), at: Duration },
-    Replace { file: RemoteFile, paused: bool, at: Duration, fade: bool, follow: bool },
+    Replace { file: RemoteFile, loudness: Arc<TrackLoudnessSlot>, paused: bool, at: Duration, fade: bool, follow: bool },
     /// What to play when the current track ends (None: nothing, stop there). Replaces
     /// whatever was there before.
-    SetNext(Option<RemoteFile>),
+    SetNext(Option<(RemoteFile, Arc<TrackLoudnessSlot>)>),
     Pause,
     Resume,
     /// Jump to this point of the current track.
@@ -59,6 +60,8 @@ pub enum Command {
     Output(Option<String>),
     /// The equalizer: on or off, and each band's gain (dB). Applies at once, to what plays too.
     Equalizer(bool, Gains),
+    /// Loudness normalization: on or off, and target loudness in LUFS. Applies at once.
+    Loudness(bool, f32),
     /// Start (`Some`) or stop (`None`) the lyrics-timing calibration beat on the mixer.
     Calibrate(Option<Arc<super::calibrate::Shared>>),
 }
@@ -134,16 +137,22 @@ pub fn start(
         let mut warm: Option<Warm> = None;
         let mut calibration: Option<(Player, Arc<super::calibrate::Shared>)> = None;
         let equalizer = Arc::new(Equalizer::default());
-        let open_track = |file: RemoteFile| -> Result<Track, String> { Ok(Box::new(Tap::new(Equalized::new(decode(file)?, equalizer.clone()), tap_scope.clone()))) };
+        let loudness_config = Arc::new(LoudnessConfig::default());
+        let open_track = |file: RemoteFile, slot: Arc<TrackLoudnessSlot>| -> Result<Track, String> {
+            Ok(Box::new(Tap::new(
+                Equalized::new(Normalized::new(decode(file)?, loudness_config.clone(), slot), equalizer.clone()),
+                tap_scope.clone(),
+            )))
+        };
         loop {
             // Short waits while fading in (the volume moves in small steps), else 30 ms.
             let wait = if fading_in.is_some() { Duration::from_millis(5) } else { Duration::from_millis(30) };
             match receiver.recv_timeout(wait) {
                 Ok(command) => match command {
-                    Command::Replace { file, paused, at, fade, follow } => {
+                    Command::Replace { file, loudness, paused, at, fade, follow } => {
                         pair = None;
                         // Open the new one first, while the old one plays on.
-                        let opened = open_track(file);
+                        let opened = open_track(file, loudness);
                         replace(&mut player, &mut control, &mut switches_before, &mut fading_in, volume, opened, paused, at, false, fade, follow, &errors);
                     }
                     Command::Compare { a, b, side_b, at, follow } => {
@@ -197,8 +206,8 @@ pub fn start(
                             warm = Some(Warm { a: a.0, b: b.0, at, select, track });
                         }
                     }
-                    Command::SetNext(file) => {
-                        let track = match file.map(open_track) {
+                    Command::SetNext(next) => {
+                        let track = match next.map(|(file, slot)| open_track(file, slot)) {
                             Some(Ok(track)) => Some(track),
                             Some(Err(err)) => {
                                 errors(err);
@@ -243,6 +252,7 @@ pub fn start(
                         }
                     }
                     Command::Equalizer(enabled, gains) => equalizer.set(enabled, gains),
+                    Command::Loudness(enabled, target_lufs) => loudness_config.set(enabled, target_lufs),
                     Command::Calibrate(shared) => {
                         calibration = shared.map(|shared| {
                             let cal = Player::connect_new(device.mixer());

@@ -4,16 +4,20 @@
 pub mod calibrate;
 pub mod engine;
 pub mod eq;
+pub mod loudness;
 pub mod opus;
 pub mod media_keys;
 pub use acetate_core::playback::{AudioSource, PlayerView, QueueItem, queue, queue_item, scrobble};
 pub mod spectrum;
 pub mod stream;
 
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
+use acetate_core::playback::loudness::{compute_gain, TrackLoudness, DEFAULT_TARGET_LUFS};
 use eframe::egui;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
@@ -96,6 +100,13 @@ pub struct Controller {
     unplayable: Mutex<std::collections::HashSet<Uuid>>,
     /// Something to tell the user (tracks passed over), for the UI to take.
     pub notice: Mutex<Option<String>>,
+    /// ReplayGain / loudness normalization setting: `(enabled, target_lufs)`.
+    loudness_setting: Mutex<(bool, f32)>,
+    /// Cached loudness measurements by `file_id`, persisted to `loudness.json` for offline use.
+    loudness_cache: Mutex<HashMap<Uuid, Option<TrackLoudness>>>,
+    loudness_pending: Mutex<HashSet<Uuid>>,
+    loudness_slots: Mutex<HashMap<Uuid, Arc<loudness::TrackLoudnessSlot>>>,
+    loudness_cache_path: Mutex<Option<PathBuf>>,
     ctx: egui::Context,
 }
 
@@ -131,6 +142,11 @@ impl Controller {
             on_disk: Default::default(),
             unplayable: Mutex::default(),
             notice: Mutex::default(),
+            loudness_setting: Mutex::new((false, DEFAULT_TARGET_LUFS)),
+            loudness_cache: Mutex::default(),
+            loudness_pending: Mutex::default(),
+            loudness_slots: Mutex::default(),
+            loudness_cache_path: Mutex::default(),
             ctx,
         })
     }
@@ -353,9 +369,10 @@ impl Controller {
             let fetched = if self.playable(&item) { Some(self.fetch(item.file_id, self.path_of(&item)).await) } else { None };
             match fetched {
                 Some(Ok(file)) => {
+                    let loudness = self.prepare_loudness(item.file_id, item.source);
                     let mut state = self.state.lock().await;
                     if state.generation == generation {
-                        self.send(Command::Replace { file, paused, at, fade, follow: false });
+                        self.send(Command::Replace { file, loudness, paused, at, fade, follow: false });
                         state.handed = generation;
                     }
                     break;
@@ -606,6 +623,110 @@ impl Controller {
         self.send(Command::Equalizer(enabled, gains));
     }
 
+    pub fn set_loudness_cache_dir(&self, data_dir: &Path) {
+        let path = data_dir.join("loudness.json");
+        if let Ok(bytes) = std::fs::read(&path)
+            && let Ok(map) = serde_json::from_slice::<HashMap<Uuid, TrackLoudness>>(&bytes)
+        {
+            let mut cache = self.loudness_cache.lock().unwrap();
+            for (id, info) in map {
+                cache.entry(id).or_insert(Some(info));
+            }
+        }
+        *self.loudness_cache_path.lock().unwrap() = Some(path);
+    }
+
+    pub fn set_loudness(self: &Arc<Self>, enabled: bool, target_lufs: f32) {
+        *self.loudness_setting.lock().unwrap() = (enabled, target_lufs);
+        self.send(Command::Loudness(enabled, target_lufs));
+        if enabled {
+            let current = self.view.lock().unwrap().current.clone();
+            if let Some(item) = current {
+                self.prepare_loudness(item.file_id, item.source);
+            }
+        }
+    }
+
+    pub fn loudness_status(&self, file_id: Uuid, source: AudioSource) -> Option<loudness::LoudnessState> {
+        let (enabled, target_lufs) = *self.loudness_setting.lock().unwrap();
+        if !enabled {
+            return None;
+        }
+        if source != AudioSource::File {
+            return Some(loudness::LoudnessState::Unavailable);
+        }
+        if self.loudness_pending.lock().unwrap().contains(&file_id) {
+            return Some(loudness::LoudnessState::Pending);
+        }
+        match self.loudness_cache.lock().unwrap().get(&file_id).copied() {
+            Some(Some(info)) => Some(match compute_gain(info, target_lufs) {
+                Some(plan) => loudness::LoudnessState::Applied(plan),
+                None => loudness::LoudnessState::Unavailable,
+            }),
+            Some(None) => Some(loudness::LoudnessState::Unavailable),
+            None => Some(if self.api.connection().is_offline() {
+                loudness::LoudnessState::Unavailable
+            } else {
+                loudness::LoudnessState::Pending
+            }),
+        }
+    }
+
+    fn prepare_loudness(self: &Arc<Self>, file_id: Uuid, source: AudioSource) -> Arc<loudness::TrackLoudnessSlot> {
+        let cached = self.loudness_cache.lock().unwrap().get(&file_id).copied().flatten();
+        let slot = {
+            let mut slots = self.loudness_slots.lock().unwrap();
+            let slot = slots.entry(file_id).or_insert_with(|| loudness::TrackLoudnessSlot::new(cached)).clone();
+            if let Some(info) = cached {
+                slot.set(info);
+            }
+            slot
+        };
+        let enabled = self.loudness_setting.lock().unwrap().0;
+        if !enabled || source != AudioSource::File || self.loudness_cache.lock().unwrap().contains_key(&file_id) {
+            return slot;
+        }
+        if self.api.connection().is_offline() || !self.loudness_pending.lock().unwrap().insert(file_id) {
+            return slot;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let path = format!("/api/files/{file_id}/loudness");
+            let res = this.api.send_json::<TrackLoudness>(reqwest::Method::GET, &path, None).await;
+            this.loudness_pending.lock().unwrap().remove(&file_id);
+            match res {
+                Ok(info) => {
+                    this.loudness_cache.lock().unwrap().insert(file_id, Some(info));
+                    if let Some(slot) = this.loudness_slots.lock().unwrap().get(&file_id) {
+                        slot.set(info);
+                    }
+                    this.save_loudness_cache();
+                }
+                Err(_) => {
+                    if !this.api.connection().is_offline() {
+                        this.loudness_cache.lock().unwrap().insert(file_id, None);
+                    }
+                }
+            }
+            this.ctx.request_repaint();
+        });
+        slot
+    }
+
+    fn save_loudness_cache(&self) {
+        let Some(path) = self.loudness_cache_path.lock().unwrap().clone() else { return };
+        let map: HashMap<Uuid, TrackLoudness> = self
+            .loudness_cache
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, info)| info.map(|v| (*id, v)))
+            .collect();
+        if let Ok(bytes) = serde_json::to_vec(&map) {
+            let _ = std::fs::write(path, bytes);
+        }
+    }
+
     pub fn volume(&self) -> (f32, bool) {
         *self.volume.lock().unwrap()
     }
@@ -774,11 +895,13 @@ impl Controller {
                 && !state.fetching
                 && state.next_failed != Some(state.next_asked);
             if let Some((next, file_id)) = wanted.then(|| self.upcoming(&state)).flatten() {
+                let source = state.queue.item(next).map(|i| i.source).unwrap_or_default();
                 state.fetching = true;
                 let asked = state.next_asked;
                 drop(state);
                 let this = self.clone();
                 tokio::spawn(async move {
+                    let loudness = this.prepare_loudness(file_id.0, source);
                     let result = this.fetch(file_id.0, file_id.1).await;
                     let mut state = this.state.lock().await;
                     if state.next_asked != asked {
@@ -788,7 +911,7 @@ impl Controller {
                     match result {
                         Ok(file) => {
                             state.appended = Some(next);
-                            this.send(Command::SetNext(Some(file)));
+                            this.send(Command::SetNext(Some((file, loudness))));
                         }
                         // Offline: passed over; the one after it is tried next.
                         Err(_) if this.api.connection().is_offline() => {

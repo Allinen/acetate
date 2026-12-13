@@ -163,6 +163,20 @@ pub async fn query_candidates(
     Ok(ranked)
 }
 
+/// Loads the `acetate_audioprint::Info` stored for `sha256`, if printed at the current profile.
+/// Caller must be inside `db::as_system`.
+pub async fn stored_info(conn: &mut PgConnection, sha256: &str) -> sqlx::Result<Option<acetate_audioprint::print::Info>> {
+    let raw: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT info FROM audio_prints WHERE sha256 = $1 AND format = $2 AND pd_profile = $3",
+    )
+    .bind(sha256)
+    .bind(PRINT_FORMAT as i32)
+    .bind(CONSTELLATION_PROFILE)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(raw.and_then(|v| serde_json::from_value(v).ok()))
+}
+
 /// Loads the `K = 16` coarse hashes stored for `sha256`, if printed at the current profile.
 /// Caller must be inside `db::as_system`.
 pub async fn stored_coarse_hashes(conn: &mut PgConnection, sha256: &str) -> sqlx::Result<Option<Vec<(i32, i32)>>> {

@@ -82,15 +82,8 @@ pub async fn stream_file(
     serve_audio(&state, &blob, original_allowed, kbps, request).await
 }
 
-/// `GET /api/files/{id}/print`: the file's `acetate-audioprint` binary (`APRT` format).
-/// Computes and caches the print on demand if the background worker hasn't reached it yet.
-/// Previous (replaced) files of a track need `view_history`.
-pub async fn file_print(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path(file_id): Path<Uuid>,
-) -> Result<Response, AppError> {
-    let mut tx = state.db(&user).await?;
+async fn visible_file_sha256(state: &AppState, user: &CurrentUser, file_id: Uuid) -> Result<String, AppError> {
+    let mut tx = state.db(user).await?;
     let file = sqlx::query!(
         r#"
         SELECT f.sha256, f.purged_at,
@@ -122,8 +115,20 @@ pub async fn file_print(
             purged_at.format("%Y-%m-%d")
         )));
     }
+    Ok(file.sha256)
+}
 
-    let bytes = crate::db::prints::ensure_printed(&state.pool, &state.store, &file.sha256)
+/// `GET /api/files/{id}/print`: the file's `acetate-audioprint` binary (`APRT` format).
+/// Computes and caches the print on demand if the background worker hasn't reached it yet.
+/// Previous (replaced) files of a track need `view_history`.
+pub async fn file_print(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(file_id): Path<Uuid>,
+) -> Result<Response, AppError> {
+    let sha256 = visible_file_sha256(&state, &user, file_id).await?;
+
+    let bytes = crate::db::prints::ensure_printed(&state.pool, &state.store, &sha256)
         .await?
         .ok_or(AppError::NotFound)?;
 
@@ -134,10 +139,47 @@ pub async fn file_print(
         axum::http::HeaderName::from_static("x-print-format"),
         axum::http::HeaderValue::from_str(&acetate_audioprint::FORMAT.to_string()).unwrap(),
     );
-    if let Ok(etag) = axum::http::HeaderValue::from_str(&format!("\"{}\"", file.sha256)) {
+    if let Ok(etag) = axum::http::HeaderValue::from_str(&format!("\"{sha256}\"")) {
         headers.insert(axum::http::header::ETAG, etag);
     }
     Ok(response)
+}
+
+#[derive(serde::Serialize)]
+pub struct LoudnessResponse {
+    pub loudness_lufs: Option<f64>,
+    pub peak_dbfs: f64,
+}
+
+/// `GET /api/files/{id}/loudness`: ITU-R BS.1770 integrated loudness (LUFS) and peak (dBFS)
+/// for ReplayGain / loudness normalization. Computes and caches the audio print on demand
+/// if not yet printed.
+pub async fn file_loudness(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(file_id): Path<Uuid>,
+) -> Result<axum::Json<LoudnessResponse>, AppError> {
+    let sha256 = visible_file_sha256(&state, &user, file_id).await?;
+
+    let mut tx = crate::db::begin(&state.pool, None).await?;
+    let system = crate::db::as_system(&mut tx).await?;
+    let stored = crate::db::prints::stored_info(&mut tx, &sha256).await?;
+    system.end(&mut tx).await?;
+    tx.commit().await?;
+
+    let info = match stored {
+        Some(info) => info,
+        None => {
+            let bytes = crate::db::prints::ensure_printed(&state.pool, &state.store, &sha256)
+                .await?
+                .ok_or(AppError::NotFound)?;
+            acetate_audioprint::Print::from_bytes(&bytes)
+                .map_err(|e| anyhow::anyhow!("invalid audio print: {e}"))?
+                .info
+        }
+    };
+
+    Ok(axum::Json(LoudnessResponse { loudness_lufs: info.loudness_lufs, peak_dbfs: info.peak_dbfs }))
 }
 
 #[derive(Debug, serde::Deserialize)]
