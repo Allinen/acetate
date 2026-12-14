@@ -642,6 +642,8 @@ impl Controller {
         *self.loudness_setting.lock().unwrap() = (enabled, target_lufs);
         self.send(Command::Loudness(enabled, target_lufs));
         if enabled {
+            // Drop any earlier transient-failure markers so tracks can retry.
+            self.loudness_cache.lock().unwrap().retain(|_, v| v.is_some());
             let current = self.view.lock().unwrap().current.clone();
             if let Some(item) = current {
                 self.prepare_loudness(item.file_id, item.source);
@@ -688,27 +690,43 @@ impl Controller {
         if !enabled || source != AudioSource::File || self.loudness_cache.lock().unwrap().contains_key(&file_id) {
             return slot;
         }
-        if self.api.connection().is_offline() || !self.loudness_pending.lock().unwrap().insert(file_id) {
+        let local_path = self.locals.lock().unwrap().get(&file_id).cloned();
+        let offline = self.api.connection().is_offline();
+        if (offline && local_path.is_none()) || !self.loudness_pending.lock().unwrap().insert(file_id) {
             return slot;
         }
         let this = self.clone();
         self.runtime.spawn(async move {
-            let path = format!("/api/files/{file_id}/loudness");
-            let res = this.api.send_json::<TrackLoudness>(reqwest::Method::GET, &path, None).await;
+            let mut measured = None;
+            if !offline {
+                let path = format!("/api/files/{file_id}/loudness");
+                match this.api.send_json::<TrackLoudness>(reqwest::Method::GET, &path, None).await {
+                    Ok(info) => measured = Some(info),
+                    Err(err) => eprintln!("loudness fetch failed for {file_id}: {err}"),
+                }
+            }
+            if measured.is_none()
+                && let Some(path) = local_path
+            {
+                match tokio::task::spawn_blocking(move || loudness::measure_file(&path)).await {
+                    Ok(Ok(info)) => measured = Some(info),
+                    Ok(Err(err)) => eprintln!("local loudness measurement failed for {file_id}: {err}"),
+                    Err(err) => eprintln!("local loudness task failed for {file_id}: {err}"),
+                }
+            }
             this.loudness_pending.lock().unwrap().remove(&file_id);
-            match res {
-                Ok(info) => {
+            match measured {
+                Some(info) => {
                     this.loudness_cache.lock().unwrap().insert(file_id, Some(info));
                     if let Some(slot) = this.loudness_slots.lock().unwrap().get(&file_id) {
                         slot.set(info);
                     }
                     this.save_loudness_cache();
                 }
-                Err(_) => {
-                    if !this.api.connection().is_offline() {
-                        this.loudness_cache.lock().unwrap().insert(file_id, None);
-                    }
+                None if !this.api.connection().is_offline() => {
+                    this.loudness_cache.lock().unwrap().insert(file_id, None);
                 }
+                None => {}
             }
             this.ctx.request_repaint();
         });

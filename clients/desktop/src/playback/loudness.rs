@@ -200,6 +200,133 @@ impl<S: Source> Source for Normalized<S> {
     }
 }
 
+const MEASURE_SR: u32 = 48_000;
+
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    x: [f64; 2],
+    y: [f64; 2],
+}
+
+impl Biquad {
+    fn new(b: [f64; 3], a0: f64, a1: f64, a2: f64) -> Self {
+        Self { b: [b[0] / a0, b[1] / a0, b[2] / a0], a: [a1 / a0, a2 / a0], x: [0.0; 2], y: [0.0; 2] }
+    }
+
+    fn run(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
+        self.x = [x, self.x[0]];
+        self.y = [y, self.y[0]];
+        y
+    }
+}
+
+/// BS.1770 K-weighting filters (high shelf + high pass) at `MEASURE_SR`.
+fn k_weighting() -> [Biquad; 2] {
+    let sr = MEASURE_SR as f64;
+    let (g, f0, q) = (3.999_843_853_973_347, 1_681.974_450_955_533, 0.707_175_236_955_419_6);
+    let a = 10f64.powf(g / 40.0);
+    let w0 = 2.0 * std::f64::consts::PI * f0 / sr;
+    let alpha = w0.sin() / (2.0 * q);
+    let cos = w0.cos();
+    let shelf = Biquad::new(
+        [
+            a * ((a + 1.0) + (a - 1.0) * cos + 2.0 * a.sqrt() * alpha),
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+            a * ((a + 1.0) + (a - 1.0) * cos - 2.0 * a.sqrt() * alpha),
+        ],
+        (a + 1.0) - (a - 1.0) * cos + 2.0 * a.sqrt() * alpha,
+        2.0 * ((a - 1.0) - (a + 1.0) * cos),
+        (a + 1.0) - (a - 1.0) * cos - 2.0 * a.sqrt() * alpha,
+    );
+    let (f0, q) = (38.135_470_876_024_44, 0.500_327_037_323_877_3);
+    let w0 = 2.0 * std::f64::consts::PI * f0 / sr;
+    let alpha = w0.sin() / (2.0 * q);
+    let cos = w0.cos();
+    let high_pass = Biquad::new([(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0], 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+    [shelf, high_pass]
+}
+
+fn integrated_loudness(blocks_100ms: &[f64]) -> Option<f64> {
+    let block_len = 4.0 * MEASURE_SR as f64 / 10.0;
+    let z: Vec<f64> = blocks_100ms.windows(4).map(|w| w.iter().sum::<f64>() / block_len).collect();
+    let lufs = |z: f64| -0.691 + 10.0 * z.log10();
+    let above_abs: Vec<f64> = z.into_iter().filter(|&z| z > 0.0 && lufs(z) > -70.0).collect();
+    if above_abs.is_empty() {
+        return None;
+    }
+    let relative = lufs(above_abs.iter().sum::<f64>() / above_abs.len() as f64) - 10.0;
+    let gated: Vec<f64> = above_abs.into_iter().filter(|&z| lufs(z) > relative).collect();
+    if gated.is_empty() {
+        return None;
+    }
+    Some(lufs(gated.iter().sum::<f64>() / gated.len() as f64))
+}
+
+fn round_to(x: f64, places: i32) -> f64 {
+    let m = 10f64.powi(places);
+    (x * m).round() / m + 0.0
+}
+
+/// Computes ITU-R BS.1770 integrated loudness and sample peak from any `rodio::Source`.
+pub fn measure_source<S: Source>(source: S) -> TrackLoudness {
+    use std::num::NonZero;
+    let channels = NonZero::new(2).unwrap();
+    let rate = NonZero::new(MEASURE_SR).unwrap();
+    let resampled: Box<dyn Source<Item = Sample>> = if source.channels() == channels && source.sample_rate() == rate {
+        Box::new(source)
+    } else {
+        Box::new(rodio::source::UniformSourceIterator::new(source, channels, rate))
+    };
+
+    let mut k_weight = [k_weighting(), k_weighting()];
+    let mut k_blocks = Vec::new();
+    let mut k_current = 0.0f64;
+    let mut k_count = 0usize;
+    let mut peak = 0.0f32;
+    let block_samples = MEASURE_SR as usize / 10;
+
+    let mut iter = resampled;
+    while let (Some(l), Some(r)) = (iter.next(), iter.next()) {
+        peak = peak.max(l.abs()).max(r.abs());
+        let kl = k_weight[0].iter_mut().fold(l as f64, |x, f| f.run(x));
+        let kr = k_weight[1].iter_mut().fold(r as f64, |x, f| f.run(x));
+        k_current += kl * kl + kr * kr;
+        k_count += 1;
+        if k_count == block_samples {
+            k_blocks.push(k_current);
+            k_current = 0.0;
+            k_count = 0;
+        }
+    }
+
+    TrackLoudness {
+        loudness_lufs: integrated_loudness(&k_blocks).map(|l| round_to(l, 1)),
+        peak_dbfs: round_to(20.0 * (peak as f64 + 1e-12).log10(), 2),
+    }
+}
+
+/// Measures BS.1770 loudness and peak from a local audio file on disk (for offline playback).
+pub fn measure_file(path: &std::path::Path) -> Result<TrackLoudness, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let len = file.metadata().map(|m| m.len()).ok();
+    let mut builder = rodio::Decoder::builder().with_data(std::io::BufReader::new(file)).with_seekable(false).with_gapless(true);
+    if let Some(len) = len {
+        builder = builder.with_byte_len(len);
+    }
+    match builder.build() {
+        Ok(decoder) => Ok(measure_source(decoder)),
+        Err(err) => {
+            let file = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+            match super::opus::OpusSource::new(Box::new(file)) {
+                Ok(opus) => Ok(measure_source(opus)),
+                Err(_) => Err(format!("decode {}: {err}", path.display())),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZero;
@@ -249,5 +376,27 @@ mod tests {
             last = s;
         }
         assert!((last - target).abs() < 1e-5);
+    }
+
+    #[test]
+    fn measure_source_computes_lufs_and_peak() {
+        // 1 second of 1 kHz stereo sine at 0.5 amplitude (-6.02 dBFS peak).
+        let frames = 48_000;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for i in 0..frames {
+            let s = 0.5 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 48_000.0).sin();
+            samples.push(s);
+            samples.push(s);
+        }
+        let info = measure_source(test_source(samples));
+        assert!((info.peak_dbfs - (-6.02)).abs() < 0.05, "unexpected peak {}", info.peak_dbfs);
+        let lufs = info.loudness_lufs.expect("sine wave should have finite loudness");
+        assert!(lufs > -12.0 && lufs < -3.0, "unexpected loudness {lufs}");
+    }
+
+    #[test]
+    fn measure_source_silence_returns_none_lufs() {
+        let info = measure_source(test_source(vec![0.0; 48_000 * 2]));
+        assert!(info.loudness_lufs.is_none());
     }
 }
