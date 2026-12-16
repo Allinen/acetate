@@ -152,19 +152,77 @@ impl Search {
         self.best(&pattern, query, texts, limit)
     }
 
-    /// Whether every fuzzy word matched close together: its letters spread over no more
-    /// than twice its length, and a bit (so "thrd" finds "The Third", "gdspln" "God's
-    /// Plan"). Letters picked out of a long title by chance don't count.
+    /// Whether every fuzzy word matched close together on its own non-overlapping span: its
+    /// letters spread over no more than twice its length, and a bit (so "thrd" finds "The
+    /// Third", "gdspln" "God's Plan", and "artist artis" doesn't match "artist - song").
     fn fits(&mut self, pattern: &Pattern, text: &str, indices: &mut Vec<u32>) -> bool {
-        let haystack = Utf32Str::new(text, &mut self.buffer);
-        pattern.atoms.iter().filter(|a| !a.negative && a.kind == AtomKind::Fuzzy).all(|atom| {
-            indices.clear();
-            if atom.indices(haystack, &mut self.matcher, indices).is_none() {
-                return false;
+        let mut atoms: Vec<&nucleo_matcher::pattern::Atom> = pattern.atoms.iter().filter(|a| !a.negative && a.kind == AtomKind::Fuzzy).collect();
+        if atoms.len() <= 1 {
+            let Some(atom) = atoms.first() else { return true };
+            return self.fit_span(atom, text, indices).is_some();
+        }
+        // Longest atom first so `"artis"` claims `"artist"` before `"arti"` does.
+        atoms.sort_by_key(|a| std::cmp::Reverse(a.needle_text().len()));
+        let mut budget = 64;
+        self.fits_disjoint(&atoms, &[text], indices, &mut budget)
+    }
+
+    /// The tightest matching byte range of `atom` in `slice`, if it fits within the spread limit.
+    fn fit_span(&mut self, atom: &nucleo_matcher::pattern::Atom, slice: &str, indices: &mut Vec<u32>) -> Option<(usize, usize)> {
+        if slice.is_empty() {
+            return None;
+        }
+        indices.clear();
+        let haystack = Utf32Str::new(slice, &mut self.buffer);
+        atom.indices(haystack, &mut self.matcher, indices)?;
+        let (&first, &last) = (indices.iter().min()?, indices.iter().max()?);
+        if (last - first + 1) as usize > 2 * atom.needle_text().len() + 2 {
+            return None;
+        }
+        let mut start = None;
+        let mut end = slice.len();
+        for (ci, (bi, ch)) in slice.char_indices().enumerate() {
+            let ci = ci as u32;
+            if ci == first {
+                start = Some(bi);
             }
-            let (Some(first), Some(last)) = (indices.iter().min(), indices.iter().max()) else { return true };
-            (last - first + 1) as usize <= 2 * atom.needle_text().len() + 2
-        })
+            if ci == last {
+                end = bi + ch.len_utf8();
+                break;
+            }
+        }
+        Some((start?, end))
+    }
+
+    /// Assigns each atom to a non-overlapping span across `slices`.
+    fn fits_disjoint(&mut self, atoms: &[&nucleo_matcher::pattern::Atom], slices: &[&str], indices: &mut Vec<u32>, budget: &mut usize) -> bool {
+        let Some((&atom, rest)) = atoms.split_first() else { return true };
+        for (i, &slice) in slices.iter().enumerate() {
+            let mut cursor = 0;
+            while cursor < slice.len() {
+                let Some((s, e)) = self.fit_span(atom, &slice[cursor..], indices) else { break };
+                let (abs_s, abs_e) = (cursor + s, cursor + e);
+                if *budget == 0 {
+                    return true;
+                }
+                *budget -= 1;
+                let mut next_slices: Vec<&str> = Vec::with_capacity(slices.len() + 1);
+                next_slices.extend_from_slice(&slices[..i]);
+                if abs_s > 0 {
+                    next_slices.push(&slice[..abs_s]);
+                }
+                if abs_e < slice.len() {
+                    next_slices.push(&slice[abs_e..]);
+                }
+                next_slices.extend_from_slice(&slices[i + 1..]);
+                if self.fits_disjoint(rest, &next_slices, indices, budget) {
+                    return true;
+                }
+                // Try a later occurrence inside this slice if this one blocked another atom.
+                cursor = abs_s + slice[abs_s..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        false
     }
 
     /// The best `limit`, best first: a name that is exactly what was typed, then ones that
@@ -175,27 +233,10 @@ impl Search {
             return Vec::new();
         }
         let typed = query.to_lowercase();
-        let repeated: Vec<(&str, usize)> = {
-            let words: Vec<&str> = typed.split_whitespace().collect();
-            let mut out = Vec::new();
-            for (idx, &w) in words.iter().enumerate() {
-                if words[..idx].contains(&w) {
-                    continue;
-                }
-                let count = words[idx..].iter().filter(|&&other| other == w).count();
-                if count > 1 {
-                    out.push((w, count));
-                }
-            }
-            out
-        };
         let mut indices = Vec::new();
         // (how well the name itself matches: 0 exact, 1 starts with it, 2 other; score; length)
         let mut hits: Vec<(u8, u32, u32, u32)> = Vec::new();
         for (i, text) in texts.iter().enumerate() {
-            if !repeated.iter().all(|(w, need)| text.match_indices(w).count() >= *need) {
-                continue;
-            }
             let haystack = Utf32Str::new(text, &mut self.buffer);
             if let Some(score) = pattern.score(haystack, &mut self.matcher) {
                 if !self.fits(pattern, text, &mut indices) {
@@ -319,14 +360,22 @@ mod tests {
 
     #[test]
     fn repeated_words_require_as_many_occurrences() {
-        let mut texts = Texts::with_capacity(3);
+        let mut texts = Texts::with_capacity(5);
         texts.push_lowercase(&["Artist"]);
         texts.push_lowercase(&["Artist Artist"]);
         texts.push_lowercase(&["Artist", "Artist"]);
+        texts.push_lowercase(&["Artist - Song"]);
+        texts.push_lowercase(&["Artist - Arti"]);
         let texts = texts.finish();
         let mut search = Search::default();
         let (pattern, typed) = parse("artist artist");
         let found: Vec<u32> = search.best(&pattern, &typed, &texts, 5).into_iter().map(|h| h.0).collect();
         assert_eq!(found, [1, 2], "single 'Artist' excluded; both double-occurrences match");
+        let (pattern, typed) = parse("artist artis");
+        let found: Vec<u32> = search.best(&pattern, &typed, &texts, 5).into_iter().map(|h| h.0).collect();
+        assert_eq!(found, [1, 2], "'artist artis' does not match 'Artist - Song' or 'Artist - Arti'");
+        let (pattern, typed) = parse("arti artis");
+        let found: Vec<u32> = search.best(&pattern, &typed, &texts, 5).into_iter().map(|h| h.0).collect();
+        assert!(found.contains(&4) && !found.contains(&3), "'arti artis' matches 'Artist - Arti' via backtracking, not 'Artist - Song'");
     }
 }

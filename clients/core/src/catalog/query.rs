@@ -143,21 +143,70 @@ pub struct Query {
     pub fields: Vec<Term>,
 }
 
-/// Whether `text` (and optionally `extra`) contains every word in `words`, requiring at
-/// least as many non-overlapping occurrences as the word appears in `words`.
+/// Whether `text` (and optionally `extra`) contains every word in `words` as
+/// non-overlapping occurrences, so `"artist artis"` won't match `"artist - song"` twice on
+/// the same word, while `"arti artis"` still matches `"artist - arti"`.
 pub fn contains_words(text: &str, extra: &str, words: &[String]) -> bool {
-    for (i, word) in words.iter().enumerate() {
-        // Count each distinct word once.
-        if words[..i].iter().any(|prev| prev == word) {
+    match words {
+        [] => return true,
+        [w] => return text.contains(w.as_str()) || (!extra.is_empty() && extra.contains(w.as_str())),
+        _ => {}
+    }
+    if !words.iter().all(|w| text.contains(w.as_str()) || (!extra.is_empty() && extra.contains(w.as_str()))) {
+        return false;
+    }
+    let collect = |s: &str, w: &str, offset: usize, out: &mut Vec<(usize, usize)>| {
+        if w.is_empty() {
+            return;
+        }
+        let mut from = 0;
+        while let Some(rel) = s[from..].find(w) {
+            let start = from + rel;
+            out.push((offset + start, offset + start + w.len()));
+            from = start + s[start..].chars().next().map_or(1, char::len_utf8);
+        }
+    };
+    let extra_offset = text.len() + 1;
+    let mut lists: Vec<Vec<(usize, usize)>> = Vec::with_capacity(words.len());
+    for w in words {
+        if w.is_empty() {
             continue;
         }
-        let need = words[i..].iter().filter(|w| *w == word).count();
-        let have = text.match_indices(word.as_str()).count() + if extra.is_empty() { 0 } else { extra.match_indices(word.as_str()).count() };
-        if have < need {
+        let mut spans = Vec::new();
+        collect(text, w, 0, &mut spans);
+        if !extra.is_empty() {
+            collect(extra, w, extra_offset, &mut spans);
+        }
+        if spans.is_empty() {
             return false;
         }
+        lists.push(spans);
     }
-    true
+    // Most constrained word first (fewest matches, then longest span) to prune fast.
+    lists.sort_by_key(|spans| (spans.len(), std::cmp::Reverse(spans[0].1 - spans[0].0)));
+    fn assign(idx: usize, lists: &[Vec<(usize, usize)>], chosen: &mut Vec<(usize, usize)>, budget: &mut usize) -> bool {
+        if idx == lists.len() {
+            return true;
+        }
+        for &(s, e) in &lists[idx] {
+            if chosen.iter().any(|&(cs, ce)| s < ce && cs < e) {
+                continue;
+            }
+            if *budget == 0 {
+                return true;
+            }
+            *budget -= 1;
+            chosen.push((s, e));
+            if assign(idx + 1, lists, chosen, budget) {
+                return true;
+            }
+            chosen.pop();
+        }
+        false
+    }
+    let mut chosen = Vec::with_capacity(lists.len());
+    let mut budget = 256;
+    assign(0, &lists, &mut chosen, &mut budget)
 }
 
 impl Query {
@@ -374,6 +423,12 @@ mod tests {
         assert!(contains_words("artist\0artist", "", &words("artist artist")));
         assert!(contains_words("artist", "artist.flac", &words("artist artist")));
         assert!(!contains_words("aaa", "", &words("aa aa")), "non-overlapping");
+        assert!(contains_words("aaa", "", &words("aa a")));
+        // Overlapping prefixes cannot share the same word, but backtracking finds valid pairings.
+        assert!(!contains_words("artist - song", "", &words("artist artis")));
+        assert!(contains_words("artist - arti", "", &words("arti artis")));
+        assert!(!contains_words("artist - arti", "", &words("arti arti artis")));
+        assert!(contains_words("soundcloud", "", &words("sound cloud")));
     }
 
     #[test]
