@@ -71,6 +71,12 @@ pub struct Queue {
 }
 
 impl Queue {
+    /// Empties the list and the queue while keeping the user's `PlayOrder` settings.
+    pub fn clear(&mut self) {
+        let order = self.order;
+        *self = Queue { order, ..Queue::default() };
+    }
+
     /// Plays from a list: `start` first, then the rest (shuffled: the others in a random
     /// order). The queue stays. Returns the track to play.
     pub fn play_list(&mut self, items: Vec<QueueItem>, start: usize, shuffled: bool) -> Option<QueueItem> {

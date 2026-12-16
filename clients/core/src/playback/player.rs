@@ -304,7 +304,7 @@ impl Player {
     /// Stops and empties the list and the queue.
     pub fn stop(&self) {
         self.change(|s, out| {
-            s.queue = Queue::default();
+            s.queue.clear();
             s.slot = None;
             s.playing = false;
             s.paused = false;

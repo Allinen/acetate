@@ -555,7 +555,7 @@ impl Controller {
     /// starts with their own, brought back from their last session).
     pub async fn stop(&self) {
         let mut state = self.state.lock().await;
-        state.queue = queue::Queue::default();
+        state.queue.clear();
         state.generation += 1;
         state.handed = state.generation;
         state.appended = None;
@@ -648,6 +648,17 @@ impl Controller {
             if let Some(item) = current {
                 self.prepare_loudness(item.file_id, item.source);
             }
+            // Also prepare the gaplessly pre-buffered next track if one is already loaded.
+            let this = self.clone();
+            self.runtime.spawn(async move {
+                let next_item = {
+                    let state = this.state.lock().await;
+                    state.appended.and_then(|p| state.queue.item(p)).cloned()
+                };
+                if let Some(item) = next_item {
+                    this.prepare_loudness(item.file_id, item.source);
+                }
+            });
         }
     }
 
@@ -734,6 +745,7 @@ impl Controller {
     }
 
     fn save_loudness_cache(&self) {
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let Some(path) = self.loudness_cache_path.lock().unwrap().clone() else { return };
         let map: HashMap<Uuid, TrackLoudness> = self
             .loudness_cache
@@ -742,9 +754,14 @@ impl Controller {
             .iter()
             .filter_map(|(id, info)| info.map(|v| (*id, v)))
             .collect();
-        if let Ok(bytes) = serde_json::to_vec(&map) {
-            let _ = std::fs::write(path, bytes);
-        }
+        let Ok(bytes) = serde_json::to_vec(&map) else { return };
+        let seq = TMP_SEQ.fetch_add(1, Relaxed);
+        let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+        self.runtime.spawn_blocking(move || {
+            if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        });
     }
 
     pub fn volume(&self) -> (f32, bool) {
@@ -819,6 +836,9 @@ impl Controller {
                 state.seen_switches = status.switches;
                 if let Some(upcoming) = state.appended.take() {
                     state.queue.advance(upcoming);
+                    if let Some(cur) = state.queue.current.as_ref().map(|c| c.item.clone()) {
+                        self.prepare_loudness(cur.file_id, cur.source);
+                    }
                 }
             }
             // A pending seek: its target, moved on by the time since, until playback is

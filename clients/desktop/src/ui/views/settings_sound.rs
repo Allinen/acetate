@@ -355,7 +355,10 @@ impl Calibrator {
                     switched_to = Some(true);
                 }
                 if player.muted {
-                    ui.label(RichText::new("· Muted: unmute to hear the beats").color(P.danger));
+                    ui.label(RichText::new("· Muted").color(P.danger));
+                    if ui.small_button("Unmute").clicked() {
+                        shell.act(Action::ToggleMute);
+                    }
                 }
             });
             if let Some(to) = switched_to {

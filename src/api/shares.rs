@@ -361,8 +361,14 @@ async fn gather(state: &AppState, share: &ActiveShare, only: Option<Uuid>) -> Re
 
     let mut covers = Covers::new();
     for cover in cover_rows.values() {
-        let bytes = tokio::fs::read(state.store.path_for(&cover.sha256).await).await.map_err(|e| AppError::Internal(e.into()))?;
-        covers.insert(cover.sha256.clone(), (bytes, cover.mime.clone()));
+        match tokio::fs::read(state.store.path_for(&cover.sha256).await).await {
+            Ok(bytes) => {
+                covers.insert(cover.sha256.clone(), (bytes, cover.mime.clone()));
+            }
+            Err(err) => {
+                tracing::warn!("share download: skipping unreadable cover {}: {err}", cover.sha256);
+            }
+        }
     }
 
     let mut parts = Vec::new();

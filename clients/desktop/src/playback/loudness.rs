@@ -6,7 +6,7 @@
 //! atomically with the audio thread, so toggling normalization or receiving measurements
 //! mid-track ramps smoothly without clicking.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,49 +15,52 @@ use rodio::source::SeekError;
 use rodio::{ChannelCount, Sample, SampleRate, Source};
 
 /// Global loudness normalization settings, shared between the audio thread and tracks.
+/// Packed into a single `AtomicU64` (bit 32 = enabled, low 32 bits = `target_lufs` bits)
+/// so updates are atomic and cannot tear across threads.
 pub struct LoudnessConfig {
-    version: AtomicU64,
-    enabled: AtomicBool,
-    target_lufs: AtomicU32,
+    packed: AtomicU64,
+}
+
+impl LoudnessConfig {
+    fn pack(enabled: bool, target_lufs: f32) -> u64 {
+        ((enabled as u64) << 32) | (target_lufs.to_bits() as u64)
+    }
+
+    fn unpack(packed: u64) -> (bool, f32) {
+        ((packed >> 32) != 0, f32::from_bits(packed as u32))
+    }
 }
 
 impl Default for LoudnessConfig {
     fn default() -> Self {
         LoudnessConfig {
-            version: AtomicU64::new(0),
-            enabled: AtomicBool::new(false),
-            target_lufs: AtomicU32::new(DEFAULT_TARGET_LUFS.to_bits()),
+            packed: AtomicU64::new(Self::pack(false, DEFAULT_TARGET_LUFS)),
         }
     }
 }
 
 impl LoudnessConfig {
     pub fn set(&self, enabled: bool, target_lufs: f32) {
-        self.enabled.store(enabled, Relaxed);
-        self.target_lufs.store(target_lufs.to_bits(), Relaxed);
-        self.version.fetch_add(1, Relaxed);
+        self.packed.store(Self::pack(enabled, target_lufs), Release);
     }
 
     pub fn read(&self) -> (bool, f32) {
-        (self.enabled.load(Relaxed), f32::from_bits(self.target_lufs.load(Relaxed)))
+        Self::unpack(self.packed.load(Acquire))
     }
 }
 
 /// Measured loudness for a single track, populated ahead of playback or as soon as fetched.
+/// Both floats are packed into one `AtomicU64` published via `version` (`Release`/`Acquire`).
 pub struct TrackLoudnessSlot {
     version: AtomicU64,
-    has_info: AtomicBool,
-    loudness_lufs: AtomicU32,
-    peak_dbfs: AtomicU32,
+    payload: AtomicU64,
 }
 
 impl Default for TrackLoudnessSlot {
     fn default() -> Self {
         TrackLoudnessSlot {
             version: AtomicU64::new(0),
-            has_info: AtomicBool::new(false),
-            loudness_lufs: AtomicU32::new(f32::NAN.to_bits()),
-            peak_dbfs: AtomicU32::new(0.0f32.to_bits()),
+            payload: AtomicU64::new(0),
         }
     }
 }
@@ -73,18 +76,19 @@ impl TrackLoudnessSlot {
 
     pub fn set(&self, info: TrackLoudness) {
         let lufs = info.loudness_lufs.map(|v| v as f32).unwrap_or(f32::NAN);
-        self.loudness_lufs.store(lufs.to_bits(), Relaxed);
-        self.peak_dbfs.store((info.peak_dbfs as f32).to_bits(), Relaxed);
-        self.has_info.store(true, Relaxed);
-        self.version.fetch_add(1, Relaxed);
+        let peak = info.peak_dbfs as f32;
+        let packed = (lufs.to_bits() as u64) | ((peak.to_bits() as u64) << 32);
+        self.payload.store(packed, Relaxed);
+        self.version.fetch_add(1, Release);
     }
 
     pub fn read(&self) -> Option<TrackLoudness> {
-        if !self.has_info.load(Relaxed) {
+        if self.version.load(Acquire) == 0 {
             return None;
         }
-        let lufs = f32::from_bits(self.loudness_lufs.load(Relaxed));
-        let peak = f32::from_bits(self.peak_dbfs.load(Relaxed));
+        let packed = self.payload.load(Relaxed);
+        let lufs = f32::from_bits(packed as u32);
+        let peak = f32::from_bits((packed >> 32) as u32);
         Some(TrackLoudness {
             loudness_lufs: if lufs.is_finite() { Some(lufs as f64) } else { None },
             peak_dbfs: peak as f64,
@@ -108,7 +112,7 @@ pub struct Normalized<S> {
     inner: S,
     config: Arc<LoudnessConfig>,
     slot: Arc<TrackLoudnessSlot>,
-    config_version: u64,
+    config_packed: u64,
     slot_version: u64,
     current_gain: f32,
     target_gain: f32,
@@ -118,14 +122,14 @@ pub struct Normalized<S> {
 
 impl<S: Source> Normalized<S> {
     pub fn new(inner: S, config: Arc<LoudnessConfig>, slot: Arc<TrackLoudnessSlot>) -> Self {
-        let config_version = config.version.load(Relaxed);
-        let slot_version = slot.version.load(Relaxed);
+        let config_packed = config.packed.load(Acquire);
+        let slot_version = slot.version.load(Acquire);
         let gain = Self::desired_gain(&config, &slot);
         Normalized {
             inner,
             config,
             slot,
-            config_version,
+            config_packed,
             slot_version,
             current_gain: gain,
             target_gain: gain,
@@ -143,12 +147,12 @@ impl<S: Source> Normalized<S> {
     }
 
     fn refresh(&mut self) {
-        let cv = self.config.version.load(Relaxed);
-        let sv = self.slot.version.load(Relaxed);
-        if cv == self.config_version && sv == self.slot_version {
+        let cp = self.config.packed.load(Acquire);
+        let sv = self.slot.version.load(Acquire);
+        if cp == self.config_packed && sv == self.slot_version {
             return;
         }
-        self.config_version = cv;
+        self.config_packed = cp;
         self.slot_version = sv;
         let next_gain = Self::desired_gain(&self.config, &self.slot);
         if (next_gain - self.target_gain).abs() > 1e-6 {
