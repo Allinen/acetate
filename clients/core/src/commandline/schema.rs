@@ -340,8 +340,8 @@ impl Schema {
     /// What a word typed where a command goes is, when it isn't one: `kind:…` an argument
     /// of another command ("kind: goes after extra:"), else not a command.
     pub fn not_a_command(&self, word: &str) -> String {
-        let name = word.trim_start_matches('-').split(':').next().unwrap_or("");
-        let owner = word.contains(':').then(|| self.all().find(|c| self.every(&|_| Vec::new()).iter().any(|s| !std::ptr::eq(*s, *c) && s.is(name) && takes_somewhere(c, s)))).flatten();
+        let name = word.trim_start_matches('-').split([':', '=']).next().unwrap_or("");
+        let owner = word.contains([':', '=']).then(|| self.all().find(|c| self.every(&|_| Vec::new()).iter().any(|s| !std::ptr::eq(*s, *c) && s.is(name) && takes_somewhere(c, s)))).flatten();
         match owner {
             Some(c) => format!("{name}: goes after {}:", c.key),
             None => format!("“{word}”: not a command"),
@@ -349,10 +349,10 @@ impl Schema {
     }
 
     /// A value as it is to be typed: quoted when it would be read otherwise (it has a
-    /// colon, a quote, a `|`, or a word that's `-key` of this commandline).
+    /// colon, `=`, a quote, a `|`, or a word that's `-key` of this commandline).
     pub fn quoted(&self, value: &str) -> String {
         let keys = self.every(&|k| k.words().iter().map(|w| w.word.to_string()).collect());
-        let needs = value.contains(':') || value.contains('"') || value.contains('|') || value.split_whitespace().any(|w| w.strip_prefix('-').is_some_and(|k| keys.iter().any(|s| s.is(k))));
+        let needs = value.contains(':') || value.contains('=') || value.contains('"') || value.contains('|') || value.split_whitespace().any(|w| w.strip_prefix('-').is_some_and(|k| keys.iter().any(|s| s.is(k))));
         if needs { format!("\"{}\"", value.replace('"', "'")) } else { value.to_string() }
     }
 }
@@ -365,8 +365,10 @@ pub struct Node {
     pub field: Option<String>,
     /// `-key…`.
     pub minus: bool,
-    /// `key:` (vs `-key` alone).
+    /// `key:` or `key=` (vs `-key` alone).
     pub colon: bool,
+    /// `key=…` (exact match in searches; replace-all in the editor).
+    pub equals: bool,
     /// The value: trimmed, without its quotes, `\|` as `|`.
     pub value: String,
     pub quoted: bool,
@@ -452,25 +454,36 @@ impl Line {
     }
 }
 
-/// `key:…`, `-key:…`, `-key`: its name, minus, colon, and where the value starts.
-fn key_parts(at: usize, token: &str, minus_ok: bool) -> Option<(&str, bool, bool, usize)> {
+/// The delimiter between a key and its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Delim {
+    Colon,
+    Equals,
+}
+
+/// `key:…`, `key=…`, `-key:…`, `-key=…`, `-key`: its name, minus, delimiter, and where the
+/// value starts.
+fn key_parts(at: usize, token: &str, minus_ok: bool) -> Option<(&str, bool, Option<Delim>, usize)> {
     let (minus, rest) = match token.strip_prefix('-') {
         Some(rest) if minus_ok => (true, rest),
         Some(_) => return None,
         None => (false, token),
     };
-    let (name, value, colon) = match rest.split_once(':') {
-        Some((name, value)) => (name, value, true),
-        None => (rest, "", false),
+    let (name, value, delim) = match rest.find([':', '=']) {
+        Some(i) => {
+            let d = if rest.as_bytes()[i] == b'=' { Delim::Equals } else { Delim::Colon };
+            (&rest[..i], &rest[i + 1..], Some(d))
+        }
+        None => (rest, "", None),
     };
     if name.is_empty() || !name.chars().all(|c| c.is_alphabetic() || c == '_') {
         return None;
     }
-    Some((name, minus, colon, at + token.len() - value.len()))
+    Some((name, minus, delim, at + token.len() - value.len()))
 }
 
-fn node(spec: &'static Spec, minus: bool, colon: bool, at: usize, value_start: usize, end: usize, quoted: bool) -> Node {
-    Node { spec, field: None, minus, colon, value: String::new(), quoted, start: at, value_start, end, args: Vec::new() }
+fn node(spec: &'static Spec, minus: bool, delim: Option<Delim>, at: usize, value_start: usize, end: usize, quoted: bool) -> Node {
+    Node { spec, field: None, minus, colon: delim.is_some(), equals: delim == Some(Delim::Equals), value: String::new(), quoted, start: at, value_start, end, args: Vec::new() }
 }
 
 /// The value as typed between `value_start` and `end`.
@@ -513,12 +526,12 @@ pub fn parse(schema: &Schema, text: &str) -> Line {
                         path.push(parent.args.len() - 1);
                         continue;
                     }
-                } else if let Some((name, minus, colon, value_start)) = key_parts(token.at, token.text, true)
+                } else if let Some((name, minus, delim, value_start)) = key_parts(token.at, token.text, true)
                     && let Some(spec) = schema.command(name)
-                    && (colon && (!minus || spec.minus != Minus::No) || (minus && spec.minus == Minus::OffOrClear))
+                    && (delim.is_some() && (!minus || spec.minus != Minus::No) || (minus && spec.minus == Minus::OffOrClear))
                 {
                     let quoted = text[value_start..end].starts_with('"');
-                    root = Some(node(spec, minus, colon, token.at, value_start, end, quoted));
+                    root = Some(node(spec, minus, delim, token.at, value_start, end, quoted));
                     continue;
                 }
             }
@@ -550,19 +563,29 @@ fn argument(text: &str, root: &Node, path: &[usize], at: usize, token: &str) -> 
         chain.push(&chain.last().unwrap().args[i]);
     }
     let end = at + token.len();
-    let (name, minus, colon, value_start) = key_parts(at, token, false).filter(|(_, _, colon, _)| *colon)?;
+    let (name, minus, delim, value_start) = key_parts(at, token, true).filter(|(_, _, delim, _)| delim.is_some())?;
     let quoted = text[value_start..end].starts_with('"');
+    let lower = name.to_lowercase();
+    let prefix_ok = lower.chars().count() >= 2;
     for depth in (0..chain.len()).rev() {
         let open = chain[depth];
         if open.field.is_some() {
             continue;
         }
         let value = value_of(text, open);
-        if let Some(spec) = open.spec.allowed(&value, open.minus).into_iter().find(|s| s.is(name)) {
-            return Some((depth, node(spec, minus, colon, at, value_start, end, quoted)));
+        let allowed = open.spec.allowed(&value, open.minus);
+        let spec = allowed
+            .iter()
+            .copied()
+            .find(|s| s.is(name))
+            .or_else(|| prefix_ok.then(|| allowed.iter().copied().find(|s| s.prefix && std::iter::once(&s.key).chain(s.aliases).any(|k| k.starts_with(&lower)))).flatten());
+        if let Some(spec) = spec
+            && (!minus || spec.minus != Minus::No)
+        {
+            return Some((depth, node(spec, minus, delim, at, value_start, end, quoted)));
         }
-        if open.spec.has_fields(open.minus) && !text[value_start..end].starts_with("//") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            let mut n = node(&FIELD, false, true, at, value_start, end, quoted);
+        if !minus && delim == Some(Delim::Colon) && open.spec.has_fields(open.minus) && !text[value_start..end].starts_with("//") && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            let mut n = node(&FIELD, false, Some(Delim::Colon), at, value_start, end, quoted);
             n.field = Some(name.to_string());
             return Some((depth, n));
         }
@@ -1239,6 +1262,16 @@ mod tests {
         assert_eq!(set_arg(&SCHEMA, "artist:Ann only:own", 0, "only", "all"), "artist:Ann only:all");
         assert_eq!(set_arg(&SCHEMA, "artist:Ann | artist:Bo", 0, "as", "A: B"), "artist:Ann as:\"A: B\" | artist:Bo");
         assert_eq!(set_arg(&SCHEMA, "artist:Ann | artist:Bo ", 1, "to", "same"), "artist:Ann | artist:Bo to:same ");
+    }
+
+    #[test]
+    fn equals_delimiter_and_quoting() {
+        let line = parse(&SCHEMA, "artist=\"Ann: Lee\" | -genre=pop | source:https://x.test/w?v=1");
+        assert_eq!(line.commands.len(), 3);
+        assert!(line.commands[0].equals && line.commands[0].quoted && line.commands[0].value == "Ann: Lee");
+        assert!(line.commands[1].minus && line.commands[1].equals && line.commands[1].value == "pop");
+        assert!(!line.commands[2].equals && line.commands[2].value == "https://x.test/w?v=1");
+        assert_eq!(SCHEMA.quoted("a=b"), "\"a=b\"");
     }
 
     #[test]

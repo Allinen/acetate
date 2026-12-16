@@ -71,9 +71,9 @@ pub(crate) fn commands_of<'a>(text: &'a str) -> Vec<Vec<Token<'a>>> {
     commands
 }
 
-/// Whether a `"` after this much of a token opens a quoted value: right after `key:`.
+/// Whether a `"` after this much of a token opens a quoted value: right after `key:` or `key=`.
 fn opens_quote(token: &str) -> bool {
-    let Some(name) = token.strip_suffix(':') else { return false };
+    let Some(name) = token.strip_suffix([':', '=']) else { return false };
     let name = name.strip_prefix('-').unwrap_or(name);
     !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_')
 }

@@ -132,7 +132,7 @@ pub struct Choice {
 }
 
 /// The platforms starting with `typed`, each with its fields to type after it (`before`:
-/// put before the name, `=` for `source:=…`). Tab adds the first field (`distrokid
+/// optional prefix put before the name). Tab adds the first field (`distrokid
 /// album_uuid:`), as `artist:` adds `role:`; custom takes its label as it is (`custom vk`).
 pub fn platform_choices(typed: &str, before: &str, kind: &str, shapes: &[SourceShape]) -> Vec<Choice> {
     shapes

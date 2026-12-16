@@ -16,23 +16,23 @@ A list's filter (/), the palette, the phone's search: every key goes with every 
 
 | Key | Other names | Takes | What it does |
 |---|---|---|---|
-| `artist:` | `artists:` `by:` | text | by an artist |
-| `featuring:` | `feat:` `ft:` | text | with an artist featured |
-| `album:` | `on:` | text | on an album |
-| `title:` | `name:` | text | its title |
-| `year:` | `released:` `date:` | text | from a year |
-| `genre:` | `genres:` | text | a genre |
-| `status:` |  | text | released, demo… |
-| `format:` | `codec:` | text | flac, mp3, lossless… |
-| `flag:` | `missing:` `issue:` | text | a review flag on it |
-| `kind:` | `type:` | text | album, ep, single… |
-| `disc:` | `disk:` `cd:` | text | its disc |
-| `track:` | `number:` `numbers:` `no:` `renumber:` | text | its track number |
-| `group:` | `grouping:` `collective:` | text | in a grouping |
-| `source:` | `sources:` `platform:` `from:` | text | a platform it has a source on |
-| `og:` | `original:` | text, or nothing | original files (og:no the rest; words: in their names) |
-| `bitrate:` | `kbps:` | text | its bitrate in kbps: <192, >=320, 128 |
-| `rate:` | `samplerate:` `hz:` | text | its sample rate: 44.1k, >48k |
+| `artist:` `-artist:` | `artists:` `by:` | text | by an artist |
+| `featuring:` `-featuring:` | `feat:` `ft:` | text | with an artist featured |
+| `album:` `-album:` | `on:` | text | on an album |
+| `title:` `-title:` | `name:` | text | its title |
+| `year:` `-year:` | `released:` `date:` | text | from a year |
+| `genre:` `-genre:` | `genres:` | text | a genre |
+| `status:` `-status:` |  | text | released, demo… |
+| `format:` `-format:` | `codec:` | text | flac, mp3, lossless… |
+| `flag:` `-flag:` | `missing:` `issue:` | text | a review flag on it |
+| `kind:` `-kind:` | `type:` | text | album, ep, single… |
+| `disc:` `-disc:` | `disk:` `cd:` | text | its disc |
+| `track:` `-track:` | `number:` `numbers:` `no:` `renumber:` | text | its track number |
+| `group:` `-group:` | `grouping:` `collective:` | text | in a grouping |
+| `source:` `-source:` | `sources:` `platform:` `from:` | text | a platform it has a source on |
+| `og:` `-og:` `-og` | `original:` | text, or nothing | original files (og:no or -og the rest; words: in their names) |
+| `bitrate:` `-bitrate:` | `kbps:` | text | its bitrate in kbps: <192, >=320, 128 (=192 exact) |
+| `rate:` `-rate:` | `samplerate:` `hz:` | text | its sample rate: 44.1k, >48k |
 
 ## The command palette
 

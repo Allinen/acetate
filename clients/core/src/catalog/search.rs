@@ -63,30 +63,77 @@ impl Search {
     }
 
     /// What a search line finds: plain words are matched fuzzily against everything; with
-    /// `key:value` parts, `artist:` searches artists by that name, `album:` albums by
-    /// title (both fuzzy), albums also by the keys that apply to albums (artist, year,
-    /// kind), and the tracks matching all of it, newest first. Up to `limit` of each.
+    /// `key:value` / `key=value` parts, `artist:` searches artists by that name, `album:`
+    /// albums by title (fuzzy unless exact/negated), albums also by the keys that apply to
+    /// albums (artist, year, kind), and the tracks matching all of it (best matches first,
+    /// then newest). Up to `limit` of each.
     pub fn run_query(&mut self, catalog: &Catalog, text: &str, limit: usize) -> Hits {
-        use super::index::{AlbumSort, TrackRows, TrackSort};
+        use super::index::{AlbumSort, ArtistSort, TrackRows, TrackSort};
         use super::query::{Key, Query};
         let query = Query::parse(text);
         if query.fields.is_empty() {
             return self.run(catalog, text, limit);
         }
-        let artists = match query.get(Key::Artist).filter(|v| !v.is_empty()) {
-            Some(name) => self.run_part(catalog, name, Part::Artists, limit),
-            None => Vec::new(),
+        let artist_terms: Vec<_> = query.fields.iter().filter(|t| t.key == Key::Artist && !t.value.is_empty()).collect();
+        let artists = if artist_terms.is_empty() {
+            Vec::new()
+        } else if artist_terms.len() == 1 && !artist_terms[0].exact && !artist_terms[0].minus && query.words.is_empty() {
+            self.run_part(catalog, &artist_terms[0].value, Part::Artists, limit)
+        } else {
+            catalog.artist_list(text, ArtistSort::Relevance).into_iter().take(limit).map(|i| (i, 0)).collect()
         };
-        let albums = match query.get(Key::Album).filter(|v| !v.is_empty()) {
-            Some(title) => self.run_part(catalog, title, Part::Albums, limit),
-            // Only with a key albums have (a key only tracks have would list every album).
-            None if query.fields.iter().any(|(k, _)| matches!(k, Key::Artist | Key::Year | Key::Kind | Key::Title)) => {
-                catalog.album_list(text, AlbumSort::Added).into_iter().take(limit).map(|i| (i, 0)).collect()
+        let album_terms: Vec<_> = query.fields.iter().filter(|t| t.key == Key::Album && !t.value.is_empty()).collect();
+        let albums = if album_terms.len() == 1 && !album_terms[0].exact && !album_terms[0].minus && query.fields.len() == 1 && query.words.is_empty() {
+            self.run_part(catalog, &album_terms[0].value, Part::Albums, limit)
+        } else if query.fields.iter().any(|t| matches!(t.key, Key::Artist | Key::Album | Key::Year | Key::Kind | Key::Title)) {
+            let mut list = catalog.album_list(text, AlbumSort::Added);
+            let want: Vec<String> = query
+                .fields
+                .iter()
+                .filter(|t| !t.minus && !t.value.is_empty() && matches!(t.key, Key::Album | Key::Title))
+                .map(|t| t.value.to_lowercase())
+                .collect();
+            if !want.is_empty() {
+                list.sort_by_cached_key(|&i| {
+                    let title = catalog.album_at(i).title().to_lowercase();
+                    (best_tier(&title, &want), title.chars().count())
+                });
             }
-            None => Vec::new(),
+            list.into_iter().take(limit).map(|i| (i, 0)).collect()
+        } else {
+            Vec::new()
         };
         let rows = TrackRows { tracks: None, added: None, faded: None };
-        let tracks = catalog.order_tracks(&rows, text, TrackSort::Added, false).into_iter().take(limit).map(|i| (i as u32, 0)).collect();
+        let mut tracks = catalog.order_tracks(&rows, text, TrackSort::Added, false);
+        let want_title: Vec<String> = query.fields.iter().filter(|t| !t.minus && !t.value.is_empty() && t.key == Key::Title).map(|t| t.value.to_lowercase()).collect();
+        let want_artist: Vec<String> = query.fields.iter().filter(|t| !t.minus && !t.value.is_empty() && matches!(t.key, Key::Artist | Key::Featured)).map(|t| t.value.to_lowercase()).collect();
+        let want_album: Vec<String> = query.fields.iter().filter(|t| !t.minus && !t.value.is_empty() && t.key == Key::Album).map(|t| t.value.to_lowercase()).collect();
+        if !want_title.is_empty() || !want_artist.is_empty() || !want_album.is_empty() || !query.words.is_empty() {
+            tracks.sort_by_cached_key(|&i| {
+                let t = catalog.track_at(i as u32);
+                let title = t.title().to_lowercase();
+                let title_tier = if !want_title.is_empty() {
+                    best_tier(&title, &want_title)
+                } else if !query.words.is_empty() {
+                    best_tier(&title, &query.words)
+                } else {
+                    0
+                };
+                let artist_tier = if !want_artist.is_empty() {
+                    let disp = t.artist_display().to_lowercase();
+                    best_tier(&disp, &want_artist)
+                } else {
+                    0
+                };
+                let album_tier = if !want_album.is_empty() {
+                    t.albums().iter().filter_map(|m| catalog.album(m.0)).map(|a| best_tier(&a.title().to_lowercase(), &want_album)).min().unwrap_or(2)
+                } else {
+                    0
+                };
+                (title_tier + artist_tier + album_tier, title.chars().count())
+            });
+        }
+        let tracks = tracks.into_iter().take(limit).map(|i| (i as u32, 0)).collect();
         // (Keys are about tracks, albums and artists: no extras.)
         Hits { artists, albums, tracks, extras: Vec::new() }
     }
@@ -128,10 +175,27 @@ impl Search {
             return Vec::new();
         }
         let typed = query.to_lowercase();
+        let repeated: Vec<(&str, usize)> = {
+            let words: Vec<&str> = typed.split_whitespace().collect();
+            let mut out = Vec::new();
+            for (idx, &w) in words.iter().enumerate() {
+                if words[..idx].contains(&w) {
+                    continue;
+                }
+                let count = words[idx..].iter().filter(|&&other| other == w).count();
+                if count > 1 {
+                    out.push((w, count));
+                }
+            }
+            out
+        };
         let mut indices = Vec::new();
         // (how well the name itself matches: 0 exact, 1 starts with it, 2 other; score; length)
         let mut hits: Vec<(u8, u32, u32, u32)> = Vec::new();
         for (i, text) in texts.iter().enumerate() {
+            if !repeated.iter().all(|(w, need)| text.match_indices(w).count() >= *need) {
+                continue;
+            }
             let haystack = Utf32Str::new(text, &mut self.buffer);
             if let Some(score) = pattern.score(haystack, &mut self.matcher) {
                 if !self.fits(pattern, text, &mut indices) {
@@ -157,6 +221,24 @@ impl Search {
         hits.sort_by(order);
         hits.into_iter().map(|(_, score, _, i)| (i, score)).collect()
     }
+}
+
+/// How closely `text` (lowercase) matches `needles` (lowercase): 0 exact, 1 starts with
+/// it or starts a word in it, 2 substring elsewhere.
+fn best_tier(text: &str, needles: &[String]) -> u8 {
+    needles
+        .iter()
+        .map(|n| {
+            if text == n {
+                0
+            } else if text.starts_with(n.as_str()) || text.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(n.as_str())) {
+                1
+            } else {
+                2
+            }
+        })
+        .min()
+        .unwrap_or(2)
 }
 
 /// A match as listed: its name, and what tells it apart (an artist's disambiguation and
@@ -233,5 +315,18 @@ mod tests {
         let (pattern, typed) = parse("Gizmo - 401");
         let found = search.best(&pattern, &typed, &texts, 5);
         assert_eq!(found.iter().map(|h| h.0).collect::<Vec<_>>(), [0]);
+    }
+
+    #[test]
+    fn repeated_words_require_as_many_occurrences() {
+        let mut texts = Texts::with_capacity(3);
+        texts.push_lowercase(&["Artist"]);
+        texts.push_lowercase(&["Artist Artist"]);
+        texts.push_lowercase(&["Artist", "Artist"]);
+        let texts = texts.finish();
+        let mut search = Search::default();
+        let (pattern, typed) = parse("artist artist");
+        let found: Vec<u32> = search.best(&pattern, &typed, &texts, 5).into_iter().map(|h| h.0).collect();
+        assert_eq!(found, [1, 2], "single 'Artist' excluded; both double-occurrences match");
     }
 }

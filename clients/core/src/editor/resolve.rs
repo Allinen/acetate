@@ -314,7 +314,13 @@ fn unit(c: &Node, ctx: &Ctx, line_album: Option<Uuid>, look: &mut dyn Lookups, w
             _ if none(value) => done("genres → none".into(), vec![Op::NoGenres]),
             _ => {
                 let genres: Vec<&str> = value.split(',').map(str::trim).filter(|g| !g.is_empty()).collect();
-                done(format!("genres: + {}", genres.join(", ")), genres.iter().map(|g| Op::Genre(g.to_string())).collect())
+                let mut ops = Vec::new();
+                if c.equals {
+                    ops.push(Op::NoGenres);
+                }
+                ops.extend(genres.iter().map(|g| Op::Genre(g.to_string())));
+                let label = if c.equals { format!("genres → {}", genres.join(", ")) } else { format!("genres: + {}", genres.join(", ")) };
+                done(label, ops)
             }
         },
         "artist" | "feat" => {
@@ -362,12 +368,13 @@ fn unit(c: &Node, ctx: &Ctx, line_album: Option<Uuid>, look: &mut dyn Lookups, w
                 Some(n) => Some(place(&n.value, "artist")?),
                 None => None,
             };
-            let mut label = format!("artists: + {name}");
+            let mut label = if c.equals { format!("artists → {name}") } else { format!("artists: + {name}") };
             if ctx.names.is_new(id) {
                 label.push_str(" (new)");
             }
             match &role {
                 Some(r) => label.push_str(&format!(" as {r}")),
+                None if c.equals => {}
                 None => label.push_str(" (primary if it has none, else featured)"),
             }
             if let Some(Some(alias)) = alias {
@@ -377,7 +384,9 @@ fn unit(c: &Node, ctx: &Ctx, line_album: Option<Uuid>, look: &mut dyn Lookups, w
             if let Some(at) = at {
                 label.push_str(&format!(", place {}", at + 1));
             }
-            done(label, vec![Op::Credit { artist: id, role, alias, at }])
+            let credit = Op::Credit { artist: id, role, alias, at };
+            let ops = if c.equals { vec![Op::NoCredits, credit] } else { vec![credit] };
+            done(label, ops)
         }
         "album" => {
             if c.minus && !c.colon {
@@ -407,10 +416,11 @@ fn unit(c: &Node, ctx: &Ctx, line_album: Option<Uuid>, look: &mut dyn Lookups, w
                     Numbers::At { disc: p.disc, number: Some(p.n) }
                 }
             };
+            let prefix = if c.equals { "albums →" } else { "albums: +" };
             let mut label = if new {
-                format!("albums: + “{title}” (new {})", kind.clone().unwrap_or_else(|| new_kind(ctx, id)))
+                format!("{prefix} “{title}” (new {})", kind.clone().unwrap_or_else(|| new_kind(ctx, id)))
             } else {
-                format!("albums: + “{title}”")
+                format!("{prefix} “{title}”")
             };
             match numbers {
                 Numbers::InOrder(from) => label.push_str(&format!(", numbered in order from {from}")),
@@ -418,7 +428,9 @@ fn unit(c: &Node, ctx: &Ctx, line_album: Option<Uuid>, look: &mut dyn Lookups, w
                 Numbers::At { disc: None, number: Some(n) } => label.push_str(&format!(", track {n}")),
                 _ => {}
             }
-            Ok(Resolved { label, ops: vec![Op::Album { album: id, numbers }], new_kind: kind.map(|k| (id, k)), ..Default::default() })
+            let add = Op::Album { album: id, numbers };
+            let ops = if c.equals { vec![Op::NoAlbums, add] } else { vec![add] };
+            Ok(Resolved { label, ops, new_kind: kind.map(|k| (id, k)), ..Default::default() })
         }
         "disc" | "track" => {
             let Some(on) = line_album.or(ctx.context_album).or(ctx.staged_album) else {
@@ -459,7 +471,10 @@ fn unit(c: &Node, ctx: &Ctx, line_album: Option<Uuid>, look: &mut dyn Lookups, w
                 None => ctx.vocab.relation_kinds.first().map(|k| k.kind.clone()).ok_or("no relation kinds")?,
             };
             let warning = many.then(|| format!("every one of the {} tracks gets this relation; usually it's one track's", ctx.targets));
-            Ok(Resolved { label: format!("related: {}", relation_sentence(ctx.vocab, &kind, &title)), ops: vec![Op::Relate { track: id, kind }], warning, ..Default::default() })
+            let rel = Op::Relate { track: id, kind: kind.clone() };
+            let ops = if c.equals { vec![Op::NoRelations, rel] } else { vec![rel] };
+            let label = if c.equals { format!("related → {}", relation_sentence(ctx.vocab, &kind, &title)) } else { format!("related: {}", relation_sentence(ctx.vocab, &kind, &title)) };
+            Ok(Resolved { label, ops, warning, ..Default::default() })
         }
         "group" => {
             if value.is_empty() {
@@ -639,13 +654,10 @@ fn source(c: &Node, ctx: &Ctx) -> Result<Resolved, String> {
         let n = place(value, "source")?;
         return Ok(Resolved { label: format!("source {}: correct it (its form opens)", n + 1), want: Some(Want::Correct(n)), ..Default::default() });
     }
-    // `source:=…`: its only source from now on, and where its file came from.
-    let (replace, value) = match value.strip_prefix('=') {
-        Some(rest) => (true, rest.trim()),
-        None => (false, value),
-    };
+    // `source=…`: its only source from now on, and where its file came from.
+    let replace = c.equals;
     if replace && value.is_empty() {
-        return Err("source:= and a link (or custom and where it's from): its only source, the file from there too".into());
+        return Err("source= and a link (or custom and where it's from): its only source, the file from there too".into());
     }
     if value.is_empty() {
         return Err("source: a link, or custom and where it's from (custom vk, sent by a friend)".into());
@@ -1056,11 +1068,7 @@ pub fn choices(node: &Node, command: &Node, ctx: &Ctx, hits: &[u32], track_hits:
             }
         }
         ("source", "source") if !node.minus && ctx.may_source && !number(value) => {
-            let (equals, rest) = match value.strip_prefix('=') {
-                Some(rest) => ("=", rest.trim()),
-                None => ("", value),
-            };
-            for c in super::source_line::platform_choices(rest, equals, "track", &ctx.vocab.source_shapes) {
+            for c in super::source_line::platform_choices(value, "", "track", &ctx.vocab.source_shapes) {
                 out.push(row(c.label, c.sub, Take::Raw(c.text)));
             }
         }
@@ -1079,7 +1087,7 @@ pub fn source_fields(node: &Node, given: &[&str], ctx: &Ctx) -> Vec<(String, Str
     if node.spec.key != "source" || node.minus || !ctx.may_source {
         return Vec::new();
     }
-    let value = node.value.trim().trim_start_matches('=');
+    let value = node.value.trim();
     let Some(shape) = super::source_line::shape_of(value, "track", &ctx.vocab.source_shapes) else { return Vec::new() };
     shape
         .fields
@@ -1142,14 +1150,15 @@ pub fn actions(words: &str, ctx: &Ctx) -> Vec<(String, String)> {
         ("Title: add a suffix (alone: put back what was taken off)…".into(), "suffix:".into()),
         ("Artists: add…".into(), "artist:".into()),
         ("Artists: add as featured…".into(), "feat:".into()),
-        ("Artists: replace theirs with…".into(), "-artist | artist:".into()),
+        ("Artists: replace theirs with…".into(), "artist=".into()),
         ("Artists: take one off…".into(), "-artist:".into()),
         ("Album: on it as well…".into(), "album:".into()),
-        ("Album: on it only (replacing theirs)…".into(), "-album | album:".into()),
+        ("Album: on it only (replacing theirs)…".into(), "album=".into()),
         ("Album: take it off one…".into(), "-album:".into()),
         ("Release date…".into(), "date:".into()),
         ("Release date: none".into(), "date:none".into()),
         ("Genres: add…".into(), "genre:".into()),
+        ("Genres: replace theirs with…".into(), "genre=".into()),
         ("Genres: none".into(), "-genre".into()),
         ("Comment…".into(), "comment:".into()),
         ("Disc number…".into(), "disc:".into()),
@@ -1177,7 +1186,7 @@ pub fn actions(words: &str, ctx: &Ctx) -> Vec<(String, String)> {
         all.extend([
             ("Source: add a link…".to_string(), "source:".to_string()),
             ("Source: custom (where it's from)…".into(), "source:custom ".into()),
-            ("Sources: replace them all with one, the file from there too…".into(), "source:=".into()),
+            ("Sources: replace them all with one, the file from there too…".into(), "source=".into()),
             ("Source: the file came from… (origin)".into(), "origin:".into()),
         ]);
     }
@@ -1501,13 +1510,14 @@ mod tests {
         assert_eq!(resolve("source:1", &ctx, &mut Known).0[0].result.as_ref().unwrap().want, Some(Want::Correct(0)));
         // Replacing them all, for many tracks too: every one off, this one on, the file from it.
         let many = Ctx { targets: 3, ..ctx };
-        let (units, _) = resolve("source:= custom google drive, a shared folder", &many, &mut Known);
+        let (units, _) = resolve("source=custom google drive, a shared folder", &many, &mut Known);
         let r = units[0].result.as_ref().unwrap();
         assert!(r.warning.is_none());
         let [Op::NoSources, Op::Source { data, .. }, Op::Origin(0)] = r.ops.as_slice() else { panic!("{:?}", r.ops) };
         assert_eq!(data, &serde_json::json!({ "label": "google drive", "description": "a shared folder" }));
         let ctx = Ctx { targets: 1, ..many };
-        assert!(resolve("source:=", &ctx, &mut Known).0[0].result.is_err());
+        assert!(resolve("source=", &ctx, &mut Known).0[0].result.is_err());
+        assert!(resolve("source:=custom vk", &ctx, &mut Known).0[0].result.is_err(), ":= is dropped in favor of source=");
         // Not a link; and without the permission.
         assert!(resolve("source:somewhere", &ctx, &mut Known).0[0].result.is_err());
         let ctx = Ctx { may_source: false, ..ctx };
@@ -1543,9 +1553,16 @@ mod tests {
         assert_eq!((platform.as_str(), name.as_str()), ("distrokid", "album_uuid:0b358691-d0db-4fa4-b494-1cdf92f034dc index:1"));
         assert_eq!(r.label, "source: + distrokid album_uuid:0b358691-d0db-4fa4-b494-1cdf92f034dc index:1");
         // Its only source, the file from it; any order, any case.
-        let r = one("source:= DistroKid index:2 album_uuid:x").unwrap();
+        let r = one("source=DistroKid index:2 album_uuid:x").unwrap();
         let [Op::NoSources, Op::Source { data, .. }, Op::Origin(0)] = r.ops.as_slice() else { panic!("{:?}", r.ops) };
         assert_eq!(data, &serde_json::json!({ "album_uuid": "x", "index": 2 }));
+        // `key=` replaces on multi-value fields too (artists, genres, albums).
+        let r = one("artist=Bo").unwrap();
+        assert!(matches!(r.ops.as_slice(), [Op::NoCredits, Op::Credit { .. }]), "{:?}", r.ops);
+        let r = one("genre=rap, pop").unwrap();
+        assert_eq!(r.ops, [Op::NoGenres, Op::Genre("rap".into()), Op::Genre("pop".into())]);
+        let r = one("album=Long Player").unwrap();
+        assert!(matches!(r.ops.as_slice(), [Op::NoAlbums, Op::Album { .. }]), "{:?}", r.ops);
         // A list: its field once per item; a value runs until the next field.
         let r = one("source:soundcloud song_permalinks:a/b song_permalinks:a/c song_id:5").unwrap();
         let [Op::Source { name, data, .. }] = r.ops.as_slice() else { panic!("{:?}", r.ops) };
@@ -1575,7 +1592,8 @@ mod tests {
             schema::rows(&parse::LINE, &parse::parse(line), line, &listing).into_iter().map(|r| r.label).collect::<Vec<_>>()
         };
         assert_eq!(labels("source:distr"), ["distrokid"]);
-        assert_eq!(labels("source:=s"), ["=soundcloud"]);
+        assert_eq!(labels("source=s"), ["soundcloud"]);
+        assert_eq!(labels("source=distrokid "), ["album_uuid:", "index:"]);
         assert_eq!(labels("source:distrokid "), ["album_uuid:", "index:"]);
         assert_eq!(labels("source:distrokid album_uuid:0b358691 "), ["index:"]);
         assert_eq!(labels("source:distrokid ind"), ["index:"], "a field's name being typed");

@@ -18,7 +18,7 @@
 
 use super::Track;
 use super::Catalog;
-use crate::commandline::schema::{self, Kind, Next, Schema, Spec};
+use crate::commandline::schema::{self, Kind, Minus, Next, Schema, Spec};
 
 /// A key, as understood.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,7 +53,8 @@ pub enum Key {
 
 /// Every key: its own name, its other names, and what it finds. A typed key is any start of
 /// one of its names (at least two letters), the first match winning; each goes with every
-/// other (`og:yes title:x`, no `|` needed), and nothing is taken off.
+/// other (`og:yes title:x`, no `|` needed). `key=value` matches exactly; `-key:value` and
+/// `-key=value` exclude matches.
 pub static KEYS: [Spec; 17] = [
     key("artist", &["artists", "by"], "by an artist"),
     key("featuring", &["feat", "ft"], "with an artist featured"),
@@ -69,13 +70,18 @@ pub static KEYS: [Spec; 17] = [
     key("track", &["number", "numbers", "no", "renumber"], "its track number"),
     key("group", &["grouping", "collective"], "in a grouping"),
     key("source", &["sources", "platform", "from"], "a platform it has a source on"),
-    Spec::new("og", Kind::Maybe(&Kind::Text), "original files (og:no the rest; words: in their names)").aliases(&["original"]).prefix().next(Next::Args(&KEYS)),
-    key("bitrate", &["kbps"], "its bitrate in kbps: <192, >=320, 128"),
+    Spec::new("og", Kind::Maybe(&Kind::Text), "original files (og:no or -og the rest; words: in their names)")
+        .aliases(&["original"])
+        .minus(Minus::OffOrClear)
+        .with_minus()
+        .prefix()
+        .next(Next::Args(&KEYS)),
+    key("bitrate", &["kbps"], "its bitrate in kbps: <192, >=320, 128 (=192 exact)"),
     key("rate", &["samplerate", "hz"], "its sample rate: 44.1k, >48k"),
 ];
 
 const fn key(name: &'static str, aliases: &'static [&'static str], help: &'static str) -> Spec {
-    Spec::new(name, Kind::Text, help).aliases(aliases).prefix().next(Next::Args(&KEYS))
+    Spec::new(name, Kind::Text, help).aliases(aliases).minus(Minus::Off).with_minus().prefix().next(Next::Args(&KEYS))
 }
 
 /// A search's line: its keys.
@@ -118,12 +124,40 @@ impl Key {
     }
 }
 
+/// One `key:value` (or `key=value`, `-key:value`, `-key=value`) part of a query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Term {
+    pub key: Key,
+    pub value: String,
+    /// `key=value`: exact match instead of substring / loose.
+    pub exact: bool,
+    /// `-key:value` / `-key=value`: exclude matches.
+    pub minus: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Query {
     /// Plain words, lowercase.
     pub words: Vec<String>,
-    /// `key:value` parts, values as typed (trimmed).
-    pub fields: Vec<(Key, String)>,
+    /// `key:value` / `key=value` parts, values as typed (trimmed).
+    pub fields: Vec<Term>,
+}
+
+/// Whether `text` (and optionally `extra`) contains every word in `words`, requiring at
+/// least as many non-overlapping occurrences as the word appears in `words`.
+pub fn contains_words(text: &str, extra: &str, words: &[String]) -> bool {
+    for (i, word) in words.iter().enumerate() {
+        // Count each distinct word once.
+        if words[..i].iter().any(|prev| prev == word) {
+            continue;
+        }
+        let need = words[i..].iter().filter(|w| *w == word).count();
+        let have = text.match_indices(word.as_str()).count() + if extra.is_empty() { 0 } else { extra.match_indices(word.as_str()).count() };
+        if have < need {
+            return false;
+        }
+    }
+    true
 }
 
 impl Query {
@@ -132,9 +166,9 @@ impl Query {
     pub fn parse(text: &str) -> Query {
         let line = schema::parse(&SEARCH, text);
         let mut fields = Vec::new();
-        fn add(n: &schema::Node, fields: &mut Vec<(Key, String)>) {
+        fn add(n: &schema::Node, fields: &mut Vec<Term>) {
             if let Some(k) = Key::of(n.spec.key).filter(|_| n.field.is_none()) {
-                fields.push((k, n.value.clone()));
+                fields.push(Term { key: k, value: n.value.clone(), exact: n.equals, minus: n.minus });
             }
             n.args.iter().for_each(|a| add(a, fields));
         }
@@ -144,12 +178,12 @@ impl Query {
 
     #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.words.is_empty() && self.fields.iter().all(|(_, v)| v.is_empty())
+        self.words.is_empty() && self.fields.iter().all(|t| t.value.is_empty())
     }
 
-    /// The value of the first `key:` part, if there's one.
+    /// The value of the first positive `key:` / `key=` part, if there's one.
     pub fn get(&self, key: Key) -> Option<&str> {
-        self.fields.iter().find(|(k, _)| *k == key).map(|(_, v)| v.as_str())
+        self.fields.iter().find(|t| t.key == key && !t.minus).map(|t| t.value.as_str())
     }
 
     /// Whether the track (its place in the catalog) matches: every word somewhere in its
@@ -157,17 +191,23 @@ impl Query {
     pub fn matches_track(&self, catalog: &Catalog, i: u32, extra: &str) -> bool {
         let text = catalog.track_text(i);
         let extra = extra.to_lowercase();
-        if !self.words.iter().all(|w| text.contains(w.as_str()) || extra.contains(w.as_str())) {
+        if !contains_words(text, &extra, &self.words) {
             return false;
         }
         let t = catalog.track_at(i);
-        self.fields.iter().filter(|(k, v)| !v.is_empty() || *k == Key::Og).all(|(key, value)| track_has(catalog, t, *key, &value.to_lowercase()))
+        self.fields.iter().filter(|term| !term.value.is_empty() || term.key == Key::Og).all(|term| {
+            let matched = track_has(catalog, t, term.key, &term.value.to_lowercase(), term.exact);
+            if term.minus { !matched } else { matched }
+        })
     }
 }
 
 /// Whether the track has `value` (lowercase) for `key`.
-fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str) -> bool {
-    let has = |text: &str| text.to_lowercase().contains(value);
+fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str, exact: bool) -> bool {
+    let has = |text: &str| {
+        let lower = text.to_lowercase();
+        if exact { lower == value } else { lower.contains(value) }
+    };
     match key {
         Key::Artist | Key::Featured => {
             has(t.artist_display())
@@ -175,16 +215,25 @@ fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str) -> bool {
         }
         Key::Album => t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| has(a.title()))),
         Key::Title => has(t.title()),
-        Key::Year => t.release_date().is_some_and(|d| d.starts_with(value)) || t.year().is_some_and(|y| y.to_string() == value),
+        Key::Year => {
+            t.release_date().is_some_and(|d| if exact { d == value } else { d.starts_with(value) })
+                || t.year().is_some_and(|y| y.to_string() == value)
+        }
         Key::Genre => t.genres().any(has),
-        Key::Status => t.status().to_lowercase().starts_with(value),
-        Key::Format => t.codec().is_some_and(|codec| format_matches(codec, value)),
+        Key::Status => {
+            if exact {
+                t.status().eq_ignore_ascii_case(value)
+            } else {
+                t.status().to_lowercase().starts_with(value)
+            }
+        }
+        Key::Format => t.codec().is_some_and(|codec| format_matches(codec, value, exact)),
         // A flag's kind ("missing_cover"): typed with spaces or underscores alike.
         Key::Flag => {
             let value = value.replace(' ', "_");
-            catalog.issues.get(&t.id()).is_some_and(|flags| flags.iter().any(|(_, kind)| kind.contains(&value)))
+            catalog.issues.get(&t.id()).is_some_and(|flags| flags.iter().any(|(_, kind)| if exact { kind == &value } else { kind.contains(&value) }))
         }
-        Key::Kind => t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| a.kind().starts_with(value))),
+        Key::Kind => t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| if exact { a.kind() == value } else { a.kind().starts_with(value) })),
         Key::Disc => value.parse::<i16>().is_ok_and(|d| t.albums().iter().any(|m| m.1 == Some(d))),
         Key::Number => value.parse::<i16>().is_ok_and(|n| t.albums().iter().any(|m| m.2 == Some(n))),
         // Its own groupings, or its albums'.
@@ -192,20 +241,21 @@ fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str) -> bool {
             let named = |id: &uuid::Uuid| catalog.grouping(*id).is_some_and(|g| has(&g.name));
             t.groupings().iter().any(named) || t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| a.groupings().iter().any(named)))
         }
-        Key::Source => t.platforms().any(|p| p.starts_with(value)),
-        Key::Og => og_matches(t.original_filename(), value),
-        Key::Bitrate => t.bitrate().is_some_and(|b| compare(b as f64, value, 1.0, true)),
+        Key::Source => t.platforms().any(|p| if exact { p == value } else { p.starts_with(value) }),
+        Key::Og => og_matches(t.original_filename(), value, exact),
+        Key::Bitrate => t.bitrate().is_some_and(|b| compare(b as f64, value, 1.0, !exact)),
         Key::SampleRate => t.sample_rate().is_some_and(|r| compare(r as f64, value, 1000.0, false)),
     }
 }
 
-/// Whether a number matches a comparison typed for it: `<N`, `<=N`, `>N`, `>=N`, `=N`, or
-/// `N` alone (about N if `loose`: within 3%, so 192 finds a VBR file's 193; else exactly).
-/// `N` may end in `k` (times 1000, unless `unit` is 1000 already: then as typed, and a
-/// number under 1000 counts in thousands too, so `rate:44.1` is 44.1 kHz).
+/// Whether a number matches a comparison typed for it: `<N`, `<=N`, `>N`, `>=N`, or `N`
+/// alone (about N if `loose`: within 3%, so `bitrate:192` finds a VBR file's 193; else
+/// exactly, e.g. `bitrate=192`). `N` may end in `k` (times 1000, unless `unit` is 1000
+/// already: then as typed, and a number under 1000 counts in thousands too, so `rate:44.1`
+/// is 44.1 kHz).
 fn compare(have: f64, value: &str, unit: f64, loose: bool) -> bool {
     let value = value.replace(' ', "");
-    let (op, number) = ["<=", ">=", "<", ">", "="].iter().find_map(|op| value.strip_prefix(op).map(|n| (*op, n))).unwrap_or(("", value.as_str()));
+    let (op, number) = ["<=", ">=", "<", ">"].iter().find_map(|op| value.strip_prefix(op).map(|n| (*op, n))).unwrap_or(("", value.as_str()));
     let (digits, k) = match number.strip_suffix(['k', 'K']) {
         Some(digits) => (digits, true),
         None => (number, false),
@@ -219,7 +269,6 @@ fn compare(have: f64, value: &str, unit: f64, loose: bool) -> bool {
         "<=" => have <= want,
         ">" => have > want,
         ">=" => have >= want,
-        "=" => have == want,
         _ if loose => (have - want).abs() <= want * 0.03,
         _ => have == want,
     }
@@ -227,12 +276,13 @@ fn compare(have: f64, value: &str, unit: f64, loose: bool) -> bool {
 
 /// Whether a codec matches `format:value` (lowercase): in its name, and WAV files, which
 /// are PCM ("pcm_s16le"…), for `wav`.
-fn format_matches(codec: &str, value: &str) -> bool {
+fn format_matches(codec: &str, value: &str, exact: bool) -> bool {
     let codec = codec.to_lowercase();
     let lossless = ["flac", "alac", "pcm", "wavpack", "ape", "tta", "mlp", "truehd"].iter().any(|l| codec.starts_with(l));
     match value {
         "lossless" => lossless,
         "lossy" => !lossless,
+        _ if exact => codec == value || (matches!(value, "wav" | "wave" | "pcm") && codec.starts_with("pcm")),
         _ => codec.contains(value) || (matches!(value, "wav" | "wave" | "pcm") && codec.starts_with("pcm")),
     }
 }
@@ -240,11 +290,14 @@ fn format_matches(codec: &str, value: &str) -> bool {
 /// Whether an original filename (None: not an og file) matches `og:value` (lowercase):
 /// empty or yes-like is "an og file", no-like "not one", anything else is looked for in
 /// the name.
-pub fn og_matches(original: Option<&str>, value: &str) -> bool {
+pub fn og_matches(original: Option<&str>, value: &str, exact: bool) -> bool {
     match value {
         "" | "yes" | "y" | "true" | "1" => original.is_some(),
         "no" | "n" | "false" | "0" => original.is_none(),
-        _ => original.is_some_and(|name| name.to_lowercase().contains(value)),
+        _ => original.is_some_and(|name| {
+            let lower = name.to_lowercase();
+            if exact { lower == value } else { lower.contains(value) }
+        }),
     }
 }
 
@@ -264,21 +317,25 @@ pub fn loosely_in(typed: &str, text: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn term(key: Key, value: &str) -> Term {
+        Term { key, value: value.into(), exact: false, minus: false }
+    }
+
     #[test]
     fn keys_values_and_words() {
         let q = Query::parse("dark artist:lil quill year:2017 remix");
         assert_eq!(q.words, ["dark"]);
-        assert_eq!(q.fields, [(Key::Artist, "lil quill".into()), (Key::Year, "2017 remix".into())]);
+        assert_eq!(q.fields, [term(Key::Artist, "lil quill"), term(Key::Year, "2017 remix")]);
         // Shortened keys, other names, and a colon that isn't a key.
-        assert_eq!(Query::parse("art:x").fields, [(Key::Artist, "x".into())]);
-        assert_eq!(Query::parse("released:2019").fields, [(Key::Year, "2019".into())]);
-        assert_eq!(Query::parse("feat:bo").fields, [(Key::Featured, "bo".into())]);
-        assert_eq!(Query::parse("no:5").fields, [(Key::Number, "5".into())]);
-        assert_eq!(Query::parse("group:tide crew").fields, [(Key::Group, "tide crew".into())]);
-        assert_eq!(Query::parse("source:youtube").fields, [(Key::Source, "youtube".into())]);
-        assert_eq!(Query::parse("og: artist:kai").fields, [(Key::Og, "".into()), (Key::Artist, "kai".into())]);
-        assert_eq!(Query::parse("original:no").fields, [(Key::Og, "no".into())]);
-        assert_eq!(Query::parse("track:5").fields, [(Key::Number, "5".into())], "track: is its number, everywhere");
+        assert_eq!(Query::parse("art:x").fields, [term(Key::Artist, "x")]);
+        assert_eq!(Query::parse("released:2019").fields, [term(Key::Year, "2019")]);
+        assert_eq!(Query::parse("feat:bo").fields, [term(Key::Featured, "bo")]);
+        assert_eq!(Query::parse("no:5").fields, [term(Key::Number, "5")]);
+        assert_eq!(Query::parse("group:tide crew").fields, [term(Key::Group, "tide crew")]);
+        assert_eq!(Query::parse("source:youtube").fields, [term(Key::Source, "youtube")]);
+        assert_eq!(Query::parse("og: artist:kai").fields, [term(Key::Og, ""), term(Key::Artist, "kai")]);
+        assert_eq!(Query::parse("original:no").fields, [term(Key::Og, "no")]);
+        assert_eq!(Query::parse("track:5").fields, [term(Key::Number, "5")], "track: is its number, everywhere");
         let q = Query::parse("re:zero");
         assert_eq!((q.words.len(), q.fields.len()), (0, 1), "re: is the start of released");
         let q = Query::parse("x:y 12:30");
@@ -286,11 +343,37 @@ mod tests {
         assert!(q.fields.is_empty());
         assert!(Query::parse("  ").is_empty());
         assert_eq!(Query::parse("status:").get(Key::Status), Some(""));
-        // Quotes, and `-` (nothing is taken off in a search: a word).
-        assert_eq!(Query::parse("title:\"one no:two\" og:").fields, [(Key::Title, "one no:two".into()), (Key::Og, "".into())]);
-        assert_eq!(Query::parse("-genre:rap").words, ["-genre:rap"]);
+        // Quotes, `=` (exact), and `-` (negation, exact or loose).
+        assert_eq!(Query::parse("title:\"one no:two\" og:").fields, [term(Key::Title, "one no:two"), term(Key::Og, "")]);
+        assert_eq!(
+            Query::parse("artist=Jo -genre:rap -artist=\"Jo Jo\"").fields,
+            [
+                Term { key: Key::Artist, value: "Jo".into(), exact: true, minus: false },
+                Term { key: Key::Genre, value: "rap".into(), exact: false, minus: true },
+                Term { key: Key::Artist, value: "Jo Jo".into(), exact: true, minus: true },
+            ]
+        );
+        // Negated terms can start a query and be followed by more keys.
+        assert_eq!(
+            Query::parse("-genre:rap artist=Jo").fields,
+            [
+                Term { key: Key::Genre, value: "rap".into(), exact: false, minus: true },
+                Term { key: Key::Artist, value: "Jo".into(), exact: true, minus: false },
+            ]
+        );
+        assert_eq!(Query::parse("-artist:Jo").get(Key::Artist), None, "get skips negated terms");
         // A bar changes nothing.
         assert_eq!(Query::parse("og:yes | title:x").fields, Query::parse("og:yes title:x").fields);
+    }
+
+    #[test]
+    fn repeated_words_require_as_many_occurrences() {
+        let words = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        assert!(!contains_words("artist", "", &words("artist artist")));
+        assert!(contains_words("artist artist", "", &words("artist artist")));
+        assert!(contains_words("artist\0artist", "", &words("artist artist")));
+        assert!(contains_words("artist", "artist.flac", &words("artist artist")));
+        assert!(!contains_words("aaa", "", &words("aa aa")), "non-overlapping");
     }
 
     #[test]
@@ -304,29 +387,33 @@ mod tests {
     #[test]
     fn og_is_yes_no_or_words_in_the_name() {
         let og = Some("glass_harbor_MASTER_v7.wav");
-        assert!(og_matches(og, "") && og_matches(og, "yes") && !og_matches(og, "no"));
-        assert!(og_matches(None, "no") && !og_matches(None, "") && !og_matches(None, "master"));
-        assert!(og_matches(og, "master") && !og_matches(og, "demo"));
+        assert!(og_matches(og, "", false) && og_matches(og, "yes", false) && !og_matches(og, "no", false));
+        assert!(og_matches(None, "no", false) && !og_matches(None, "", false) && !og_matches(None, "master", false));
+        assert!(og_matches(og, "master", false) && !og_matches(og, "demo", false));
+        assert!(!og_matches(og, "master", true) && og_matches(og, "glass_harbor_master_v7.wav", true));
     }
 
     #[test]
     fn format_wav_finds_pcm() {
         let q = Query::parse("format:wav");
-        let has = |codec: &str| format_matches(codec, &q.fields[0].1);
+        let has = |codec: &str| format_matches(codec, &q.fields[0].value, false);
         assert!(has("pcm_s16le") && has("pcm_s24le") && !has("flac"));
-        assert!(format_matches("flac", "fla"));
-        assert!(format_matches("flac", "lossless") && format_matches("pcm_s24le", "lossless") && !format_matches("mp3", "lossless"));
-        assert!(format_matches("mp3", "lossy") && format_matches("aac", "lossy") && !format_matches("alac", "lossy"));
+        assert!(format_matches("flac", "fla", false) && !format_matches("flac", "fla", true) && format_matches("flac", "flac", true));
+        assert!(format_matches("flac", "lossless", false) && format_matches("pcm_s24le", "lossless", false) && !format_matches("mp3", "lossless", false));
+        assert!(format_matches("mp3", "lossy", false) && format_matches("aac", "lossy", false) && !format_matches("alac", "lossy", false));
     }
 
     #[test]
     fn bitrates_and_sample_rates_compare() {
-        assert_eq!(Query::parse("bitrate:<192").fields, [(Key::Bitrate, "<192".into())]);
-        assert_eq!(Query::parse("rate:44.1k").fields, [(Key::SampleRate, "44.1k".into())]);
+        assert_eq!(Query::parse("bitrate:<192").fields, [term(Key::Bitrate, "<192")]);
+        assert_eq!(Query::parse("bitrate=192").fields, [Term { key: Key::Bitrate, value: "192".into(), exact: true, minus: false }]);
+        assert_eq!(Query::parse("rate:44.1k").fields, [term(Key::SampleRate, "44.1k")]);
         assert!(compare(128.0, "<192", 1.0, true) && !compare(256.0, "<192", 1.0, true));
         assert!(compare(193.0, "192", 1.0, true), "about: VBR");
+        assert!(!compare(193.0, "192", 1.0, false), "exact: bitrate=192");
         assert!(!compare(160.0, "192", 1.0, true));
-        assert!(compare(320.0, ">=320", 1.0, true) && compare(320.0, "=320", 1.0, true));
+        assert!(compare(320.0, ">=320", 1.0, true) && compare(320.0, "320", 1.0, false));
+        assert!(!compare(320.0, "=320", 1.0, true), ":= dropped in favor of bitrate=320");
         assert!(compare(44100.0, "44.1k", 1000.0, false) && compare(44100.0, "44.1", 1000.0, false) && compare(44100.0, "44100", 1000.0, false));
         assert!(compare(96000.0, ">48k", 1000.0, false) && !compare(48000.0, ">48k", 1000.0, false));
         assert!(!compare(128.0, "fast", 1.0, true));

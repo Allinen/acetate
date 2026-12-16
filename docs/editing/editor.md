@@ -70,8 +70,9 @@ These are changes like the rest, applied together with them:
   friend`, `source:custom vk url:https://…`.
 - After `source:`, any `name:` is one of its fields, `name:` and `status:` too (a change of
   the track's title or status goes after a `|`).
-- `source:=…` makes it the track's only source, and the file comes from it. This is generally
-  the preferred method for fixing generic sources.
+- `source=…` makes it the track's only source, and the file comes from it. This is generally
+  the preferred method for fixing generic sources. (`=` replaces on other multi-value fields
+  too: `artist=…`, `genre=…`, `album=…`, `related=…`.)
 
 ## Singles and groupings
 

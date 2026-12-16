@@ -464,24 +464,38 @@ impl Catalog {
             .into_iter()
             .filter(|&i| {
                 let a = self.album_at(i);
-                query.fields.iter().filter(|(k, v)| !v.is_empty() || *k == Key::Og).all(|(key, value)| {
-                    let value = value.to_lowercase();
-                    match key {
-                        Key::Artist => a.artist_display().to_lowercase().contains(&value),
-                        Key::Title | Key::Album => a.title().to_lowercase().contains(&value),
-                        Key::Year => a.release_date().is_some_and(|d| d.starts_with(&value)) || a.year().is_some_and(|y| y.to_string() == value),
-                        Key::Kind => a.kind().starts_with(&value),
+                query.fields.iter().filter(|t| !t.value.is_empty() || t.key == Key::Og).all(|term| {
+                    let value = term.value.to_lowercase();
+                    let has = |text: &str| {
+                        let lower = text.to_lowercase();
+                        if term.exact { lower == value } else { lower.contains(&value) }
+                    };
+                    let matched = match term.key {
+                        Key::Artist => has(a.artist_display()),
+                        Key::Title | Key::Album => has(a.title()),
+                        Key::Year => {
+                            a.release_date().is_some_and(|d| if term.exact { d == value } else { d.starts_with(&value) })
+                                || a.year().is_some_and(|y| y.to_string() == value)
+                        }
+                        Key::Kind => {
+                            if term.exact {
+                                a.kind() == value
+                            } else {
+                                a.kind().starts_with(&value)
+                            }
+                        }
                         // Albums with an original file on them (or, `og:no`, without any).
                         Key::Og => {
                             let tracks = self.album_tracks.get(i);
                             match value.as_str() {
                                 "no" | "n" | "false" | "0" => tracks.iter().all(|&t| self.track_at(t).original_filename().is_none()),
-                                _ => tracks.iter().any(|&t| super::query::og_matches(self.track_at(t).original_filename(), &value)),
+                                _ => tracks.iter().any(|&t| super::query::og_matches(self.track_at(t).original_filename(), &value, term.exact)),
                             }
                         }
                         // Keys about tracks don't apply to albums.
-                        _ => true,
-                    }
+                        _ => return true,
+                    };
+                    if term.minus { !matched } else { matched }
                 })
             })
             .collect();
@@ -501,14 +515,25 @@ impl Catalog {
     pub fn artist_list(&self, filter: &str, sort: ArtistSort) -> Vec<u32> {
         // `artist:x` (or `name:x`) is a name; other keys don't apply to artists.
         let query = super::query::Query::parse(filter);
-        let mut words = query.words.clone();
-        for (key, value) in &query.fields {
-            if matches!(key, super::query::Key::Artist | super::query::Key::Title) {
-                words.extend(value.to_lowercase().split_whitespace().map(str::to_string));
+        let name_terms: Vec<&super::query::Term> = query.fields.iter().filter(|t| matches!(t.key, super::query::Key::Artist | super::query::Key::Title) && !t.value.is_empty()).collect();
+        let mut list: Vec<u32> = matching(&self.artist_text, &query.words.join(" "))
+            .into_iter()
+            .filter(|&i| {
+                let text = self.artist_text.get(i);
+                name_terms.iter().all(|term| {
+                    let value = term.value.to_lowercase();
+                    let matched = text.split('\0').any(|part| if term.exact { part == value } else { part.contains(&value) });
+                    if term.minus { !matched } else { matched }
+                })
+            })
+            .collect();
+        let mut typed_parts = query.words.clone();
+        for term in &name_terms {
+            if !term.minus {
+                typed_parts.push(term.value.to_lowercase());
             }
         }
-        let typed = words.join(" ");
-        let mut list = matching(&self.artist_text, &typed);
+        let typed = typed_parts.join(" ");
         match sort {
             // The name typed (or an alias that is), then names starting with it, then the
             // rest; shorter names first within each, so "dead" comes before "deadwhatever".
@@ -611,7 +636,7 @@ fn matching(text: &Texts, filter: &str) -> Vec<u32> {
     }
     text.iter()
         .enumerate()
-        .filter(|(_, t)| words.iter().all(|w| t.contains(w.as_str())))
+        .filter(|(_, t)| super::query::contains_words(t, "", &words))
         .map(|(i, _)| i as u32)
         .collect()
 }
