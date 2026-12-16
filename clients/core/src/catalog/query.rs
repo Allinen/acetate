@@ -16,6 +16,12 @@
 //! What a key does depends on where it's typed: a track list filters by it, the palette
 //! searches only artists for `artist:`, the track editor sets it (see `edit::editor`).
 
+use std::collections::HashSet;
+
+use uuid::Uuid;
+
+use super::index::TrackSort;
+use super::model::PlaylistRule;
 use super::Track;
 use super::Catalog;
 use crate::commandline::schema::{self, Kind, Minus, Next, Schema, Spec};
@@ -49,13 +55,23 @@ pub enum Key {
     Bitrate,
     /// Its file's sample rate (`44.1k`, `48000`, `>48k`).
     SampleRate,
+    /// Starred / liked tracks (`starred:`, `starred:yes`, `starred:no`, `-starred`).
+    Starred,
+    /// User rating in stars (`>=4`, `4.5`, `5`, `none`).
+    Rating,
+    /// User play count (`0`, `>10`, `>=5`).
+    Plays,
+    /// Track membership in a playlist (by name or pinned ID).
+    Playlist,
+    /// Sort override (`sort:year desc`, `sort:random`, `sort:plays`…).
+    Sort,
 }
 
 /// Every key: its own name, its other names, and what it finds. A typed key is any start of
 /// one of its names (at least two letters), the first match winning; each goes with every
 /// other (`og:yes title:x`, no `|` needed). `key=value` matches exactly; `-key:value` and
 /// `-key=value` exclude matches.
-pub static KEYS: [Spec; 17] = [
+pub static KEYS: [Spec; 22] = [
     key("artist", &["artists", "by"], "by an artist"),
     key("featuring", &["feat", "ft"], "with an artist featured"),
     key("album", &["on"], "on an album"),
@@ -78,6 +94,16 @@ pub static KEYS: [Spec; 17] = [
         .next(Next::Args(&KEYS)),
     key("bitrate", &["kbps"], "its bitrate in kbps: <192, >=320, 128 (=192 exact)"),
     key("rate", &["samplerate", "hz"], "its sample rate: 44.1k, >48k"),
+    Spec::new("starred", Kind::Maybe(&Kind::Text), "starred / liked tracks (starred:no or -starred the rest)")
+        .aliases(&["liked", "star"])
+        .minus(Minus::OffOrClear)
+        .with_minus()
+        .prefix()
+        .next(Next::Args(&KEYS)),
+    key("rating", &["stars", "rated"], "your rating in stars: >=4, 4.5, 5, none"),
+    key("plays", &["played", "playcount"], "your play count: 0, >10, >=5"),
+    key("playlist", &["pl", "in"], "in a playlist"),
+    key("sort", &["order"], "sort order: added, title, artist, year, plays, rating, starred, random (add asc/desc)"),
 ];
 
 const fn key(name: &'static str, aliases: &'static [&'static str], help: &'static str) -> Spec {
@@ -114,6 +140,11 @@ impl Key {
             "og" => Key::Og,
             "bitrate" => Key::Bitrate,
             "rate" => Key::SampleRate,
+            "starred" => Key::Starred,
+            "rating" => Key::Rating,
+            "plays" => Key::Plays,
+            "playlist" => Key::Playlist,
+            "sort" => Key::Sort,
             _ => return None,
         })
     }
@@ -235,6 +266,11 @@ impl Query {
         self.fields.iter().find(|t| t.key == key && !t.minus).map(|t| t.value.as_str())
     }
 
+    /// The sort override (`sort:year desc`, `sort:random`, …), if typed.
+    pub fn sort_override(&self) -> Option<(TrackSort, bool)> {
+        self.fields.iter().rev().find(|t| t.key == Key::Sort && !t.minus && !t.value.is_empty()).and_then(|t| parse_sort(&t.value))
+    }
+
     /// Whether the track (its place in the catalog) matches: every word somewhere in its
     /// text (title, artists, album) or `extra` (a file's path, say), and every part.
     pub fn matches_track(&self, catalog: &Catalog, i: u32, extra: &str) -> bool {
@@ -244,21 +280,96 @@ impl Query {
     /// Like `matches_track`, honoring `pins` (entity IDs chosen from a dropdown, so
     /// `artist=Ann` matches only the pinned Ann even when two artists share the name).
     pub fn matches_track_pinned(&self, catalog: &Catalog, i: u32, extra: &str, pins: Option<&schema::Pins>) -> bool {
+        let mut visited = HashSet::new();
+        self.matches_track_ctx(catalog, i, extra, pins, &mut visited)
+    }
+
+    pub(crate) fn matches_track_ctx(&self, catalog: &Catalog, i: u32, extra: &str, pins: Option<&schema::Pins>, visited: &mut HashSet<Uuid>) -> bool {
         let text = catalog.track_text(i);
         let extra = extra.to_lowercase();
         if !contains_words(text, &extra, &self.words) {
             return false;
         }
         let t = catalog.track_at(i);
-        self.fields.iter().filter(|term| !term.value.is_empty() || term.key == Key::Og).all(|term| {
-            let matched = track_has(catalog, t, term.key, &term.value.to_lowercase(), term.exact, pins);
+        self.fields.iter().filter(|term| !term.value.is_empty() || matches!(term.key, Key::Og | Key::Starred)).all(|term| {
+            if term.key == Key::Sort {
+                return true;
+            }
+            let matched = track_has(catalog, t, i, term.key, &term.value.to_lowercase(), term.exact, pins, visited);
             if term.minus { !matched } else { matched }
         })
     }
 }
 
+/// Parses a sort expression like `"year desc"`, `"title asc"`, `"random"`, `"starred"`.
+/// Returns `(sort, descending)` where `descending` flips `TrackSort`'s natural direction
+/// (note: `Added`, `Year`, `Length`, `Plays`, `Starred`, `Rating` already default to
+/// newest/highest first when `descending == false`, while `Title`/`Artist`/`Album` default
+/// to A→Z; explicit `asc` / `desc` sets the intuitive direction for each).
+pub fn parse_sort(value: &str) -> Option<(TrackSort, bool)> {
+    let mut parts = value.split_whitespace();
+    let kind = parts.next()?.to_lowercase();
+    let dir = parts.next().map(str::to_lowercase);
+    let (sort, high_first) = match kind.as_str() {
+        "natural" | "manual" | "playlist" | "#" => (TrackSort::Natural, false),
+        "added" | "new" | "newest" => (TrackSort::Added, true),
+        "title" | "name" => (TrackSort::Title, false),
+        "artist" | "artists" => (TrackSort::Artist, false),
+        "album" => (TrackSort::Album, false),
+        "year" | "released" | "date" => (TrackSort::Year, true),
+        "length" | "duration" => (TrackSort::Length, true),
+        "plays" | "played" => (TrackSort::Plays, true),
+        "og" | "original" => (TrackSort::Og, true),
+        "starred" | "liked" => (TrackSort::Starred, true),
+        "rating" | "rated" | "stars" => (TrackSort::Rating, true),
+        "random" | "rand" | "shuffle" => (TrackSort::Random, false),
+        _ => return None,
+    };
+    let reverse = match dir.as_deref() {
+        Some("asc" | "up") => high_first,
+        Some("desc" | "down" | "rev" | "reverse") => !high_first,
+        _ => false,
+    };
+    Some((sort, reverse))
+}
+
+/// Evaluates a smart or hybrid playlist for track `i`:
+/// `(in_manual || matches any Include rule) && !(matches any Exclude rule)`.
+/// `visited` prevents cycles when smart playlists reference each other via `playlist:`.
+pub fn eval_playlist_rules(
+    catalog: &Catalog,
+    playlist_id: Option<Uuid>,
+    manual_ids: &[Uuid],
+    rules: &[PlaylistRule],
+    i: u32,
+    visited: &mut HashSet<Uuid>,
+) -> bool {
+    if let Some(id) = playlist_id
+        && !visited.insert(id)
+    {
+        return false;
+    }
+    let track_id = catalog.track_at(i).id();
+    let in_manual = manual_ids.contains(&track_id);
+    let in_includes = in_manual
+        || rules.iter().filter(|r| !r.exclude && !r.query.trim().is_empty()).any(|r| {
+            let pins = r.to_pins();
+            Query::parse(&r.query).matches_track_ctx(catalog, i, "", Some(&pins), visited)
+        });
+    let matched = in_includes
+        && !rules.iter().filter(|r| r.exclude && !r.query.trim().is_empty()).any(|r| {
+            let pins = r.to_pins();
+            Query::parse(&r.query).matches_track_ctx(catalog, i, "", Some(&pins), visited)
+        });
+    if let Some(id) = playlist_id {
+        visited.remove(&id);
+    }
+    matched
+}
+
 /// Whether the track has `value` (lowercase) for `key`.
-fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str, exact: bool, pins: Option<&schema::Pins>) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn track_has(catalog: &Catalog, t: Track, i: u32, key: Key, value: &str, exact: bool, pins: Option<&schema::Pins>, visited: &mut HashSet<Uuid>) -> bool {
     let has = |text: &str| {
         let lower = text.to_lowercase();
         if exact { lower == value } else { lower.contains(value) }
@@ -312,6 +423,47 @@ fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str, exact: bool, pi
         Key::Og => og_matches(t.original_filename(), value, exact),
         Key::Bitrate => t.bitrate().is_some_and(|b| compare(b as f64, value, 1.0, !exact)),
         Key::SampleRate => t.sample_rate().is_some_and(|r| compare(r as f64, value, 1000.0, false)),
+        Key::Starred => {
+            let is_starred = catalog.annotations.get(&t.id()).is_some_and(|a| a.starred_at.is_some());
+            match value {
+                "" | "yes" | "y" | "true" | "1" => is_starred,
+                "no" | "n" | "false" | "0" => !is_starred,
+                _ => false,
+            }
+        }
+        Key::Rating => {
+            let rating = catalog.annotations.get(&t.id()).map(|a| a.rating).unwrap_or(0);
+            match value {
+                "none" | "unrated" | "0" => rating == 0,
+                _ => rating > 0 && compare(rating as f64 / 2.0, value, 1.0, false),
+            }
+        }
+        Key::Plays => {
+            let plays = catalog.annotations.get(&t.id()).map(|a| a.play_count).unwrap_or(0);
+            compare(plays as f64, value, 1.0, false)
+        }
+        Key::Playlist => {
+            if let Some(id) = pin("playlist") {
+                return catalog.playlists.iter().find(|p| p.id == id).is_some_and(|p| {
+                    if p.rules.is_empty() {
+                        p.track_ids.contains(&t.id())
+                    } else {
+                        eval_playlist_rules(catalog, Some(p.id), &p.track_ids, &p.rules, i, visited)
+                    }
+                });
+            }
+            catalog.playlists.iter().any(|p| {
+                if !has(&p.name) {
+                    return false;
+                }
+                if p.rules.is_empty() {
+                    p.track_ids.contains(&t.id())
+                } else {
+                    eval_playlist_rules(catalog, Some(p.id), &p.track_ids, &p.rules, i, visited)
+                }
+            })
+        }
+        Key::Sort => true,
     }
 }
 
@@ -490,5 +642,73 @@ mod tests {
         assert!(compare(44100.0, "44.1k", 1000.0, false) && compare(44100.0, "44.1", 1000.0, false) && compare(44100.0, "44100", 1000.0, false));
         assert!(compare(96000.0, ">48k", 1000.0, false) && !compare(48000.0, ">48k", 1000.0, false));
         assert!(!compare(128.0, "fast", 1.0, true));
+    }
+
+    #[test]
+    fn sort_expressions_parse_direction_and_kind() {
+        assert_eq!(parse_sort("year"), Some((TrackSort::Year, false)));
+        assert_eq!(parse_sort("year asc"), Some((TrackSort::Year, true)));
+        assert_eq!(parse_sort("year desc"), Some((TrackSort::Year, false)));
+        assert_eq!(parse_sort("title"), Some((TrackSort::Title, false)));
+        assert_eq!(parse_sort("title desc"), Some((TrackSort::Title, true)));
+        assert_eq!(parse_sort("random"), Some((TrackSort::Random, false)));
+        assert_eq!(parse_sort("starred"), Some((TrackSort::Starred, false)));
+        assert_eq!(parse_sort("rating"), Some((TrackSort::Rating, false)));
+        assert_eq!(parse_sort("bogus"), None);
+        assert_eq!(Query::parse("artist=Jo sort:random").sort_override(), Some((TrackSort::Random, false)));
+        assert_eq!(Query::parse("starred: -plays:0").fields.len(), 2);
+    }
+
+    #[test]
+    fn playlist_rules_support_include_exclude_hybrid_and_cycles() {
+        let mut cat = crate::catalog::fixture::sample();
+        let t0 = cat.track_at(0).id();
+        let t1 = cat.track_at(1).id();
+        // Pure smart playlist: Include artist=Ann, Exclude title of t0.
+        let t0_title = cat.track_at(0).title().to_string();
+        let rules = vec![
+            PlaylistRule { query: "artist:Ann".into(), exclude: false, pins: Default::default() },
+            PlaylistRule { query: format!("title={t0_title}"), exclude: true, pins: Default::default() },
+        ];
+        let matched = cat.eval_playlist(None, &[], &rules);
+        assert!(!matched.contains(&0), "excluded by Exclude rule");
+        // Hybrid: manual t1 + Include rule.
+        let hybrid = cat.eval_playlist(None, &[t1], &[PlaylistRule { query: format!("title={t0_title}"), exclude: false, pins: Default::default() }]);
+        assert_eq!(hybrid, [1, 0], "manual entries first, then rule matches");
+        // Cycle guard: playlist A references B, B references A.
+        let pa = Uuid::new_v4();
+        let pb = Uuid::new_v4();
+        cat.playlists.push(crate::catalog::model::Playlist {
+            id: pa,
+            name: "A".into(),
+            description: String::new(),
+            public: false,
+            owner: "u".into(),
+            mine: true,
+            entries: 0,
+            duration_ms: 0,
+            updated_at: None,
+            track_ids: vec![],
+            rules: vec![PlaylistRule { query: "playlist=B".into(), exclude: false, pins: Default::default() }],
+            sort: None,
+        });
+        cat.playlists.push(crate::catalog::model::Playlist {
+            id: pb,
+            name: "B".into(),
+            description: String::new(),
+            public: false,
+            owner: "u".into(),
+            mine: true,
+            entries: 0,
+            duration_ms: 0,
+            updated_at: None,
+            track_ids: vec![t0],
+            rules: vec![PlaylistRule { query: "playlist=A".into(), exclude: false, pins: Default::default() }],
+            sort: None,
+        });
+        // Evaluating A finds t0 via B without looping forever.
+        let a_rules = cat.playlists.iter().find(|p| p.id == pa).unwrap().rules.clone();
+        let found = cat.eval_playlist(Some(pa), &[], &a_rules);
+        assert_eq!(found, [0]);
     }
 }

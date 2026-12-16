@@ -33,6 +33,11 @@ A list's filter (/), the palette, the phone's search: every key goes with every 
 | `og:` `-og:` `-og` | `original:` | text, or nothing | original files (og:no or -og the rest; words: in their names) |
 | `bitrate:` `-bitrate:` | `kbps:` | text | its bitrate in kbps: <192, >=320, 128 (=192 exact) |
 | `rate:` `-rate:` | `samplerate:` `hz:` | text | its sample rate: 44.1k, >48k |
+| `starred:` `-starred:` `-starred` | `liked:` `star:` | text, or nothing | starred / liked tracks (starred:no or -starred the rest) |
+| `rating:` `-rating:` | `stars:` `rated:` | text | your rating in stars: >=4, 4.5, 5, none |
+| `plays:` `-plays:` | `played:` `playcount:` | text | your play count: 0, >10, >=5 |
+| `playlist:` `-playlist:` | `pl:` `in:` | text | in a playlist |
+| `sort:` `-sort:` | `order:` | text | sort order: added, title, artist, year, plays, rating, starred, random (add asc/desc) |
 
 ## The command palette
 

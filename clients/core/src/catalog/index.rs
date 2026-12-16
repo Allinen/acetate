@@ -432,12 +432,27 @@ impl Catalog {
     }
 
     pub fn order_tracks_pinned(&self, rows: &TrackRows, filter: &str, sort: TrackSort, descending: bool, pins: Option<&crate::commandline::schema::Pins>) -> Vec<usize> {
+        self.order_tracks_with(rows, filter, sort, descending, pins, 0)
+    }
+
+    pub fn order_tracks_with(
+        &self,
+        rows: &TrackRows,
+        filter: &str,
+        sort: TrackSort,
+        descending: bool,
+        pins: Option<&crate::commandline::schema::Pins>,
+        random_seed: u64,
+    ) -> Vec<usize> {
         // Words and `key:value` parts alike (see `query`).
         let query = super::query::Query::parse(filter);
+        let (sort, descending) = query.sort_override().unwrap_or((sort, descending));
         let track = |row: usize| rows.track(row);
         let mut list: Vec<usize> = (0..rows.len(self)).filter(|&row| query.matches_track_pinned(self, track(row), "", pins)).collect();
         let t = |row: usize| self.track_at(track(row));
         let plays = |row: usize| self.annotations.get(&t(row).id()).map(|a| a.play_count).unwrap_or(0);
+        let rating = |row: usize| self.annotations.get(&t(row).id()).map(|a| a.rating).unwrap_or(0);
+        let starred_at = |row: usize| self.annotations.get(&t(row).id()).and_then(|a| a.starred_at.as_deref()).unwrap_or("");
         let rank = |ranks: &[u32], row: usize| ranks[track(row) as usize];
         match sort {
             TrackSort::Natural => {}
@@ -454,11 +469,50 @@ impl Catalog {
             TrackSort::Length => list.sort_by_key(|r| std::cmp::Reverse(t(*r).duration_ms())),
             TrackSort::Plays => list.sort_by(|a, b| plays(*b).cmp(&plays(*a)).then(a.cmp(b))),
             TrackSort::Og => list.sort_by_key(|r| t(*r).original_filename().is_none()),
+            TrackSort::Starred => list.sort_by(|a, b| starred_at(*b).cmp(starred_at(*a)).then(a.cmp(b))),
+            TrackSort::Rating => list.sort_by(|a, b| rating(*b).cmp(&rating(*a)).then(a.cmp(b))),
+            TrackSort::Random => {
+                use std::hash::{Hash, Hasher};
+                list.sort_by_cached_key(|&r| {
+                    let mut h = std::hash::DefaultHasher::new();
+                    random_seed.hash(&mut h);
+                    t(r).id().hash(&mut h);
+                    r.hash(&mut h);
+                    h.finish()
+                });
+            }
         }
         if descending {
             list.reverse();
         }
         list
+    }
+
+    /// Evaluates a smart or hybrid playlist: manual entries first (in their own order),
+    /// then any additional tracks matching an Include rule, minus any track matching an
+    /// Exclude rule.
+    pub fn eval_playlist(&self, playlist_id: Option<Uuid>, manual_ids: &[Uuid], rules: &[super::model::PlaylistRule]) -> Vec<u32> {
+        let mut visited = std::collections::HashSet::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        // Manual entries first, preserving their order (unless excluded by a rule).
+        for &id in manual_ids {
+            if let Some(i) = self.track_index(id)
+                && seen.insert(i)
+                && super::query::eval_playlist_rules(self, playlist_id, manual_ids, rules, i, &mut visited)
+            {
+                out.push(i);
+            }
+        }
+        let has_includes = rules.iter().any(|r| !r.exclude && !r.query.trim().is_empty());
+        if has_includes {
+            for i in 0..self.track_count() as u32 {
+                if !seen.contains(&i) && super::query::eval_playlist_rules(self, playlist_id, manual_ids, rules, i, &mut visited) {
+                    out.push(i);
+                }
+            }
+        }
+        out
     }
 
     pub fn album_list(&self, filter: &str, sort: AlbumSort) -> Vec<u32> {
@@ -598,6 +652,9 @@ pub enum TrackSort {
     Plays,
     /// Original files (og files) first, the rest after, each in the list's order.
     Og,
+    Starred,
+    Rating,
+    Random,
 }
 
 /// How an album's tracks are ordered: by disc and number (missing ones last), then title.

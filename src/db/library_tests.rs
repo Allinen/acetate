@@ -332,7 +332,7 @@ async fn a_playlist_changed_says_so_and_nothing_else_does(_: PgPoolOptions, conn
     // A playlist made (by alice), and a track put in it: everyone's list is asked for again.
     let before = version(&lib).await?;
     let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
-    let playlist = db::playlists::create(&mut tx, "Mine", "", true).await?;
+    let playlist = db::playlists::create(&mut tx, "Mine", "", true, None, None).await?;
     tx.commit().await?;
     let made = changes(&lib, lib.carol, before).await?;
     assert!(made.playlists && !made.is_empty());

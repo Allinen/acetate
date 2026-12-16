@@ -17,11 +17,29 @@ use super::album::play_button;
 use super::track_table::{count_and_length, Options, TrackTable, Column};
 use crate::catalog::index::{TrackRows, TrackSort};
 use crate::catalog::marks::Kind;
+use crate::catalog::model::PlaylistRule;
 use crate::catalog::Catalog;
 use acetate_core::playlists::Entry;
 use crate::playback::PlayerView;
 use crate::ui::theme::{bold, font, medium, semibold, PALETTE as P};
 use crate::ui::{widgets, Action, Shell};
+
+struct RuleDraft {
+    query: String,
+    exclude: bool,
+    pins: super::FilterPins,
+}
+
+impl RuleDraft {
+    fn from_rule(rule: &PlaylistRule) -> Self {
+        let pins = super::FilterPins { pins: rule.to_pins(), ..Default::default() };
+        RuleDraft { query: rule.query.clone(), exclude: rule.exclude, pins }
+    }
+
+    fn to_rule(&self) -> PlaylistRule {
+        PlaylistRule { query: self.query.trim().to_string(), exclude: self.exclude, pins: PlaylistRule::from_pins(&self.pins.pins) }
+    }
+}
 
 pub struct PlaylistPage {
     table: TrackTable,
@@ -30,6 +48,12 @@ pub struct PlaylistPage {
     confirm_trash: bool,
     /// The description being written (for this playlist), if it's open.
     describing: Option<(Uuid, String)>,
+    /// Automatic/hybrid rules being edited (for this playlist), if open.
+    editing_rules: Option<(Uuid, Vec<RuleDraft>)>,
+    /// Saved sort expression being edited (for this playlist), if open.
+    editing_sort: Option<(Uuid, String)>,
+    /// Which playlist's saved sort was last applied to `self.table`.
+    sort_applied_for: Option<(Uuid, Option<String>)>,
     /// Liked songs: every track shown since the page was opened, with when it was starred.
     /// One unstarred meanwhile stays where it was (unstarred), so starring it again is one
     /// key away; it's gone the next time the page opens.
@@ -56,7 +80,17 @@ const PLAYLIST_COLUMNS: &[(Column, bool)] = &[
 
 impl Default for PlaylistPage {
     fn default() -> Self {
-        PlaylistPage { table: TrackTable::new(TrackSort::Natural), history: false, confirm_trash: false, describing: None, liked_seen: Default::default(), removed: Vec::new() }
+        PlaylistPage {
+            table: TrackTable::new(TrackSort::Natural),
+            history: false,
+            confirm_trash: false,
+            describing: None,
+            editing_rules: None,
+            editing_sort: None,
+            sort_applied_for: None,
+            liked_seen: Default::default(),
+            removed: Vec::new(),
+        }
     }
 }
 
@@ -67,6 +101,9 @@ impl PlaylistPage {
         self.history = false;
         self.confirm_trash = false;
         self.describing = None;
+        self.editing_rules = None;
+        self.editing_sort = None;
+        self.sort_applied_for = None;
         self.liked_seen.clear();
         self.removed.clear();
     }
@@ -129,6 +166,18 @@ impl PlaylistPage {
             ui.label(RichText::new(text).color(P.muted));
             return;
         };
+        // Apply the playlist's saved sort when opening it or when its saved sort changes.
+        let sort_key = (id, detail.sort.clone());
+        if self.sort_applied_for.as_ref() != Some(&sort_key) {
+            let (sort, desc) = detail.sort.as_deref().and_then(crate::catalog::query::parse_sort).unwrap_or((TrackSort::Natural, false));
+            self.table.set_sort(sort, desc);
+            self.sort_applied_for = Some(sort_key);
+        }
+        // Active rules: live draft while editing, else the playlist's saved rules.
+        let active_rules: Vec<PlaylistRule> = match self.editing_rules.as_ref().filter(|(d, _)| *d == id) {
+            Some((_, drafts)) => drafts.iter().map(RuleDraft::to_rule).filter(|r| !r.query.is_empty()).collect(),
+            None => detail.rules.clone(),
+        };
         // The entries as catalog tracks (an entry of a track not in the catalog yet, just
         // added elsewhere, shows after the next library refresh), with their entry ids
         // and when they were added.
@@ -141,19 +190,52 @@ impl PlaylistPage {
             list.insert((*at).min(list.len()), (e.clone(), true));
         }
         let mut tracks = Vec::new();
-        let mut entries = Vec::new();
+        let mut entries: Vec<Option<Uuid>> = Vec::new();
         let mut added = Vec::new();
         let mut faded = Vec::new();
-        // Each row's place in `list`.
-        let mut places = Vec::new();
-        for (n, (e, gone)) in list.iter().enumerate() {
-            if let Some(t) = catalog.track_index(e.track_id) {
-                tracks.push(t);
-                entries.push(e.id);
-                // (Added here and not sent yet: the server hasn't said when.)
-                added.push(if e.waiting { "waiting".to_string() } else { e.added_at.clone() });
-                faded.push(*gone);
-                places.push(n);
+        // Each manual row's place in `list`.
+        let mut places: Vec<Option<usize>> = Vec::new();
+        let mut manual_live_ids = Vec::new();
+        if active_rules.is_empty() {
+            for (n, (e, gone)) in list.iter().enumerate() {
+                if let Some(t) = catalog.track_index(e.track_id) {
+                    tracks.push(t);
+                    entries.push(Some(e.id));
+                    added.push(if e.waiting { "waiting".to_string() } else { e.added_at.clone() });
+                    faded.push(*gone);
+                    places.push(Some(n));
+                }
+            }
+        } else {
+            // Hybrid / smart playlist: evaluate rules against manual entries + catalog.
+            for (e, gone) in &list {
+                if !gone {
+                    manual_live_ids.push(e.track_id);
+                }
+            }
+            let matched = catalog.eval_playlist(Some(id), &manual_live_ids, &active_rules);
+            let matched_set: std::collections::HashSet<u32> = matched.iter().copied().collect();
+            let mut included_tracks: std::collections::HashSet<u32> = std::collections::HashSet::new();
+            for (n, (e, gone)) in list.iter().enumerate() {
+                if let Some(t) = catalog.track_index(e.track_id)
+                    && (*gone || matched_set.contains(&t))
+                {
+                    tracks.push(t);
+                    entries.push(Some(e.id));
+                    added.push(if e.waiting { "waiting".to_string() } else { e.added_at.clone() });
+                    faded.push(*gone);
+                    places.push(Some(n));
+                    included_tracks.insert(t);
+                }
+            }
+            for t in matched {
+                if included_tracks.insert(t) {
+                    tracks.push(t);
+                    entries.push(None);
+                    added.push(String::new());
+                    faded.push(false);
+                    places.push(None);
+                }
             }
         }
         let rows = TrackRows { tracks: Some(&tracks), added: Some(&added), faded: Some(&faded) };
@@ -161,7 +243,12 @@ impl PlaylistPage {
 
         let owner = if detail.mine { String::new() } else { format!(" · by {}", detail.owner) };
         let visibility = if detail.public { "public" } else { "private" };
-        header(ui, "PLAYLIST", &detail.name, &format!("{}{owner} · {visibility}", count_and_length(catalog, live.iter().copied())));
+        let kind_label = match (detail.entries.is_empty(), active_rules.is_empty()) {
+            (_, true) => "PLAYLIST",
+            (true, false) => "SMART PLAYLIST",
+            (false, false) => "HYBRID PLAYLIST",
+        };
+        header(ui, kind_label, &detail.name, &format!("{}{owner} · {visibility}", count_and_length(catalog, live.iter().copied())));
         if !detail.description.is_empty() {
             ui.label(RichText::new(&detail.description).color(P.muted));
         }
@@ -187,6 +274,27 @@ impl PlaylistPage {
                 let open = self.describing.as_ref().is_some_and(|(d, _)| *d == id);
                 if widgets::chip(ui, "Describe…", open) && (open || shell.needs_server("changing a playlist")) {
                     self.describing = if open { None } else { Some((id, detail.description.clone())) };
+                }
+                let rules_open = self.editing_rules.as_ref().is_some_and(|(d, _)| *d == id);
+                let rules_label = if detail.rules.is_empty() { "Rules…".to_string() } else { format!("Rules ({})", detail.rules.len()) };
+                if widgets::chip(ui, &rules_label, rules_open || !detail.rules.is_empty()) && (rules_open || shell.needs_server("changing a playlist's rules")) {
+                    self.editing_rules = if rules_open {
+                        None
+                    } else {
+                        let mut drafts: Vec<RuleDraft> = detail.rules.iter().map(RuleDraft::from_rule).collect();
+                        if drafts.is_empty() {
+                            drafts.push(RuleDraft { query: String::new(), exclude: false, pins: Default::default() });
+                        }
+                        Some((id, drafts))
+                    };
+                }
+                let sort_open = self.editing_sort.as_ref().is_some_and(|(d, _)| *d == id);
+                let sort_label = match detail.sort.as_deref() {
+                    Some(s) if !s.is_empty() => format!("Sort: {s}"),
+                    _ => "Sort…".to_string(),
+                };
+                if widgets::chip(ui, &sort_label, sort_open || detail.sort.is_some()) && (sort_open || shell.needs_server("changing a playlist's sort")) {
+                    self.editing_sort = if sort_open { None } else { Some((id, detail.sort.clone().unwrap_or_default())) };
                 }
             }
             if widgets::chip(ui, "History", self.history) && (self.history || shell.needs_server("a playlist's history")) {
@@ -221,6 +329,112 @@ impl PlaylistPage {
                 }
             });
         }
+        // Saved sort order, being edited.
+        if let Some((_, text)) = self.editing_sort.as_mut().filter(|(d, _)| *d == id) {
+            ui.add_space(8.0);
+            let mut save = None;
+            let mut cancel = false;
+            let mut clear = false;
+            egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Default sort").font(font(13.0, medium())).color(P.muted));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(text)
+                            .hint_text("year desc · random · plays · starred · rating · title (empty: #)")
+                            .desired_width(380.0),
+                    );
+                    let trimmed = text.trim();
+                    let valid = trimmed.is_empty() || crate::catalog::query::parse_sort(trimmed).is_some();
+                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && valid {
+                        save = Some(trimmed.to_string());
+                    }
+                    if ui.add_enabled(valid, egui::Button::new("Save")).clicked() {
+                        save = Some(trimmed.to_string());
+                    }
+                    if detail.sort.is_some() && ui.button("Clear").clicked() {
+                        clear = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                    if !valid {
+                        ui.label(RichText::new("try: added, title, artist, album, year, plays, rating, starred, length, og, random (+ asc/desc)").color(P.danger).small());
+                    }
+                });
+            });
+            if let Some(trimmed) = save {
+                shell.playlists.set_sort(id, (!trimmed.is_empty()).then_some(trimmed));
+                self.editing_sort = None;
+            } else if clear {
+                shell.playlists.set_sort(id, None);
+                self.editing_sort = None;
+            } else if cancel {
+                self.editing_sort = None;
+            }
+        }
+        // Automatic / hybrid playlist rules, being edited.
+        if let Some((_, drafts)) = self.editing_rules.as_mut().filter(|(d, _)| *d == id) {
+            ui.add_space(8.0);
+            let mut save_rules = None;
+            let mut cancel_rules = false;
+            egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Include (OR) rules add matching tracks; Exclude (EXCEPT) rules remove matching tracks from the whole playlist.")
+                        .color(P.muted)
+                        .small(),
+                );
+                ui.add_space(6.0);
+                let mut remove_idx = None;
+                for (idx, draft) in drafts.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        let mode_label = if draft.exclude { "EXCEPT" } else { "OR" };
+                        if widgets::chip(ui, mode_label, !draft.exclude) {
+                            draft.exclude = !draft.exclude;
+                        }
+                        super::filter_field(
+                            ui,
+                            egui::Id::unique(("playlist-rule", id, idx)),
+                            catalog,
+                            &mut draft.query,
+                            &mut draft.pins,
+                            "artist=… album=… genre:… year:… starred:yes",
+                            420.0,
+                            false,
+                        );
+                        if ui.small_button("×").on_hover_text("Remove rule").clicked() {
+                            remove_idx = Some(idx);
+                        }
+                    });
+                    ui.add_space(4.0);
+                }
+                if let Some(idx) = remove_idx {
+                    drafts.remove(idx);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui.button("+ Include (OR)").clicked() {
+                        drafts.push(RuleDraft { query: String::new(), exclude: false, pins: Default::default() });
+                    }
+                    if ui.button("+ Exclude (EXCEPT)").clicked() {
+                        drafts.push(RuleDraft { query: String::new(), exclude: true, pins: Default::default() });
+                    }
+                    ui.add_space(12.0);
+                    if ui.button("Save rules").clicked() && shell.needs_server("changing a playlist's rules") {
+                        save_rules = Some(drafts.iter().map(RuleDraft::to_rule).filter(|r| !r.query.is_empty()).collect::<Vec<_>>());
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel_rules = true;
+                    }
+                });
+            });
+            if let Some(rules) = save_rules {
+                shell.playlists.set_rules(id, rules);
+                self.editing_rules = None;
+            } else if cancel_rules {
+                self.editing_rules = None;
+            }
+        }
         ui.add_space(16.0);
 
         if self.history {
@@ -228,12 +442,12 @@ impl PlaylistPage {
             ui.add_space(12.0);
         }
 
-        let options = Options { key: "playlist", columns: PLAYLIST_COLUMNS, added: Some("Added"), filter_hint: Some("Filter this playlist: words, or artist:… year:…"), album: None, places: None, keys: true, scroll: true };
-        let shown = self.table.show(ui, shell, catalog, &rows, version(shell.generation, &entries), player, &options);
+        let options = Options { key: "playlist", columns: PLAYLIST_COLUMNS, added: Some("Added"), filter_hint: Some("Filter this playlist: words, artist=… sort:random…"), album: None, places: None, keys: true, scroll: true };
+        let shown = self.table.show(ui, shell, catalog, &rows, version(shell.generation, &tracks), player, &options);
 
         // `p` on faded rows: back into the playlist, each where it was, and no longer faded.
         if !shown.restore.is_empty() && detail.mine {
-            let mut back: Vec<usize> = shown.restore.iter().map(|&row| places[row]).collect();
+            let mut back: Vec<usize> = shown.restore.iter().filter_map(|&row| places[row]).collect();
             back.sort_unstable();
             let gone: Vec<Uuid> = back.iter().map(|&n| list[n].0.id).collect();
             for &n in &back {
@@ -269,10 +483,10 @@ impl PlaylistPage {
                 // The marked entries (just the copy marked of a track in it twice), or the selected one.
                 let marked = self.table.marked_rows(catalog, &rows);
                 let out: Vec<usize> = if !marked.is_empty() { marked } else { shown.selected.into_iter().collect() };
-                let out: Vec<usize> = out.into_iter().filter(|&row| !faded[row]).collect();
+                let out: Vec<usize> = out.into_iter().filter(|&row| !faded[row] && entries[row].is_some()).collect();
                 if !out.is_empty() {
-                    shell.playlists.remove(id, out.iter().map(|&row| entries[row]).collect());
-                    self.removed.extend(out.iter().map(|&row| (places[row], list[places[row]].0.clone())));
+                    shell.playlists.remove(id, out.iter().filter_map(|&row| entries[row]).collect());
+                    self.removed.extend(out.iter().filter_map(|&row| places[row].map(|p| (p, list[p].0.clone()))));
                     self.table.clear_marks();
                 }
             }
@@ -282,8 +496,12 @@ impl PlaylistPage {
                     shell.playlists.notice = Some(("Not while the tracks just taken out are shown: open the playlist again".into(), Instant::now()));
                 } else if by != 0 && !shown.in_own_order {
                     shell.playlists.notice = Some(("To move tracks, sort by # and clear the filter".into(), Instant::now()));
-                } else if by != 0 && (row as isize + by) >= 0 && ((row as isize + by) as usize) < entries.len() {
-                    shell.playlists.move_entry(id, entries[row], by);
+                } else if by != 0
+                    && (row as isize + by) >= 0
+                    && ((row as isize + by) as usize) < entries.len()
+                    && let Some(entry_id) = entries[row]
+                {
+                    shell.playlists.move_entry(id, entry_id, by);
                     self.table.select((row as isize + by) as usize);
                 }
             }
@@ -292,7 +510,12 @@ impl PlaylistPage {
             }
         }
         if tracks.is_empty() {
-            ui.label(RichText::new("Select a track anywhere and press p to add it here").color(P.faint));
+            let empty_msg = if active_rules.is_empty() {
+                "Select a track anywhere and press p to add it here, or click Rules… to make it automatic"
+            } else {
+                "No tracks match these rules yet"
+            };
+            ui.label(RichText::new(empty_msg).color(P.faint));
         }
     }
 

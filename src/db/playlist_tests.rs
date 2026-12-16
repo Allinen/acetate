@@ -26,7 +26,7 @@ async fn all_tracks(lib: &Library, playlist: Uuid) -> anyhow::Result<Vec<Uuid>> 
 
 async fn bobs_playlist(lib: &Library, public: bool, tracks: &[Uuid]) -> anyhow::Result<Uuid> {
     let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
-    let id = db::playlists::create(&mut tx, "Bob's", "", public).await?;
+    let id = db::playlists::create(&mut tx, "Bob's", "", public, None, None).await?;
     db::playlists::add(&mut tx, id, tracks, None).await?;
     tx.commit().await?;
     Ok(id)
@@ -48,7 +48,7 @@ async fn private_is_the_owners_and_public_is_read_only_for_others(
 
     // Public: she sees it, but can't change it.
     let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
-    db::playlists::update(&mut tx, id, None, None, Some(true)).await?;
+    db::playlists::update(&mut tx, id, None, None, Some(true), None, None).await?;
     tx.commit().await?;
     assert_eq!(tracks_seen(&lib, lib.carol, id).await?, Some(vec![lib.v, lib.o]));
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
@@ -56,7 +56,7 @@ async fn private_is_the_owners_and_public_is_read_only_for_others(
     assert_eq!((listed.len(), listed[0].mine), (1, false));
     let err = db::playlists::add(&mut tx, id, &[lib.v], None).await.unwrap_err();
     assert!(err.to_string().contains("only its owner"), "{err}");
-    let err = db::playlists::update(&mut tx, id, Some("Carol's now"), None, None).await.unwrap_err();
+    let err = db::playlists::update(&mut tx, id, Some("Carol's now"), None, None, None, None).await.unwrap_err();
     assert!(err.to_string().contains("only its owner"), "{err}");
 
     // Guests (no user) see none, public or not.
@@ -75,7 +75,7 @@ async fn hidden_tracks_are_left_out_and_keep_their_place(_: PgPoolOptions, conne
     let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
     assert_eq!(db::playlists::list(&mut tx, false).await?[0].entries, 2);
     // Nor can she add it to a playlist of her own.
-    let hers = db::playlists::create(&mut tx, "Carol's", "", false).await?;
+    let hers = db::playlists::create(&mut tx, "Carol's", "", false, None, None).await?;
     assert!(db::playlists::add(&mut tx, hers, &[lib.h], None).await.is_err());
     drop(tx);
 

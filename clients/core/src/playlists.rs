@@ -18,7 +18,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::api::Api;
-use crate::catalog::model::Playlist;
+use crate::catalog::model::{Playlist, PlaylistRule};
 use crate::catalog::{Cached, Catalog};
 
 /// A playlist with its entries (`GET /api/playlists/{id}`).
@@ -34,6 +34,12 @@ pub struct Detail {
     /// When it last changed, as the server said when it was fetched.
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// Automatic/hybrid playlist rules.
+    #[serde(default)]
+    pub rules: Vec<PlaylistRule>,
+    /// Saved sort expression (e.g. `"year desc"`, `"random"`).
+    #[serde(default)]
+    pub sort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -501,6 +507,45 @@ impl Playlists {
         });
     }
 
+    /// Saves a playlist's automatic/hybrid rules (shown at once).
+    pub fn set_rules(&mut self, id: Uuid, rules: Vec<PlaylistRule>) {
+        if !self.needs_server("changing a playlist's rules") {
+            return;
+        }
+        self.change_locally(id, |d| d.rules = rules.clone());
+        let (api, number) = (self.api.clone(), self.ask(id));
+        self.spawn(async move {
+            let body = json!({ "rules": rules });
+            let result = api.send_json::<Detail>(Method::PATCH, &format!("/api/playlists/{id}"), Some(body)).await;
+            let mut answers = match result {
+                Ok(detail) => vec![Answer::Detail(id, number, detail)],
+                Err(err) => vec![Answer::Notice(format!("Couldn't save rules: {err:#}")), Answer::Refetch(id)],
+            };
+            answers.extend(list(&api).await);
+            answers
+        });
+    }
+
+    /// Saves (or clears, with `None`) a playlist's default sort order (shown at once).
+    pub fn set_sort(&mut self, id: Uuid, sort: Option<String>) {
+        if !self.needs_server("changing a playlist's sort") {
+            return;
+        }
+        let sort = sort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.change_locally(id, |d| d.sort = sort.clone());
+        let (api, number) = (self.api.clone(), self.ask(id));
+        self.spawn(async move {
+            let body = json!({ "sort": sort });
+            let result = api.send_json::<Detail>(Method::PATCH, &format!("/api/playlists/{id}"), Some(body)).await;
+            let mut answers = match result {
+                Ok(detail) => vec![Answer::Detail(id, number, detail)],
+                Err(err) => vec![Answer::Notice(format!("Couldn't save sort: {err:#}")), Answer::Refetch(id)],
+            };
+            answers.extend(list(&api).await);
+            answers
+        });
+    }
+
     /// Moves it to the trash (it's taken back out on the Trash page).
     pub fn trash(&mut self, id: Uuid, name: String) {
         if !self.needs_server("moving a playlist to the trash") {
@@ -606,6 +651,9 @@ mod tests {
             entries,
             duration_ms: 0,
             updated_at: at.map(str::to_string),
+            track_ids: Vec::new(),
+            rules: Vec::new(),
+            sort: None,
         };
         let entry = Entry { id: Uuid::nil(), track_id: Uuid::nil(), added_at: String::new(), waiting: false };
         let kept = |at: Option<&str>| Detail {
@@ -617,6 +665,8 @@ mod tests {
             mine: true,
             entries: vec![entry.clone()],
             updated_at: at.map(str::to_string),
+            rules: Vec::new(),
+            sort: None,
         };
         let (t1, t2) = (Some("2026-10-01T10:00:00Z"), Some("2026-10-02T10:00:00Z"));
         assert!(is_stale(None, &listed(t1, 1)), "not kept yet");

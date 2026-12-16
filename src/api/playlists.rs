@@ -35,6 +35,10 @@ pub struct NewPlaylist {
     /// Tracks to start with, in order.
     #[serde(default)]
     tracks: Vec<Uuid>,
+    #[serde(default)]
+    rules: Option<serde_json::Value>,
+    #[serde(default)]
+    sort: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -42,10 +46,10 @@ pub struct Created {
     id: Uuid,
 }
 
-/// `POST /api/playlists {name, description?, public?, tracks?}`.
+/// `POST /api/playlists {name, description?, public?, tracks?, rules?, sort?}`.
 pub async fn create(State(state): State<AppState>, user: CurrentUser, Json(body): Json<NewPlaylist>) -> Result<Json<Created>, AppError> {
     let mut tx = state.db(&user).await?;
-    let id = db::playlists::create(&mut tx, &body.name, &body.description, body.public).await?;
+    let id = db::playlists::create(&mut tx, &body.name, &body.description, body.public, body.rules.as_ref(), body.sort.as_deref()).await?;
     if !body.tracks.is_empty() {
         db::playlists::add(&mut tx, id, &body.tracks, None).await?;
     }
@@ -65,12 +69,25 @@ pub struct Changes {
     name: Option<String>,
     description: Option<String>,
     public: Option<bool>,
+    rules: Option<serde_json::Value>,
+    /// Present with `null` or `""` clears the saved sort; absent leaves it unchanged.
+    #[serde(default, deserialize_with = "deserialize_some")]
+    sort: Option<Option<String>>,
 }
 
-/// `PATCH /api/playlists/{id} {name?, description?, public?}` (the owner).
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+/// `PATCH /api/playlists/{id} {name?, description?, public?, rules?, sort?}` (the owner).
 pub async fn update(State(state): State<AppState>, user: CurrentUser, Path(id): Path<Uuid>, Json(body): Json<Changes>) -> Result<Json<PlaylistDetail>, AppError> {
     let mut tx = state.db(&user).await?;
-    db::playlists::update(&mut tx, id, body.name.as_deref(), body.description.as_deref(), body.public).await?;
+    let sort = body.sort.as_ref().map(|s| s.as_deref());
+    db::playlists::update(&mut tx, id, body.name.as_deref(), body.description.as_deref(), body.public, body.rules.as_ref(), sort).await?;
     let detail = db::playlists::get(&mut tx, id).await?.ok_or(AppError::NotFound)?;
     tx.commit().await?;
     Ok(Json(detail))

@@ -38,6 +38,11 @@ const OFFERED: &[Key] = &[
     Key::Og,
     Key::Bitrate,
     Key::SampleRate,
+    Key::Starred,
+    Key::Rating,
+    Key::Plays,
+    Key::Playlist,
+    Key::Sort,
     Key::Flag,
 ];
 
@@ -96,9 +101,15 @@ fn values(catalog: &Catalog, key: Key, typed: &str) -> Vec<String> {
                 found.insert(y.to_string(), y as i64);
             }
         }),
-        Key::Og => {
+        Key::Og | Key::Starred => {
             add("yes", 2);
             add("no", 1);
+        }
+        Key::Playlist => catalog.playlists.iter().for_each(|p| add(&p.name, p.entries.max(1))),
+        Key::Sort => {
+            for (i, s) in ["added", "title", "artist", "album", "year", "plays", "rating", "starred", "length", "og", "random", "natural"].iter().enumerate() {
+                add(s, 20 - i as i64);
+            }
         }
         _ => {}
     }
@@ -217,6 +228,22 @@ pub fn filter_rows(catalog: &Catalog, text: &str) -> Vec<Row> {
                     g.track_count,
                     g.name.chars().count(),
                     Row { label: g.name.clone(), sub: format!("{} · {tracks}", g.kind), take: Take::Pin { tag: "group", name: g.name.clone(), id: g.id } },
+                ));
+            }
+            found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)).then_with(|| a.3.label.cmp(&b.3.label)));
+            found.into_iter().take(DROPDOWN_LIMIT).map(|(_, _, _, r)| r).collect()
+        }
+        Key::Playlist => {
+            let mut found: Vec<(u8, i64, usize, Row)> = Vec::new();
+            for p in &catalog.playlists {
+                let Some(rank) = rank_of(&p.name, &needle) else { continue };
+                let tracks = if p.entries == 1 { "1 track".into() } else { format!("{} tracks", p.entries) };
+                let sub = if p.rules.is_empty() { tracks } else { format!("smart · {tracks}") };
+                found.push((
+                    rank,
+                    p.entries,
+                    p.name.chars().count(),
+                    Row { label: p.name.clone(), sub, take: Take::Pin { tag: "playlist", name: p.name.clone(), id: p.id } },
                 ));
             }
             found.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)).then_with(|| a.3.label.cmp(&b.3.label)));

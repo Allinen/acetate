@@ -273,6 +273,43 @@ impl Lyric {
 
 pub(super) const LYRIC_COLUMNS: &[&str] = &["track_id", "id", "language", "is_official", "is_synced", "body"];
 
+/// One rule in an automatic or hybrid playlist: a search query with optional pinned entity
+/// IDs (`"artist:ann"` → UUID), either including (`exclude: false`, OR'd) or excluding
+/// (`exclude: true`, subtracted from the whole playlist).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaylistRule {
+    pub query: String,
+    #[serde(default)]
+    pub exclude: bool,
+    /// Pinned entity IDs keyed by `"tag:lowercased_name"` (e.g. `"artist:ann"`).
+    #[serde(default)]
+    pub pins: std::collections::HashMap<String, Uuid>,
+}
+
+impl PlaylistRule {
+    /// Restores the `Pins` table from this rule's persisted map.
+    pub fn to_pins(&self) -> crate::commandline::schema::Pins {
+        let mut pins = crate::commandline::schema::Pins::default();
+        for (k, &id) in &self.pins {
+            let Some((tag, name)) = k.split_once(':') else { continue };
+            let tag: &'static str = match tag {
+                "artist" => "artist",
+                "album" => "album",
+                "group" => "group",
+                "playlist" => "playlist",
+                _ => continue,
+            };
+            pins.set_tag(tag, name, id);
+        }
+        pins
+    }
+
+    /// Snapshots a `Pins` table into the serializable map.
+    pub fn from_pins(pins: &crate::commandline::schema::Pins) -> std::collections::HashMap<String, Uuid> {
+        pins.iter().map(|(tag, name, id)| (format!("{tag}:{name}"), id)).collect()
+    }
+}
+
 // Every column is read (rows are arrays in column order); not all are shown yet.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,6 +325,15 @@ pub struct Playlist {
     /// When it last changed (its entries, their order, its name…).
     #[serde(default)]
     pub updated_at: Option<String>,
+    /// Manual entry track IDs in playlist order (for offline access and `playlist:` filtering).
+    #[serde(default)]
+    pub track_ids: Vec<Uuid>,
+    /// Automatic/hybrid playlist rules (Include rules are OR'd; Exclude rules subtract).
+    #[serde(default)]
+    pub rules: Vec<PlaylistRule>,
+    /// Optional saved sort expression (e.g. `"year desc"`, `"random"`, `"starred desc"`).
+    #[serde(default)]
+    pub sort: Option<String>,
 }
 
 #[derive(Deserialize)]

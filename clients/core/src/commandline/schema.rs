@@ -807,6 +807,10 @@ impl Pins {
     pub fn clear(&mut self) {
         self.0.clear();
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &str, Uuid)> + '_ {
+        self.0.iter().map(|((tag, name), id)| (*tag, name.as_str(), *id))
+    }
 }
 
 /// The line with a row taken: the text it becomes (a page's own row leaves it as it is).

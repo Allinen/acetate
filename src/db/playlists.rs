@@ -15,7 +15,7 @@ use uuid::Uuid;
 use super::revisions::EditRejected;
 
 /// A playlist in a list.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct PlaylistSummary {
     pub id: Uuid,
     pub name: String,
@@ -31,6 +31,12 @@ pub struct PlaylistSummary {
     pub updated_at: chrono::DateTime<chrono::Utc>,
     /// Only the owner sees their playlists in the trash.
     pub trashed_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Visible manual entry track IDs in playlist order (for offline access and `playlist:`).
+    pub track_ids: Vec<Uuid>,
+    /// Automatic/hybrid playlist rules (JSON array of `{query, exclude, pins}`).
+    pub rules: serde_json::Value,
+    /// Optional saved sort expression (e.g. `"year desc"`, `"random"`).
+    pub sort: Option<String>,
 }
 
 /// A playlist with its entries: the summary's fields, but `entries` is the list (the
@@ -46,6 +52,8 @@ pub struct PlaylistDetail {
     pub duration_ms: i64,
     pub updated_at: chrono::DateTime<chrono::Utc>,
     pub trashed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub rules: serde_json::Value,
+    pub sort: Option<String>,
     pub entries: Vec<Entry>,
 }
 
@@ -103,37 +111,54 @@ fn not_found() -> anyhow::Error {
 /// The playlists the user sees: their own and public ones, not in the trash. With
 /// `trash`, instead their own that are in the trash.
 pub async fn list(conn: &mut PgConnection, trash: bool) -> sqlx::Result<Vec<PlaylistSummary>> {
-    sqlx::query_as!(
-        PlaylistSummary,
+    sqlx::query_as::<_, PlaylistSummary>(
         r#"
         SELECT p.id, p.name, p.description, p.public, u.username AS owner,
-               p.owner_id = current_app_user() AS "mine!",
-               (SELECT count(*) FROM playlist_entries e WHERE e.playlist_id = p.id) AS "entries!",
+               p.owner_id = current_app_user() AS mine,
+               (SELECT count(*) FROM playlist_entries e WHERE e.playlist_id = p.id) AS entries,
                COALESCE((SELECT sum(f.duration_ms) FROM playlist_entries e
                          JOIN tracks t ON t.id = e.track_id JOIN files f ON f.id = t.file_id
-                         WHERE e.playlist_id = p.id), 0)::bigint AS "duration_ms!",
-               p.updated_at, p.trashed_at
+                         WHERE e.playlist_id = p.id), 0)::bigint AS duration_ms,
+               p.updated_at, p.trashed_at,
+               COALESCE((SELECT array_agg(e.track_id ORDER BY e.position)
+                         FROM playlist_entries e WHERE e.playlist_id = p.id), '{}'::uuid[]) AS track_ids,
+               p.rules, p.sort
         FROM playlists p JOIN users u ON u.id = p.owner_id
         WHERE (p.trashed_at IS NOT NULL) = $1
           AND (NOT $1 OR p.owner_id = current_app_user())
         ORDER BY p.owner_id = current_app_user() DESC, lower(p.name), p.id
         "#,
-        trash
     )
+    .bind(trash)
     .fetch_all(conn)
     .await
 }
 
-pub async fn create(conn: &mut PgConnection, name: &str, description: &str, public: bool) -> anyhow::Result<Uuid> {
+pub async fn create(
+    conn: &mut PgConnection,
+    name: &str,
+    description: &str,
+    public: bool,
+    rules: Option<&serde_json::Value>,
+    sort: Option<&str>,
+) -> anyhow::Result<Uuid> {
     if name.trim().is_empty() {
         return Err(invalid("a playlist needs a name"));
     }
-    Ok(sqlx::query_scalar!(
-        "INSERT INTO playlists (name, description, public) VALUES ($1, $2, $3) RETURNING id",
-        name.trim(),
-        description,
-        public
+    let rules = match rules {
+        Some(v) if !v.is_array() => return Err(invalid("rules must be a list")),
+        Some(v) => v.clone(),
+        None => serde_json::json!([]),
+    };
+    let sort = sort.map(str::trim).filter(|s| !s.is_empty());
+    Ok(sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO playlists (name, description, public, rules, sort) VALUES ($1, $2, $3, $4, $5) RETURNING id",
     )
+    .bind(name.trim())
+    .bind(description)
+    .bind(public)
+    .bind(rules)
+    .bind(sort)
     .fetch_one(conn)
     .await?)
 }
@@ -141,21 +166,23 @@ pub async fn create(conn: &mut PgConnection, name: &str, description: &str, publ
 /// A playlist with the entries the user can see, in order. None if it doesn't exist
 /// for them.
 pub async fn get(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<PlaylistDetail>> {
-    let summary = sqlx::query_as!(
-        PlaylistSummary,
+    let summary = sqlx::query_as::<_, PlaylistSummary>(
         r#"
         SELECT p.id, p.name, p.description, p.public, u.username AS owner,
-               p.owner_id = current_app_user() AS "mine!",
-               (SELECT count(*) FROM playlist_entries e WHERE e.playlist_id = p.id) AS "entries!",
+               p.owner_id = current_app_user() AS mine,
+               (SELECT count(*) FROM playlist_entries e WHERE e.playlist_id = p.id) AS entries,
                COALESCE((SELECT sum(f.duration_ms) FROM playlist_entries e
                          JOIN tracks t ON t.id = e.track_id JOIN files f ON f.id = t.file_id
-                         WHERE e.playlist_id = p.id), 0)::bigint AS "duration_ms!",
-               p.updated_at, p.trashed_at
+                         WHERE e.playlist_id = p.id), 0)::bigint AS duration_ms,
+               p.updated_at, p.trashed_at,
+               COALESCE((SELECT array_agg(e.track_id ORDER BY e.position)
+                         FROM playlist_entries e WHERE e.playlist_id = p.id), '{}'::uuid[]) AS track_ids,
+               p.rules, p.sort
         FROM playlists p JOIN users u ON u.id = p.owner_id
         WHERE p.id = $1
         "#,
-        id
     )
+    .bind(id)
     .fetch_optional(&mut *conn)
     .await?;
     let Some(summary) = summary else {
@@ -178,8 +205,8 @@ pub async fn get(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Playl
     )
     .fetch_all(&mut *conn)
     .await?;
-    let PlaylistSummary { id, name, description, public, owner, mine, entries: _, duration_ms, updated_at, trashed_at } = summary;
-    Ok(Some(PlaylistDetail { id, name, description, public, owner, mine, duration_ms, updated_at, trashed_at, entries }))
+    let PlaylistSummary { id, name, description, public, owner, mine, entries: _, duration_ms, updated_at, trashed_at, track_ids: _, rules, sort } = summary;
+    Ok(Some(PlaylistDetail { id, name, description, public, owner, mine, duration_ms, updated_at, trashed_at, rules, sort, entries }))
 }
 
 /// Refuses unless the user owns the playlist: 404 if they can't see it, 403-like
@@ -201,22 +228,34 @@ pub async fn update(
     name: Option<&str>,
     description: Option<&str>,
     public: Option<bool>,
+    rules: Option<&serde_json::Value>,
+    sort: Option<Option<&str>>,
 ) -> anyhow::Result<()> {
     check_owner(conn, id).await?;
     if name.is_some_and(|n| n.trim().is_empty()) {
         return Err(invalid("a playlist needs a name"));
     }
-    sqlx::query!(
+    if rules.is_some_and(|v| !v.is_array()) {
+        return Err(invalid("rules must be a list"));
+    }
+    let set_sort = sort.is_some();
+    let sort_val = sort.flatten().map(str::trim).filter(|s| !s.is_empty());
+    sqlx::query(
         r#"
         UPDATE playlists SET name = COALESCE($2, name), description = COALESCE($3, description),
-                             public = COALESCE($4, public), updated_at = now()
+                             public = COALESCE($4, public), rules = COALESCE($5, rules),
+                             sort = CASE WHEN $6 THEN $7 ELSE sort END,
+                             updated_at = now()
         WHERE id = $1
         "#,
-        id,
-        name.map(str::trim),
-        description,
-        public
     )
+    .bind(id)
+    .bind(name.map(str::trim))
+    .bind(description)
+    .bind(public)
+    .bind(rules)
+    .bind(set_sort)
+    .bind(sort_val)
     .execute(conn)
     .await?;
     Ok(())

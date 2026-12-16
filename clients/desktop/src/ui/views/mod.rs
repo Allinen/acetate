@@ -314,10 +314,23 @@ fn filter(ui: &mut egui::Ui, text: &mut String, hint: &str) -> bool {
 }
 
 /// A list's filter field with a floating choice dropdown when typing a `key:` / `key=`
-/// value: picking an artist, album or grouping pins its ID and switches `:` to `=`.
+/// value: picking an artist, album, grouping or playlist pins its ID and switches `:` to `=`.
 fn filter_with_pins(ui: &mut egui::Ui, catalog: &crate::catalog::Catalog, text: &mut String, state: &mut FilterPins, hint: &str) -> bool {
+    filter_field(ui, egui::Id::unique(FILTER_ID), catalog, text, state, hint, 360.0, true)
+}
+
+/// Reusable query input with the floating `key:` / `key=` dropdown and entity pinning.
+pub(super) fn filter_field(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    catalog: &crate::catalog::Catalog,
+    text: &mut String,
+    state: &mut FilterPins,
+    hint: &str,
+    width: f32,
+    auto_focus: bool,
+) -> bool {
     let ctx = ui.ctx().clone();
-    let id = egui::Id::unique(FILTER_ID);
     let was_focused = ctx.memory(|m| m.has_focus(id));
     let rows = if was_focused { crate::catalog::suggest::filter_rows(catalog, text) } else { Vec::new() };
     if rows.is_empty() {
@@ -334,19 +347,22 @@ fn filter_with_pins(ui: &mut egui::Ui, catalog: &crate::catalog::Catalog, text: 
     if keys.down && has_rows {
         state.highlighted = (state.highlighted + 1).min(rows.len() - 1);
     }
+    let hint_text = if auto_focus { format!("{hint}   /") } else { hint.to_string() };
     let response = ui.add(
         crate::ui::field::keeps_esc(egui::TextEdit::singleline(text))
             .id(id)
-            .hint_text(format!("{hint}   /"))
-            .desired_width(360.0)
+            .hint_text(hint_text)
+            .desired_width(width)
             .margin(egui::Margin::symmetric(12, 8)),
     );
-    let pass = ctx.cumulative_pass_nr();
-    let seen = egui::Id::unique(("filter_seen_pass", hint));
-    let last: Option<u64> = ctx.data_mut(|d| d.get_temp(seen));
-    ctx.data_mut(|d| d.insert_temp(seen, pass));
-    if last.is_none_or(|l| l + 1 < pass) {
-        response.request_focus();
+    if auto_focus {
+        let pass = ctx.cumulative_pass_nr();
+        let seen = egui::Id::unique(("filter_seen_pass", hint));
+        let last: Option<u64> = ctx.data_mut(|d| d.get_temp(seen));
+        ctx.data_mut(|d| d.insert_temp(seen, pass));
+        if last.is_none_or(|l| l + 1 < pass) {
+            response.request_focus();
+        }
     }
     let mut changed = response.changed();
     if changed {
@@ -355,7 +371,7 @@ fn filter_with_pins(ui: &mut egui::Ui, catalog: &crate::catalog::Catalog, text: 
             state.pins.clear();
         }
     }
-    if !has_rows && response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::ArrowDown)) {
+    if auto_focus && !has_rows && response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::ArrowDown)) {
         response.surrender_focus();
     }
     if has_rows && !keys.escape {
