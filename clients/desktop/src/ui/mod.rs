@@ -1588,8 +1588,8 @@ impl App {
                 self.shell.gallery_step -= 1;
             }
         }
-        // A key an empty field passed on (Backspace on nothing, or a commandline's first
-        // digit): the page keys, as if outside a text field (see `field::keys`).
+        // A key an empty field passed on (Backspace on nothing, Space, or a commandline's
+        // first digit): the page keys, as if outside a text field (see `field::keys`).
         let nav: Option<Key> = ctx.data_mut(|d| d.remove_temp::<Option<Key>>(egui::Id::unique(field::NAV))).flatten();
         // egui lets go of a text field on Esc as the frame begins, before anything here
         // runs (the search fields keep it: `field::keeps_esc`, they take Esc themselves).

@@ -7,6 +7,8 @@
 //! - Backspace on an empty field goes back, or does what the field says "back" is
 //!   (a commandline: the last staged change back to edit). Only a fresh press on a field
 //!   that was empty already: holding Backspace to delete what's typed stops at empty.
+//! - Space on an empty field is passed on (play / pause): a leading space does nothing
+//!   in a search or commandline. Fresh press only, and the space character is stripped.
 //! - ↑/↓, Tab and Enter, for a field that asks for them (a list under it).
 
 use eframe::egui::{self, Key, Modifiers};
@@ -98,6 +100,15 @@ pub fn keys(ctx: &egui::Context, id: egui::Id, text: &str, rules: Rules) -> Keys
                     keys.back = true;
                 } else {
                     nav = nav.or(Some(Key::Backspace));
+                }
+            }
+            // Space on an empty field is play/pause (a leading space does nothing in a search
+            // or command). Fresh press only, and strip the text event so nothing is typed.
+            let fresh_space = i.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::Space, pressed: true, repeat: false, modifiers, .. } if !modifiers.any()));
+            if i.consume_key(Modifiers::NONE, Key::Space) {
+                i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == " "));
+                if fresh_space {
+                    nav = nav.or(Some(Key::Space));
                 }
             }
         }
@@ -200,6 +211,38 @@ mod tests {
         let rules = Rules { page_digits: true, ..Default::default() };
         assert_eq!(frame(&ctx, digit(), "", rules).1, Some(Key::Num3));
         assert_eq!(frame(&ctx, digit(), "a", rules).1, None);
+    }
+
+    #[test]
+    fn space_on_an_empty_field_passes_on_without_typing() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("space-field");
+        let mut text = String::new();
+        let run = |text: &mut String, events: Vec<egui::Event>, focus: bool| -> Option<Key> {
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                keys(ui.ctx(), id, text, Rules::default());
+                let response = ui.add(keeps_esc(egui::TextEdit::singleline(text)).id(id));
+                if focus {
+                    response.request_focus();
+                }
+            });
+            output.textures_delta.clear();
+            ctx.data_mut(|d| d.remove_temp::<Option<Key>>(egui::Id::unique(NAV))).flatten()
+        };
+        run(&mut text, Vec::new(), true);
+        run(&mut text, Vec::new(), false);
+        // Empty: Space passes on and is not typed.
+        let space = || vec![key(Key::Space, false), egui::Event::Text(" ".into())];
+        assert_eq!(run(&mut text, space(), false), Some(Key::Space));
+        assert_eq!(text, "");
+        // Repeating while held: neither passes on again nor types a space.
+        assert_eq!(run(&mut text, vec![key(Key::Space, true), egui::Event::Text(" ".into())], false), None);
+        assert_eq!(text, "");
+        // Non-empty: Space is typed normally and does not pass on.
+        text.push('a');
+        assert_eq!(run(&mut text, space(), false), None);
+        assert!(text.contains(' '));
     }
 
     /// egui lets go of a plain text field on Esc before anything in the frame runs (so the

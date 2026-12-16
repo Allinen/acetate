@@ -45,7 +45,7 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
     (
         "Playback",
         &[
-            ("Space", "play / pause"),
+            ("Space", "play / pause (in an empty filter or commandline too)"),
             ("Ctrl+← / Ctrl+→", "previous / next track"),
             ("Shift+← / Shift+→", "back / ahead 10 seconds"),
             ("9 / 0", "volume down / up"),

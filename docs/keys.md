@@ -40,7 +40,7 @@ take (`artist:`, `cover:`, `go:`…) is in [Commands](commands.md) (the overlay'
 
 | Keys | Does |
 |---|---|
-| `Space` | play / pause |
+| `Space` | play / pause (in an empty filter or commandline too) |
 | `Ctrl+← / Ctrl+→` | previous / next track |
 | `Shift+← / Shift+→` | back / ahead 10 seconds |
 | `9 / 0` | volume down / up |
