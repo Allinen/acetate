@@ -21,6 +21,7 @@ use crate::catalog::search::Part;
 use crate::details::Extra;
 use crate::ui::edit::extras::{access_text, file_line, files_text, merge_request, upload_all, MergeReport};
 use super::extra_drafts::ExtraDrafts;
+use super::lost_songs;
 use crate::ui::task::Task;
 use crate::ui::edit::inline_search::{Choice, InlineSearch};
 use crate::ui::theme::{bold, font, medium, semibold, PALETTE as P};
@@ -132,34 +133,32 @@ impl LostForm {
 
 /// "3:05" (or "185", seconds) as milliseconds.
 fn parse_length(typed: &str) -> Option<i64> {
-    let (m, s) = typed.split_once(':').unwrap_or(("0", typed));
-    let (m, s): (i64, i64) = (m.trim().parse().ok()?, s.trim().parse().ok()?);
-    (m >= 0 && (0..60).contains(&s) || (m == 0 && s >= 0)).then_some((m * 60 + s) * 1000)
+    lost_songs::parse_length(typed)
 }
 
-/// What the page says a lost song's status is.
-fn status_text(status: &str) -> &str {
-    match status {
-        "proposed" => "proposed",
-        "snippet" => "only a snippet",
-        "lost" => "lost",
-        other => other,
-    }
+/// Compact accent play button for a lost song's snippet in the hero header.
+fn snippet_play_button(ui: &mut egui::Ui, label: &str) -> bool {
+    let font_id = font(13.5, semibold());
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font_id.clone(), P.bg);
+    let width = galley.size().x + 48.0;
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::new(width, 36.0), egui::Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
+    ui.painter().rect_filled(rect.expand(hover * 1.5), 18, P.accent);
+    widgets::draw_icon(ui.painter(), widgets::Icon::Play, rect.left_center() + egui::Vec2::new(20.0, 0.0), 6.0, P.bg);
+    ui.painter().text(rect.left_center() + egui::Vec2::new(34.0, 0.0), egui::Align2::LEFT_CENTER, label, font_id, P.bg);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// A lost song's facts, in a line: who it was credited to, when, how long.
-fn lost_facts(lost: &crate::catalog::model::Lost) -> Vec<String> {
-    let mut facts = Vec::new();
-    if !lost.artists_shown.is_empty() {
-        facts.push(lost.artists_shown.clone());
-    }
-    if let Some(date) = &lost.release_date {
-        facts.push(date.clone());
-    }
-    if lost.duration_ms.is_some() {
-        facts.push(widgets::length(lost.duration_ms));
-    }
-    facts
+/// Small muted tag pill (e.g. "Taken off", "Restricted").
+fn muted_pill(ui: &mut egui::Ui, text: &str) {
+    egui::Frame::NONE
+        .fill(P.surface_hi)
+        .stroke(egui::Stroke::new(1.0, P.line))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).font(font(11.0, semibold())).color(P.muted));
+        });
 }
 
 /// The page of what an extra belongs to.
@@ -351,36 +350,175 @@ impl ExtraPage {
         };
 
         egui::ScrollArea::vertical().id_salt(("extra-page", id)).auto_shrink([false, false]).show(ui, |ui| {
-            let heading = match &extra.lost {
-                Some(lost) => format!("LOST SONG  ·  {}", status_text(&lost.status).to_uppercase()),
-                None => format!("EXTRA  ·  {}", extra.kind.to_uppercase()),
-            };
-            ui.label(RichText::new(heading).font(font(11.0, semibold())).color(P.accent));
-            ui.label(RichText::new(&extra.name).font(font(34.0, bold())));
-            if let Some(lost) = &extra.lost {
-                let facts = lost_facts(lost);
-                if !facts.is_empty() {
-                    ui.label(RichText::new(facts.join("  ·  ")).font(font(15.0, medium())).color(P.text));
-                }
-                self.proposed(ui, shell, &extra, lost, can);
-            }
-            if let Some(into) = extra.merged_into {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Merged into another extra: this one is in the trash (taking it out of there undoes the merge).").color(P.accent));
-                    if ui.button("Go to the extra").clicked() {
-                        shell.act(Action::Go(Page::Extra(into)));
-                    }
-                });
-            }
             let shown = extra.files.iter().filter(|f| !f.hidden).count();
-            let mut facts = vec![files_text(shown), access_text(&extra)];
-            if extra.hidden {
-                facts.push("taken off".into());
+            let images = crate::ui::edit::extras::images([&extra]);
+
+            if let Some(lost) = &extra.lost {
+                // ---- Lost song hero header ----
+                let audio = lost_songs::first_audio(&extra);
+                let video = lost_songs::first_video(&extra);
+                let urls = lost_songs::source_urls(&extra.sources);
+                let mut unlink_link: Option<(String, Uuid)> = None;
+
+                ui.horizontal_top(|ui| {
+                    let art_size = 180.0;
+                    let (art_rect, art_resp) = ui.allocate_exact_size(egui::Vec2::splat(art_size), egui::Sense::click());
+                    if let Some(cover) = lost_songs::cover_of(&extra) {
+                        shell.cover(ui, Some(cover), cover.id, art_rect, 12, 0.45);
+                        if !images.is_empty() {
+                            if art_resp.on_hover_cursor(egui::CursorIcon::ZoomIn).on_hover_text("View artwork").clicked() {
+                                crate::ui::edit::extras::open_images(ui, shell, &images, 0);
+                            }
+                        } else if let Some(v) = video
+                            && art_resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Watch video").clicked()
+                        {
+                            shell.watch(v.id, &extra.name);
+                        }
+                    } else {
+                        lost_songs::lost_placeholder(ui.painter(), art_rect, 12);
+                    }
+
+                    ui.add_space(22.0);
+
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                            ui.label(RichText::new("LOST SONG").font(font(11.0, semibold())).color(P.accent));
+                            lost_songs::status_badge(ui, &lost.status);
+                            if extra.hidden {
+                                muted_pill(ui, "Taken off");
+                            }
+                            if extra.is_restricted {
+                                muted_pill(ui, "Restricted");
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(&extra.name).font(font(32.0, bold())).color(P.text)).wrap());
+                        if !lost.artists_shown.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(RichText::new(&lost.artists_shown).font(font(15.5, medium())).color(P.text));
+                        }
+
+                        // Linked artists / albums / tracks / groupings right under the title.
+                        if !extra.links.is_empty() {
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                ui.label(RichText::new("Linked to").font(font(12.5, medium())).color(P.faint));
+                                for (n, l) in extra.links.iter().enumerate() {
+                                    let text = if l.kind == "artist" { l.title.clone() } else { format!("{} ({})", l.title, l.kind) };
+                                    let response = ui
+                                        .add(egui::Label::new(RichText::new(text).font(font(13.5, medium())).color(P.muted)).sense(egui::Sense::click()))
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if response.hovered() {
+                                        ui.painter().hline(response.rect.x_range(), response.rect.bottom(), egui::Stroke::new(1.0, P.muted.gamma_multiply(0.7)));
+                                    }
+                                    mark(ui, &response, n);
+                                    if response.clicked() {
+                                        shell.act(Action::Go(link_page(l)));
+                                    }
+                                    if can && ui.small_button("×").on_hover_text("Unlink (Delete)").clicked() {
+                                        unlink_link = Some((l.kind.clone(), l.id));
+                                    }
+                                }
+                            });
+                        }
+
+                        // Metadata facts line: date, duration, files, visibility.
+                        let mut facts = Vec::new();
+                        if let Some(date) = &lost.release_date {
+                            facts.push(date.clone());
+                        }
+                        if lost.duration_ms.is_some() {
+                            facts.push(widgets::length(lost.duration_ms));
+                        }
+                        facts.push(files_text(shown));
+                        facts.push(access_text(&extra));
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(facts.join("  ·  ")).font(font(13.0, medium())).color(P.muted));
+
+                        // Action row: Play snippet, Watch video, View art, external source links.
+                        let has_actions = audio.is_some() || video.is_some() || !images.is_empty() || !urls.is_empty();
+                        if has_actions {
+                            ui.add_space(12.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                                if let Some(f) = audio
+                                    && snippet_play_button(ui, "Play snippet")
+                                {
+                                    crate::ui::edit::extras::play_file(shell, &extra.name, f.id, f.sha256.clone(), &f.name, f.duration_ms);
+                                }
+                                if let Some(v) = video
+                                    && widgets::chip(ui, "▶ Watch video", false)
+                                {
+                                    shell.watch(v.id, &extra.name);
+                                }
+                                if !images.is_empty() {
+                                    let art_label = if images.len() > 1 { format!("View art ({})", images.len()) } else { "View art".to_string() };
+                                    if widgets::chip(ui, &art_label, false) {
+                                        crate::ui::edit::extras::open_images(ui, shell, &images, 0);
+                                    }
+                                }
+                                for (platform, url) in &urls {
+                                    if widgets::chip(ui, &format!("{platform} ↗"), false) {
+                                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                                    }
+                                }
+                            });
+                        }
+                    });
+                });
+                if let Some((kind, target_id)) = unlink_link {
+                    let link = serde_json::json!({ "kind": kind, "id": target_id });
+                    self.send(shell, format!("/api/extras/{id}/links"), serde_json::json!({ "link": link, "undo": true }), "Unlinked.".into());
+                }
+                ui.add_space(14.0);
+                self.proposed(ui, shell, &extra, lost, can);
+            } else {
+                // ---- Standard extra header ----
+                ui.label(RichText::new(format!("EXTRA  ·  {}", extra.kind.to_uppercase())).font(font(11.0, semibold())).color(P.accent));
+                ui.label(RichText::new(&extra.name).font(font(34.0, bold())));
+                let mut facts = vec![files_text(shown), access_text(&extra)];
+                if extra.hidden {
+                    facts.push("taken off".into());
+                }
+                ui.label(RichText::new(facts.join("  ·  ")).color(P.muted));
+                ui.add_space(6.0);
             }
-            ui.label(RichText::new(facts.join("  ·  ")).color(P.muted));
-            ui.add_space(6.0);
-            crate::ui::edit::extras::about(ui, &extra.description, &extra.source, None);
-            ui.add_space(8.0);
+
+            if let Some(into) = extra.merged_into {
+                egui::Frame::NONE
+                    .fill(P.surface)
+                    .stroke(egui::Stroke::new(1.0, P.accent.gamma_multiply(0.45)))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Merged into another extra: this one is in the trash (taking it out of there undoes the merge).").color(P.accent));
+                            if ui.button("Go to the extra").clicked() {
+                                shell.act(Action::Go(Page::Extra(into)));
+                            }
+                        });
+                    });
+                ui.add_space(10.0);
+            }
+
+            // Description & provenance.
+            if !extra.description.trim().is_empty() || !extra.source.trim().is_empty() {
+                if extra.lost.is_some() {
+                    super::album::panel(ui, "lost-song-about", |ui| {
+                        ui.label(RichText::new("Notes").font(font(14.0, semibold())));
+                        ui.add_space(4.0);
+                        crate::ui::edit::extras::about(ui, &extra.description, &extra.source, None);
+                    });
+                    ui.add_space(10.0);
+                } else {
+                    crate::ui::edit::extras::about(ui, &extra.description, &extra.source, None);
+                    ui.add_space(8.0);
+                }
+            }
             // Made from a track (hidden while it's this): it can be a track again.
             if extra.from_track.is_some() {
                 ui.horizontal_wrapped(|ui| {
@@ -425,8 +563,8 @@ impl ExtraPage {
             if can && extra.from_track.is_none() && !extra.hidden && shown == 1 {
                 self.make_track(ui, shell, id, &extra.name);
             }
-            // What it belongs to.
-            if !extra.links.is_empty() {
+            // What it belongs to (standard extras show it here; lost songs show it in the hero).
+            if extra.lost.is_none() && !extra.links.is_empty() {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Belongs to").color(P.faint));
                     for (n, l) in extra.links.iter().enumerate() {
@@ -449,72 +587,123 @@ impl ExtraPage {
                 if can {
                     super::album::panel(ui, "lost-song-sources", |ui| {
                         ui.label(RichText::new("Where it was (sources)").font(font(14.0, semibold())));
+                        ui.add_space(4.0);
                         self.sources.show(ui, shell, crate::ui::edit::sources::Owner::Extra(id), &extra.sources);
                     });
                     ui.add_space(10.0);
                 } else if !extra.sources.is_empty() {
-                    ui.label(RichText::new("Where it was").font(font(17.0, bold())));
-                    super::track::sources(ui, &extra.sources);
+                    super::album::panel(ui, "lost-song-sources-view", |ui| {
+                        ui.label(RichText::new("Where it was").font(font(14.0, semibold())));
+                        ui.add_space(6.0);
+                        super::track::sources(ui, &extra.sources);
+                    });
                     ui.add_space(10.0);
                 }
             }
 
-            // ---- Its images, then all its files ----
-            let images = crate::ui::edit::extras::images([&extra]);
-            if !images.is_empty() {
-                crate::ui::edit::extras::image_grid(ui, shell, &images, 128.0, None);
+            // ---- Its images (lost songs already feature a single image in the hero) ----
+            let show_gallery = !images.is_empty() && (extra.lost.is_none() || images.len() > 1);
+            if show_gallery {
+                if extra.lost.is_some() {
+                    super::album::panel(ui, "lost-song-images", |ui| {
+                        ui.label(RichText::new(format!("Artwork & images ({})", images.len())).font(font(14.0, semibold())));
+                        ui.add_space(6.0);
+                        crate::ui::edit::extras::image_grid(ui, shell, &images, 128.0, None);
+                    });
+                } else {
+                    crate::ui::edit::extras::image_grid(ui, shell, &images, 128.0, None);
+                }
                 ui.add_space(10.0);
             }
-            ui.label(RichText::new("Files").font(font(17.0, bold())));
+
+            // ---- Its files ----
             let saved = self.saved.clone();
             let mut take_off = None;
-            for (n, f) in shown_files.iter().enumerate() {
-                let response = ui
-                    .horizontal(|ui| {
-                        file_line(ui, shell, &extra, f, &saved);
-                        if can && ui.small_button("Take off").on_hover_text("Delete").clicked() {
-                            take_off = Some(f.id);
+            let mut bring_back = None;
+            let mut draw_files = |ui: &mut egui::Ui, shell: &mut Shell| {
+                ui.horizontal(|ui| {
+                    let title_font = if extra.lost.is_some() { font(14.0, semibold()) } else { font(17.0, bold()) };
+                    ui.label(RichText::new("Files").font(title_font));
+                    if shown > 0 {
+                        ui.label(RichText::new(format!("{shown}")).font(font(12.5, medium())).color(P.faint));
+                    }
+                });
+                if shown_files.is_empty() {
+                    let msg = if extra.lost.is_some() {
+                        if can {
+                            "No files attached yet — drop cover art, screenshots, or a snippet here."
+                        } else {
+                            "No files attached yet."
                         }
-                    })
-                    .response;
-                mark(ui, &response, extra.links.len() + n);
+                    } else {
+                        "No files."
+                    };
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(msg).color(P.muted).small());
+                } else {
+                    ui.add_space(4.0);
+                    for (n, f) in shown_files.iter().enumerate() {
+                        let response = ui
+                            .horizontal(|ui| {
+                                file_line(ui, shell, &extra, f, &saved);
+                                if can && ui.small_button("Take off").on_hover_text("Delete").clicked() {
+                                    take_off = Some(f.id);
+                                }
+                            })
+                            .response;
+                        mark(ui, &response, extra.links.len() + n);
+                    }
+                }
+                if rows > 0 {
+                    ui.add_space(4.0);
+                    let text = if can { "↑/↓ choose · Enter opens, plays or shows · d saves the file · Delete takes it off (or unlinks)" } else { "↑/↓ choose · Enter opens, plays or shows · d saves the file" };
+                    ui.label(RichText::new(text).color(P.faint).small());
+                }
+                if can {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(!self.sending, egui::Button::new("Add files…")).clicked() {
+                            crate::ui::files::choose(shell, "Files to add", ("Any file", &[]), true, &self.chosen);
+                        }
+                        ui.label(RichText::new("or paste copied files (Ctrl+V), or drop files or a folder on the window (its files keep their folders)").color(P.faint).small());
+                    });
+                    let taken_off: Vec<_> = extra.files.iter().filter(|f| f.hidden).collect();
+                    if !taken_off.is_empty() {
+                        ui.add_space(4.0);
+                        egui::CollapsingHeader::new(RichText::new(format!("Files taken off ({})", taken_off.len())).color(P.muted)).show(ui, |ui| {
+                            for f in taken_off {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&f.name).color(P.muted));
+                                    if ui.small_button("Bring back").clicked() {
+                                        bring_back = Some(f.id);
+                                    }
+                                });
+                            }
+                        });
+                    }
+                }
+            };
+            if extra.lost.is_some() {
+                super::album::panel(ui, "lost-song-files", |ui| draw_files(ui, shell));
+            } else {
+                draw_files(ui, shell);
             }
             if let Some(file) = take_off {
                 self.send(shell, format!("/api/extra-files/{file}/hidden"), serde_json::json!({ "hidden": true }), "Taken off (kept).".into());
             }
-            if rows > 0 {
-                let text = if can { "↑/↓ choose · Enter opens, plays or shows · d saves the file · Delete takes it off (or unlinks)" } else { "↑/↓ choose · Enter opens, plays or shows · d saves the file" };
-                ui.label(RichText::new(text).color(P.faint).small());
-            }
-            if can {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!self.sending, egui::Button::new("Add files…")).clicked() {
-                        crate::ui::files::choose(shell, "Files to add", ("Any file", &[]), true, &self.chosen);
-                    }
-                    ui.label(RichText::new("or paste copied files (Ctrl+V), or drop files or a folder on the window (its files keep their folders)").color(P.faint).small());
-                });
-                let taken_off: Vec<_> = extra.files.iter().filter(|f| f.hidden).collect();
-                if !taken_off.is_empty() {
-                    egui::CollapsingHeader::new(RichText::new(format!("Files taken off ({})", taken_off.len())).color(P.muted)).show(ui, |ui| {
-                        for f in taken_off {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&f.name).color(P.muted));
-                                if ui.small_button("Bring back").clicked() {
-                                    self.send(shell, format!("/api/extra-files/{}/hidden", f.id), serde_json::json!({ "hidden": false }), "Brought back.".into());
-                                }
-                            });
-                        }
-                    });
-                }
+            if let Some(file) = bring_back {
+                self.send(shell, format!("/api/extra-files/{file}/hidden"), serde_json::json!({ "hidden": false }), "Brought back.".into());
             }
             self.result_line(ui);
 
             if can {
-                ui.add_space(14.0);
-                self.edit(ui, shell, &extra);
+                ui.add_space(12.0);
+                super::album::panel(ui, "extra-edit-panel", |ui| {
+                    self.edit(ui, shell, &extra);
+                });
             }
             if shell.account.can("view_history") {
-                ui.add_space(14.0);
+                ui.add_space(12.0);
                 self.history_list(ui, shell, id);
             }
         });
@@ -525,21 +714,36 @@ impl ExtraPage {
         if lost.status != "proposed" || extra.hidden {
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("A tool suggested this lost song: is it one?").color(P.accent));
-            if can {
-                if ui.add_enabled(!self.sending, egui::Button::new("Accept")).on_hover_text("It becomes a lost song").clicked() {
-                    let mut accepted = lost.clone();
-                    accepted.status = "lost".into();
-                    let body = serde_json::json!({ "name": extra.name, "kind": extra.kind, "description": extra.description, "source": extra.source, "lost": accepted, "reason": "accepted the proposal" });
-                    self.send_with(shell, reqwest::Method::PUT, format!("/api/extras/{}", extra.id), body, "Accepted: it's a lost song.".into());
-                }
-                if ui.add_enabled(!self.sending, egui::Button::new("Take it off")).on_hover_text("Not a lost song (kept, and can be brought back)").clicked() {
-                    self.send(shell, format!("/api/extras/{}/hidden", extra.id), serde_json::json!({ "hidden": true, "reason": "rejected the proposal" }), "Taken off (kept).".into());
-                }
-            }
-        });
-        ui.add_space(4.0);
+        let mut accept_clicked = false;
+        let mut reject_clicked = false;
+        egui::Frame::NONE
+            .fill(P.accent_soft)
+            .stroke(egui::Stroke::new(1.0, P.accent.gamma_multiply(0.5)))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Proposed by a tool — accept it as a lost song, or take it off?").font(font(13.5, semibold())).color(P.accent));
+                    if can {
+                        if ui.add_enabled(!self.sending, egui::Button::new("Accept")).on_hover_text("It becomes a lost song").clicked() {
+                            accept_clicked = true;
+                        }
+                        if ui.add_enabled(!self.sending, egui::Button::new("Take it off")).on_hover_text("Not a lost song (kept, and can be brought back)").clicked() {
+                            reject_clicked = true;
+                        }
+                    }
+                });
+            });
+        if accept_clicked {
+            let mut accepted = lost.clone();
+            accepted.status = "lost".into();
+            let body = serde_json::json!({ "name": extra.name, "kind": extra.kind, "description": extra.description, "source": extra.source, "lost": accepted, "reason": "accepted the proposal" });
+            self.send_with(shell, reqwest::Method::PUT, format!("/api/extras/{}", extra.id), body, "Accepted: it's a lost song.".into());
+        } else if reject_clicked {
+            self.send(shell, format!("/api/extras/{}/hidden", extra.id), serde_json::json!({ "hidden": true, "reason": "rejected the proposal" }), "Taken off (kept).".into());
+        }
+        ui.add_space(10.0);
     }
 
     fn result_line(&self, ui: &mut egui::Ui) {
@@ -560,38 +764,57 @@ impl ExtraPage {
     /// Edit mode: name and kind, linking, who sees it, taking it off.
     fn edit(&mut self, ui: &mut egui::Ui, shell: &mut Shell, extra: &Extra) {
         let id = extra.id;
-        ui.label(RichText::new("Edit").font(font(17.0, bold())));
-        ui.horizontal(|ui| {
-            ui.label("Name");
-            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(360.0));
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Kind");
-            for k in &crate::ui::edit::extras::kinds(shell) {
-                if widgets::chip(ui, k, self.kind == *k) {
-                    self.kind = k.to_string();
-                }
-            }
-            ui.add(egui::TextEdit::singleline(&mut self.kind).desired_width(120.0));
-        });
-        ui.add(egui::TextEdit::multiline(&mut self.description).hint_text("Description (optional)").desired_rows(3).desired_width(f32::INFINITY));
-        ui.add(egui::TextEdit::singleline(&mut self.source).hint_text("Source (optional): a link, or where it came from").desired_width(f32::INFINITY));
         let lost_song = self.kind.trim() == LOST_SONG;
-        if lost_song {
+        ui.label(RichText::new("Edit details").font(font(14.0, semibold())));
+        ui.add_space(6.0);
+        egui::Grid::new(("extra-edit-grid", id)).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+            ui.label(RichText::new("Name").color(P.muted));
+            ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(380.0));
+            ui.end_row();
+
+            if lost_song {
+                ui.label(RichText::new("Status").color(P.muted));
+                ui.horizontal_wrapped(|ui| {
+                    for (status, text) in [("lost", "Lost"), ("snippet", "Only a snippet"), ("proposed", "Proposed")] {
+                        if widgets::chip(ui, text, self.lost.status == status) {
+                            self.lost.status = status.to_string();
+                        }
+                    }
+                });
+                ui.end_row();
+
+                ui.label(RichText::new("Credited as").color(P.muted));
+                ui.add(egui::TextEdit::singleline(&mut self.lost.artists_shown).hint_text("Artists as it was credited (e.g. A ft. B)").desired_width(380.0));
+                ui.end_row();
+
+                ui.label(RichText::new("Date & length").color(P.muted));
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.lost.release_date).hint_text("2019, 2019-05 or 2019-05-12").desired_width(250.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.lost.length).hint_text("Length (3:05)").desired_width(122.0));
+                });
+                ui.end_row();
+            }
+
+            ui.label(RichText::new("Notes").color(P.muted));
+            ui.add(egui::TextEdit::multiline(&mut self.description).hint_text("Description (optional)").desired_rows(3).desired_width(380.0));
+            ui.end_row();
+
+            ui.label(RichText::new("Source").color(P.muted));
+            ui.add(egui::TextEdit::singleline(&mut self.source).hint_text("A link, or where it came from (optional)").desired_width(380.0));
+            ui.end_row();
+
+            ui.label(RichText::new("Kind").color(P.muted));
             ui.horizontal_wrapped(|ui| {
-                ui.label("Status");
-                for (status, text) in [("lost", "Lost"), ("snippet", "Only a snippet"), ("proposed", "Proposed")] {
-                    if widgets::chip(ui, text, self.lost.status == status) {
-                        self.lost.status = status.to_string();
+                for k in &crate::ui::edit::extras::kinds(shell) {
+                    if widgets::chip(ui, k, self.kind == *k) {
+                        self.kind = k.to_string();
                     }
                 }
+                ui.add(egui::TextEdit::singleline(&mut self.kind).desired_width(120.0));
             });
-            ui.add(egui::TextEdit::singleline(&mut self.lost.artists_shown).hint_text("Artists as it was credited (e.g. A ft. B)").desired_width(360.0));
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.lost.release_date).hint_text("Date: 2019, 2019-05 or 2019-05-12").desired_width(220.0));
-                ui.add(egui::TextEdit::singleline(&mut self.lost.length).hint_text("Length (3:05)").desired_width(90.0));
-            });
-        }
+            ui.end_row();
+        });
+        ui.add_space(6.0);
         let lost = if lost_song { self.lost.json() } else { Some(serde_json::Value::Null) };
         let typed: Option<crate::catalog::model::Lost> = lost.clone().and_then(|l| serde_json::from_value(l).ok());
         let lost_changed = lost_song && typed.as_ref() != extra.lost.as_ref();

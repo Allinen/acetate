@@ -58,7 +58,14 @@ const OG: &[Word] = &[Word { word: "yes", help: "only original files" }, Word { 
 const RECREDIT: &[Word] = &[Word { word: "yes", help: "if it is still credited: credit those tracks another way" }, Word { word: "no", help: "just say where it is credited" }];
 
 /// The sections shown on their own, by key.
-const SECTIONS: &[(&str, Section)] = &[("releases", Section::Releases), ("tracks", Section::Tracks), ("featured", Section::Featured), ("produced", Section::Produced), ("extras", Section::Extras)];
+const SECTIONS: &[(&str, Section)] = &[
+    ("releases", Section::Releases),
+    ("tracks", Section::Tracks),
+    ("featured", Section::Featured),
+    ("produced", Section::Produced),
+    ("lost", Section::LostSongs),
+    ("extras", Section::Extras),
+];
 
 /// The keys that change the artist (edit mode only).
 const EDITS: &[&str] = &["name", "disambiguation", "why", "recredit", "source", "extra", "note"];
@@ -76,6 +83,7 @@ pub static SCHEMA: Schema = Schema {
         Spec::new("tracks", Kind::Maybe(&Kind::Text), "on its own (words after it filter them)").aliases(&["track"]),
         Spec::new("featured", Kind::Maybe(&Kind::Text), "on its own (words after it filter them)").aliases(&["feat", "feature", "featuring"]),
         Spec::new("produced", Kind::Maybe(&Kind::Text), "on its own (words after it filter them)").aliases(&["producer", "prod"]),
+        Spec::new("lost", Kind::Maybe(&Kind::Text), "on its own (words after it filter them)").aliases(&["lost-songs", "lost_songs"]),
         Spec::new("extras", Kind::Nothing, "on its own"),
         Spec::new("sources", Kind::Nothing, "opened and scrolled to"),
         Spec::new("notes", Kind::Nothing, "opened and scrolled to"),

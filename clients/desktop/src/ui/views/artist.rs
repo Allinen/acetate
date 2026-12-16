@@ -25,6 +25,8 @@ pub struct ArtistPage {
     extras: crate::ui::edit::extras::ExtrasView,
     /// "New lost song…" (edit mode).
     new_lost: super::lost_songs::NewLostSong,
+    /// Filterable, sortable list for the expanded Lost songs section.
+    lost_songs: super::lost_songs::LostSongsList,
     /// Its tracks (as a primary artist), those it's featured on, those it produced.
     list: TrackTable,
     featured: TrackTable,
@@ -362,13 +364,11 @@ impl ArtistPage {
             match section {
                 Section::Releases => release_grid(ui, shell, catalog, rows, &mut self.release, ("artist-releases-all", id)),
                 Section::LostSongs => {
-                    egui::ScrollArea::vertical().id_salt(("artist-lost-all", id)).auto_shrink([false, false]).show(ui, |ui| {
-                        if may_edit {
-                            self.new_lost.show(ui, shell, id);
-                            ui.add_space(8.0);
-                        }
-                        super::lost_songs::rows(ui, shell, &lost_shown);
-                    });
+                    if may_edit {
+                        self.new_lost.show(ui, shell, id);
+                        ui.add_space(8.0);
+                    }
+                    self.lost_songs.show(ui, shell, &lost_shown, ("artist-lost-all", id));
                 }
                 Section::Extras => {
                     egui::ScrollArea::vertical().id_salt(("artist-extras-all", id)).auto_shrink([false, false]).show(ui, |ui| {
@@ -495,16 +495,22 @@ impl ArtistPage {
             match self.commands.show(ui, shell, id, &here(&sections), &mut self.filters) {
                 Some(Act::Expand(section, filter)) => {
                     self.expanded = Some(section);
-                    let table = match section {
-                        Section::Tracks => Some(&mut self.list),
-                        Section::Featured => Some(&mut self.featured),
-                        Section::Produced => Some(&mut self.produced),
-                        _ => None,
-                    };
-                    if let Some(table) = table
-                        && !filter.is_empty()
-                    {
-                        table.set_filter(&filter);
+                    if section == Section::LostSongs {
+                        if !filter.is_empty() {
+                            self.lost_songs.set_filter(&filter);
+                        }
+                    } else {
+                        let table = match section {
+                            Section::Tracks => Some(&mut self.list),
+                            Section::Featured => Some(&mut self.featured),
+                            Section::Produced => Some(&mut self.produced),
+                            _ => None,
+                        };
+                        if let Some(table) = table
+                            && !filter.is_empty()
+                        {
+                            table.set_filter(&filter);
+                        }
                     }
                 }
                 // A folded part that's open is closed; anything else opened and scrolled to.
@@ -681,7 +687,7 @@ impl ArtistPage {
 
             // ---- Its lost songs: the first few (edit mode: there to make one) ----
             if !lost_shown.is_empty() || may_edit {
-                if section_heading(ui, Section::LostSongs.title(), lost_shown.len(), lost_shown.len() > PREVIEW_ROWS) {
+                if section_heading(ui, Section::LostSongs.title(), lost_shown.len(), !lost_shown.is_empty()) {
                     self.expanded = Some(Section::LostSongs);
                 }
                 if may_edit {

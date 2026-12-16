@@ -139,6 +139,7 @@ Its commandline (/).
 | `tracks:` | `track:` | text, or nothing | on its own (words after it filter them) |
 | `featured:` | `feat:` `feature:` `featuring:` | text, or nothing | on its own (words after it filter them) |
 | `produced:` | `producer:` `prod:` | text, or nothing | on its own (words after it filter them) |
+| `lost:` | `lost-songs:` `lost_songs:` | text, or nothing | on its own (words after it filter them) |
 | `extras:` |  | nothing | on its own |
 | `sources:` |  | nothing | opened and scrolled to |
 | `notes:` |  | nothing | opened and scrolled to |
