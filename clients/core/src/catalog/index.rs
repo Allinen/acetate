@@ -428,10 +428,14 @@ impl Catalog {
     /// Some tracks (a playlist's, say; the same track may be there twice), filtered and
     /// sorted: the positions in `rows` to show, in order.
     pub fn order_tracks(&self, rows: &TrackRows, filter: &str, sort: TrackSort, descending: bool) -> Vec<usize> {
+        self.order_tracks_pinned(rows, filter, sort, descending, None)
+    }
+
+    pub fn order_tracks_pinned(&self, rows: &TrackRows, filter: &str, sort: TrackSort, descending: bool, pins: Option<&crate::commandline::schema::Pins>) -> Vec<usize> {
         // Words and `key:value` parts alike (see `query`).
         let query = super::query::Query::parse(filter);
         let track = |row: usize| rows.track(row);
-        let mut list: Vec<usize> = (0..rows.len(self)).filter(|&row| query.matches_track(self, track(row), "")).collect();
+        let mut list: Vec<usize> = (0..rows.len(self)).filter(|&row| query.matches_track_pinned(self, track(row), "", pins)).collect();
         let t = |row: usize| self.track_at(track(row));
         let plays = |row: usize| self.annotations.get(&t(row).id()).map(|a| a.play_count).unwrap_or(0);
         let rank = |ranks: &[u32], row: usize| ranks[track(row) as usize];
@@ -458,6 +462,10 @@ impl Catalog {
     }
 
     pub fn album_list(&self, filter: &str, sort: AlbumSort) -> Vec<u32> {
+        self.album_list_pinned(filter, sort, None)
+    }
+
+    pub fn album_list_pinned(&self, filter: &str, sort: AlbumSort, pins: Option<&crate::commandline::schema::Pins>) -> Vec<u32> {
         use super::query::{Key, Query};
         let query = Query::parse(filter);
         let mut list: Vec<u32> = matching(&self.album_text, &query.words.join(" "))
@@ -470,9 +478,16 @@ impl Catalog {
                         let lower = text.to_lowercase();
                         if term.exact { lower == value } else { lower.contains(&value) }
                     };
+                    let pin = |tag: &'static str| if term.exact { pins.and_then(|p| p.get_tag(tag, &value)) } else { None };
                     let matched = match term.key {
-                        Key::Artist => has(a.artist_display()),
-                        Key::Title | Key::Album => has(a.title()),
+                        Key::Artist => match pin("artist") {
+                            Some(id) => a.credits().iter().any(|c| c.0 == id),
+                            None => has(a.artist_display()) || a.credits().iter().any(|c| c.2.is_some_and(has) || self.artist(c.0).is_some_and(|ar| has(&ar.name) || ar.aliases.iter().any(|x| has(x)))),
+                        },
+                        Key::Title | Key::Album => match pin("album") {
+                            Some(id) => a.id() == id,
+                            None => has(a.title()),
+                        },
                         Key::Year => {
                             a.release_date().is_some_and(|d| if term.exact { d == value } else { d.starts_with(&value) })
                                 || a.year().is_some_and(|y| y.to_string() == value)
@@ -513,6 +528,10 @@ impl Catalog {
     }
 
     pub fn artist_list(&self, filter: &str, sort: ArtistSort) -> Vec<u32> {
+        self.artist_list_pinned(filter, sort, None)
+    }
+
+    pub fn artist_list_pinned(&self, filter: &str, sort: ArtistSort, pins: Option<&crate::commandline::schema::Pins>) -> Vec<u32> {
         // `artist:x` (or `name:x`) is a name; other keys don't apply to artists.
         let query = super::query::Query::parse(filter);
         let name_terms: Vec<&super::query::Term> = query.fields.iter().filter(|t| matches!(t.key, super::query::Key::Artist | super::query::Key::Title) && !t.value.is_empty()).collect();
@@ -522,7 +541,10 @@ impl Catalog {
                 let text = self.artist_text.get(i);
                 name_terms.iter().all(|term| {
                     let value = term.value.to_lowercase();
-                    let matched = text.split('\0').any(|part| if term.exact { part == value } else { part.contains(&value) });
+                    let matched = match if term.exact { pins.and_then(|p| p.get_tag("artist", &value)) } else { None } {
+                        Some(id) => self.artists[i as usize].id == id,
+                        None => text.split('\0').any(|part| if term.exact { part == value } else { part.contains(&value) }),
+                    };
                     if term.minus { !matched } else { matched }
                 })
             })

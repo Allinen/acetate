@@ -207,6 +207,7 @@ enum Line {
 
 pub struct TrackTable {
     filter: String,
+    filter_pins: super::FilterPins,
     sort: TrackSort,
     descending: bool,
     /// The rows shown, in order (positions in the rows given).
@@ -239,6 +240,7 @@ impl TrackTable {
     pub fn new(sort: TrackSort) -> TrackTable {
         TrackTable {
             filter: String::new(),
+            filter_pins: super::FilterPins::default(),
             sort,
             descending: false,
             order: Vec::new(),
@@ -326,7 +328,7 @@ impl TrackTable {
         let ctx = ui.ctx().clone();
         let mut remake = self.made_for != Some(version);
         if let Some(hint) = options.filter_hint {
-            if super::filter(ui, &mut self.filter, hint) {
+            if super::filter_with_pins(ui, catalog, &mut self.filter, &mut self.filter_pins, hint) {
                 remake = true;
                 self.selected = 0;
                 self.scroll_to = Some(0);
@@ -742,7 +744,7 @@ impl TrackTable {
     }
 
     fn remake(&mut self, catalog: &Catalog, rows: &TrackRows, version: u64, options: &Options) {
-        self.order = catalog.order_tracks(rows, &self.filter, self.sort, self.descending);
+        self.order = catalog.order_tracks_pinned(rows, &self.filter, self.sort, self.descending, Some(&self.filter_pins.pins));
         let mut seen: HashMap<Uuid, u32> = HashMap::new();
         self.copies = (0..rows.len(catalog))
             .map(|r| {

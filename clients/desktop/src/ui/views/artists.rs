@@ -14,6 +14,7 @@ use crate::ui::{thousands, widgets, Action, Page, Shell};
 
 pub struct Artists {
     filter: String,
+    filter_pins: super::FilterPins,
     sort: ArtistSort,
     list: Vec<u32>,
     made_for: Option<u64>,
@@ -24,7 +25,7 @@ pub struct Artists {
 
 impl Default for Artists {
     fn default() -> Self {
-        Artists { filter: String::new(), sort: ArtistSort::Relevance, list: Vec::new(), made_for: None, selected: 0, scroll_to: None, offset: 0.0 }
+        Artists { filter: String::new(), filter_pins: super::FilterPins::default(), sort: ArtistSort::Relevance, list: Vec::new(), made_for: None, selected: 0, scroll_to: None, offset: 0.0 }
     }
 }
 
@@ -35,7 +36,7 @@ impl Artists {
         super::heading(ui, "Artists", self.list.len());
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if super::filter(ui, &mut self.filter, "Filter artists (aliases too)") {
+            if super::filter_with_pins(ui, catalog, &mut self.filter, &mut self.filter_pins, "Filter artists (aliases too)") {
                 remake = true;
                 self.selected = 0;
                 self.scroll_to = Some(0);
@@ -57,7 +58,7 @@ impl Artists {
         });
         ui.add_space(14.0);
         if remake {
-            self.list = catalog.artist_list(&self.filter, self.sort);
+            self.list = catalog.artist_list_pinned(&self.filter, self.sort, Some(&self.filter_pins.pins));
             self.made_for = Some(shell.generation);
         }
 

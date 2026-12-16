@@ -238,6 +238,12 @@ impl Query {
     /// Whether the track (its place in the catalog) matches: every word somewhere in its
     /// text (title, artists, album) or `extra` (a file's path, say), and every part.
     pub fn matches_track(&self, catalog: &Catalog, i: u32, extra: &str) -> bool {
+        self.matches_track_pinned(catalog, i, extra, None)
+    }
+
+    /// Like `matches_track`, honoring `pins` (entity IDs chosen from a dropdown, so
+    /// `artist=Ann` matches only the pinned Ann even when two artists share the name).
+    pub fn matches_track_pinned(&self, catalog: &Catalog, i: u32, extra: &str, pins: Option<&schema::Pins>) -> bool {
         let text = catalog.track_text(i);
         let extra = extra.to_lowercase();
         if !contains_words(text, &extra, &self.words) {
@@ -245,24 +251,33 @@ impl Query {
         }
         let t = catalog.track_at(i);
         self.fields.iter().filter(|term| !term.value.is_empty() || term.key == Key::Og).all(|term| {
-            let matched = track_has(catalog, t, term.key, &term.value.to_lowercase(), term.exact);
+            let matched = track_has(catalog, t, term.key, &term.value.to_lowercase(), term.exact, pins);
             if term.minus { !matched } else { matched }
         })
     }
 }
 
 /// Whether the track has `value` (lowercase) for `key`.
-fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str, exact: bool) -> bool {
+fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str, exact: bool, pins: Option<&schema::Pins>) -> bool {
     let has = |text: &str| {
         let lower = text.to_lowercase();
         if exact { lower == value } else { lower.contains(value) }
     };
+    let pin = |tag: &'static str| if exact { pins.and_then(|p| p.get_tag(tag, value)) } else { None };
     match key {
         Key::Artist | Key::Featured => {
+            if let Some(id) = pin("artist") {
+                return t.credits().iter().any(|c| c.0 == id);
+            }
             has(t.artist_display())
                 || t.credits().iter().any(|c| c.2.is_some_and(has) || catalog.artist(c.0).is_some_and(|a| has(&a.name) || a.aliases.iter().any(|x| has(x))))
         }
-        Key::Album => t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| has(a.title()))),
+        Key::Album => {
+            if let Some(id) = pin("album") {
+                return t.albums().iter().any(|m| m.0 == id);
+            }
+            t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| has(a.title())))
+        }
         Key::Title => has(t.title()),
         Key::Year => {
             t.release_date().is_some_and(|d| if exact { d == value } else { d.starts_with(value) })
@@ -287,6 +302,9 @@ fn track_has(catalog: &Catalog, t: Track, key: Key, value: &str, exact: bool) ->
         Key::Number => value.parse::<i16>().is_ok_and(|n| t.albums().iter().any(|m| m.2 == Some(n))),
         // Its own groupings, or its albums'.
         Key::Group => {
+            if let Some(id) = pin("group") {
+                return t.groupings().contains(&id) || t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| a.groupings().contains(&id)));
+            }
             let named = |id: &uuid::Uuid| catalog.grouping(*id).is_some_and(|g| has(&g.name));
             t.groupings().iter().any(named) || t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| a.groupings().iter().any(named)))
         }

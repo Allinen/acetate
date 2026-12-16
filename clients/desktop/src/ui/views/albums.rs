@@ -13,6 +13,7 @@ use crate::ui::{widgets, Action, Page, Shell};
 
 pub struct Albums {
     filter: String,
+    filter_pins: super::FilterPins,
     sort: AlbumSort,
     /// The albums shown, in order (positions in the catalog).
     list: Vec<u32>,
@@ -25,7 +26,7 @@ pub struct Albums {
 
 impl Default for Albums {
     fn default() -> Self {
-        Albums { filter: String::new(), sort: AlbumSort::Added, list: Vec::new(), made_for: None, selected: 0, scroll_to: None, offset: 0.0 }
+        Albums { filter: String::new(), filter_pins: super::FilterPins::default(), sort: AlbumSort::Added, list: Vec::new(), made_for: None, selected: 0, scroll_to: None, offset: 0.0 }
     }
 }
 
@@ -40,7 +41,7 @@ impl Albums {
         super::heading(ui, "Albums", self.list.len());
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if super::filter(ui, &mut self.filter, "Filter: words, or artist:… year:… kind:ep…") {
+            if super::filter_with_pins(ui, catalog, &mut self.filter, &mut self.filter_pins, "Filter: words, or artist:… year:… kind:ep…") {
                 remake = true;
                 self.selected = 0;
                 self.scroll_to = Some(0.0);
@@ -57,7 +58,7 @@ impl Albums {
         });
         ui.add_space(14.0);
         if remake {
-            self.list = catalog.album_list(&self.filter, self.sort);
+            self.list = catalog.album_list_pinned(&self.filter, self.sort, Some(&self.filter_pins.pins));
             self.made_for = Some(shell.generation);
         }
         if self.list.is_empty() {
