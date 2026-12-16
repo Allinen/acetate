@@ -496,6 +496,8 @@ impl TrackTable {
             builder = builder.scroll_to_row(line, None);
         }
 
+        let sort_override = crate::catalog::query::Query::parse(&self.filter).sort_override();
+        let (display_sort, display_desc) = sort_override.unwrap_or((self.sort, self.descending));
         let mut sort_by = None;
         let mut shown_columns_changed: Option<Vec<Column>> = None;
         let (mut clicked, mut double, mut boxed) = (None, None, None);
@@ -512,10 +514,15 @@ impl TrackTable {
                             ui.label(RichText::new(name).font(font(12.0, semibold())).color(P.faint));
                             return;
                         };
-                        let active = self.sort == sort;
-                        let arrow = if !active { "" } else if self.descending { " ↑" } else { " ↓" };
+                        let active = display_sort == sort;
+                        let arrow = if !active { "" } else if display_desc { " ↑" } else { " ↓" };
                         let color = if active { P.accent } else { P.faint };
                         let label = ui.add(Label::new(RichText::new(format!("{name}{arrow}")).font(font(12.0, semibold())).color(color)).sense(Sense::click()));
+                        let label = if sort_override.is_some() {
+                            label.on_hover_text("Sorted by sort: in filter — click to switch")
+                        } else {
+                            label
+                        };
                         if label.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             sort_by = Some(sort);
                         }
@@ -702,7 +709,11 @@ impl TrackTable {
             shell.settings.save(&shell.data_dir);
         }
         if let Some(sort) = sort_by {
-            if self.sort == sort {
+            if sort_override.is_some() {
+                self.filter = strip_sort_terms(&self.filter);
+                self.sort = sort;
+                self.descending = false;
+            } else if self.sort == sort {
                 self.descending = !self.descending;
             } else {
                 self.sort = sort;
@@ -851,6 +862,38 @@ impl<'a> AlbumNumbers<'a> {
             (None, _) => "·".into(),
         }
     }
+}
+
+/// Removes `sort:…` / `sort=…` terms from a filter string when the user clicks a column
+/// header to sort manually.
+fn strip_sort_terms(text: &str) -> String {
+    let line = crate::commandline::schema::parse(&crate::catalog::query::SEARCH, text);
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    fn collect(node: &crate::commandline::schema::Node, out: &mut Vec<(usize, usize)>) {
+        if node.spec.key == "sort" {
+            out.push((node.start, node.end));
+        }
+        for arg in &node.args {
+            collect(arg, out);
+        }
+    }
+    for cmd in &line.commands {
+        collect(cmd, &mut ranges);
+    }
+    if ranges.is_empty() {
+        return text.to_string();
+    }
+    ranges.sort_by_key(|&(s, _)| s);
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    for (s, e) in ranges {
+        if s >= pos && e <= text.len() {
+            out.push_str(&text[pos..s]);
+            pos = e;
+        }
+    }
+    out.push_str(&text[pos..]);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// "12 tracks · 48:10".

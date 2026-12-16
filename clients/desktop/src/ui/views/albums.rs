@@ -41,7 +41,14 @@ impl Albums {
         super::heading(ui, "Albums", self.list.len());
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if super::filter_with_pins(ui, catalog, &mut self.filter, &mut self.filter_pins, "Filter: words, or artist:… year:… kind:ep…") {
+            if super::filter_with_pins_scoped(
+                ui,
+                catalog,
+                &mut self.filter,
+                &mut self.filter_pins,
+                "Filter: words, or artist:… year:… kind:ep…",
+                crate::catalog::suggest::FilterScope::Albums,
+            ) {
                 remake = true;
                 self.selected = 0;
                 self.scroll_to = Some(0.0);

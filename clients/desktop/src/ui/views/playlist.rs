@@ -251,7 +251,7 @@ impl PlaylistPage {
                 if included_tracks.insert(t) {
                     tracks.push(t);
                     entries.push(None);
-                    added.push(String::new());
+                    added.push("rule".to_string());
                     faded.push(false);
                     places.push(None);
                 }
@@ -367,19 +367,22 @@ impl PlaylistPage {
                     if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && valid {
                         save = Some(trimmed.to_string());
                     }
-                    if ui.add_enabled(valid, egui::Button::new("Save")).clicked() {
+                    if ui.add_enabled(valid, egui::Button::new("Save")).clicked() && shell.needs_server("changing a playlist's sort") {
                         save = Some(trimmed.to_string());
                     }
-                    if detail.sort.is_some() && ui.button("Clear").clicked() {
+                    if detail.sort.is_some() && ui.button("Clear").clicked() && shell.needs_server("changing a playlist's sort") {
                         clear = true;
                     }
                     if ui.button("Cancel").clicked() {
                         cancel = true;
                     }
-                    if !valid {
-                        ui.label(RichText::new("try: added, title, artist, album, year, plays, rating, starred, length, og, random (+ asc/desc)").color(P.danger).small());
-                    }
                 });
+                let trimmed = text.trim();
+                let valid = trimmed.is_empty() || crate::catalog::query::parse_sort(trimmed).is_some();
+                if !valid {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("try: added, title, artist, album, year, plays, rating, starred, length, og, random (+ asc/desc)").color(P.danger).small());
+                }
             });
             if let Some(trimmed) = save {
                 shell.playlists.set_sort(id, (!trimmed.is_empty()).then_some(trimmed));
@@ -398,11 +401,14 @@ impl PlaylistPage {
             let mut cancel_rules = false;
             egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Include (OR) rules add matching tracks; Exclude (EXCEPT) rules remove matching tracks from the whole playlist.")
-                        .color(P.muted)
-                        .small(),
-                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Include (OR) rules add matching tracks; Exclude (EXCEPT) rules remove matching tracks from the whole playlist.")
+                            .color(P.muted)
+                            .small(),
+                    );
+                    ui.label(RichText::new("· Unsaved preview").color(P.accent).small());
+                });
                 ui.add_space(6.0);
                 let mut remove_idx = None;
                 for (idx, draft) in drafts.iter_mut().enumerate() {
@@ -501,12 +507,15 @@ impl PlaylistPage {
             if remove {
                 // The marked entries (just the copy marked of a track in it twice), or the selected one.
                 let marked = self.table.marked_rows(catalog, &rows);
-                let out: Vec<usize> = if !marked.is_empty() { marked } else { shown.selected.into_iter().collect() };
-                let out: Vec<usize> = out.into_iter().filter(|&row| !faded[row] && entries[row].is_some()).collect();
+                let chosen: Vec<usize> = if !marked.is_empty() { marked } else { shown.selected.into_iter().collect() };
+                let any_rule = chosen.iter().any(|&row| !faded[row] && entries[row].is_none());
+                let out: Vec<usize> = chosen.into_iter().filter(|&row| !faded[row] && entries[row].is_some()).collect();
                 if !out.is_empty() {
                     shell.playlists.remove(id, out.iter().filter_map(|&row| entries[row]).collect());
                     self.removed.extend(out.iter().filter_map(|&row| places[row].map(|p| (p, list[p].0.clone()))));
                     self.table.clear_marks();
+                } else if any_rule {
+                    shell.playlists.notice = Some(("That track comes from a rule — exclude it in Rules…".into(), Instant::now()));
                 }
             }
             if let Some(row) = shown.selected {
@@ -515,9 +524,12 @@ impl PlaylistPage {
                     shell.playlists.notice = Some(("Not while the tracks just taken out are shown: open the playlist again".into(), Instant::now()));
                 } else if by != 0 && !shown.in_own_order {
                     shell.playlists.notice = Some(("To move tracks, sort by # and clear the filter".into(), Instant::now()));
+                } else if by != 0 && entries[row].is_none() {
+                    shell.playlists.notice = Some(("Rule-matched tracks can't be reordered manually".into(), Instant::now()));
                 } else if by != 0
                     && (row as isize + by) >= 0
                     && ((row as isize + by) as usize) < entries.len()
+                    && entries[(row as isize + by) as usize].is_some()
                     && let Some(entry_id) = entries[row]
                 {
                     shell.playlists.move_entry(id, entry_id, by);

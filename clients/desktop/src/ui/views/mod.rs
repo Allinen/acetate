@@ -285,7 +285,8 @@ pub(super) struct FilterPins {
     highlighted: usize,
     dropdown_open: bool,
     dropdown_rect: Option<egui::Rect>,
-    cached_rows: Option<(usize, String, Vec<crate::commandline::schema::Row>)>,
+    dismissed_for: Option<String>,
+    cached_rows: Option<(usize, crate::catalog::suggest::FilterScope, String, Vec<crate::commandline::schema::Row>)>,
 }
 
 /// The filter field. Esc and Backspace as in any field (`ui::field`); Enter or ↓ leave it
@@ -319,10 +320,22 @@ fn filter(ui: &mut egui::Ui, text: &mut String, hint: &str) -> bool {
 /// A list's filter field with a floating choice dropdown when typing a `key:` / `key=`
 /// value: picking an artist, album, grouping or playlist pins its ID and switches `:` to `=`.
 fn filter_with_pins(ui: &mut egui::Ui, catalog: &crate::catalog::Catalog, text: &mut String, state: &mut FilterPins, hint: &str) -> bool {
-    filter_field(ui, egui::Id::unique(FILTER_ID), catalog, text, state, hint, 360.0, true)
+    filter_with_pins_scoped(ui, catalog, text, state, hint, crate::catalog::suggest::FilterScope::Tracks)
+}
+
+fn filter_with_pins_scoped(
+    ui: &mut egui::Ui,
+    catalog: &crate::catalog::Catalog,
+    text: &mut String,
+    state: &mut FilterPins,
+    hint: &str,
+    scope: crate::catalog::suggest::FilterScope,
+) -> bool {
+    filter_field_scoped(ui, egui::Id::unique(FILTER_ID), catalog, text, state, hint, 360.0, true, scope)
 }
 
 /// Reusable query input with the floating `key:` / `key=` dropdown and entity pinning.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn filter_field(
     ui: &mut egui::Ui,
     id: egui::Id,
@@ -333,23 +346,41 @@ pub(super) fn filter_field(
     width: f32,
     auto_focus: bool,
 ) -> bool {
+    filter_field_scoped(ui, id, catalog, text, state, hint, width, auto_focus, crate::catalog::suggest::FilterScope::Tracks)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_field_scoped(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    catalog: &crate::catalog::Catalog,
+    text: &mut String,
+    state: &mut FilterPins,
+    hint: &str,
+    width: f32,
+    auto_focus: bool,
+    scope: crate::catalog::suggest::FilterScope,
+) -> bool {
     let ctx = ui.ctx().clone();
     let was_focused = ctx.memory(|m| m.has_focus(id));
     let pointer_in_dropdown = state.dropdown_rect.is_some_and(|r| {
         ctx.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()).is_some_and(|p| r.contains(p)))
     });
-    let show_dropdown = was_focused || (state.dropdown_open && pointer_in_dropdown);
+    if state.dismissed_for.as_deref().is_some_and(|d| d != text.as_str()) {
+        state.dismissed_for = None;
+    }
+    let show_dropdown = state.dismissed_for.is_none() && (was_focused || (state.dropdown_open && pointer_in_dropdown));
     let catalog_key = catalog as *const crate::catalog::Catalog as usize;
     let row_count = if show_dropdown {
         let hit = state
             .cached_rows
             .as_ref()
-            .is_some_and(|(ck, cached_text, _)| *ck == catalog_key && cached_text == text);
+            .is_some_and(|(ck, cs, cached_text, _)| *ck == catalog_key && *cs == scope && cached_text == text);
         if !hit {
-            let computed = crate::catalog::suggest::filter_rows(catalog, text);
-            state.cached_rows = Some((catalog_key, text.clone(), computed));
+            let computed = crate::catalog::suggest::filter_rows_scoped(catalog, text, scope);
+            state.cached_rows = Some((catalog_key, scope, text.clone(), computed));
         }
-        state.cached_rows.as_ref().map(|(_, _, r)| r.len()).unwrap_or(0)
+        state.cached_rows.as_ref().map(|(_, _, _, r)| r.len()).unwrap_or(0)
     } else {
         0
     };
@@ -394,12 +425,18 @@ pub(super) fn filter_field(
     if auto_focus && !has_rows && response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::ArrowDown)) {
         response.surrender_focus();
     }
-    if has_rows && !keys.escape {
+    if has_rows && keys.escape {
+        // First Esc closes the dropdown while keeping focus in the text field.
+        state.dismissed_for = Some(text.clone());
+        state.dropdown_open = false;
+        state.dropdown_rect = None;
+        ctx.memory_mut(|m| m.request_focus(id));
+    } else if has_rows && !keys.escape {
         let mut clicked = None;
         let list_rows: Vec<(String, String)> = state
             .cached_rows
             .as_ref()
-            .map(|(_, _, rows)| rows.iter().map(|r| (r.label.clone(), r.sub.clone())).collect())
+            .map(|(_, _, _, rows)| rows.iter().map(|r| (r.label.clone(), r.sub.clone())).collect())
             .unwrap_or_default();
         let pos = egui::pos2(response.rect.left(), response.rect.bottom() + 4.0);
         let area = egui::Area::new(id.with("dropdown")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
@@ -416,7 +453,7 @@ pub(super) fn filter_field(
         state.dropdown_open = true;
         state.dropdown_rect = Some(area.response.rect);
         let pick = clicked.or_else(|| (keys.tab || keys.enter).then_some(state.highlighted));
-        let picked = pick.and_then(|n| state.cached_rows.as_ref().and_then(|(_, _, rows)| rows.get(n)).cloned());
+        let picked = pick.and_then(|n| state.cached_rows.as_ref().and_then(|(_, _, _, rows)| rows.get(n)).cloned());
         if let Some(row) = picked {
             *text = crate::catalog::suggest::take_filter(text, &row, &mut state.pins);
             state.highlighted = 0;

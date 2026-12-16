@@ -272,8 +272,9 @@ impl Review {
                     continue;
                 }
                 let text = format!("{} {}", vocab.review_kind_name(&kind), crate::ui::thousands(count));
-                if widgets::chip(ui, &text, self.only.as_ref() == Some(&kind) && !self.showing_not_imported) {
-                    self.only = if self.only.as_ref() == Some(&kind) && !self.showing_not_imported { None } else { Some(kind) };
+                let showing_flags = !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused;
+                if widgets::chip(ui, &text, self.only.as_ref() == Some(&kind) && showing_flags) {
+                    self.only = if self.only.as_ref() == Some(&kind) && showing_flags { None } else { Some(kind) };
                     self.showing_not_imported = false;
                     self.showing_unlinked = false;
                     self.showing_unused = false;
@@ -855,16 +856,38 @@ impl Review {
                         ui.label(RichText::new("Nothing left to compare (merged already): d marks it done.").color(P.faint).small());
                     }
                     let audio = f.related.get("audio").and_then(|a| a.as_object());
+                    let multi = others.len() > 1;
+                    let mut shortcut_shown = false;
                     for other in others {
-                        if let Some(summary) = audio
-                            .and_then(|m| m.get(&other.to_string()))
-                            .and_then(|v| v.get("summary"))
-                            .and_then(|s| s.as_str())
+                        let other_title = catalog
+                            .track_index(other)
+                            .map(|idx| catalog.track_at(idx).title().to_string())
+                            .unwrap_or_else(|| other.to_string());
+                        if let Some(entry) = audio.and_then(|m| m.get(&other.to_string()))
+                            && let Some(summary) = entry.get("summary").and_then(|s| s.as_str())
                         {
-                            ui.label(RichText::new(format!("Audio: {summary}")).color(P.muted).small());
+                            let verdict = entry.get("verdict").and_then(|v| v.as_str()).unwrap_or("");
+                            let color = match verdict {
+                                "identical" => P.accent,
+                                "different" => P.danger,
+                                "same_master" | "transformed" => P.text,
+                                _ => P.muted,
+                            };
+                            let prefix = if multi { format!("“{other_title}” — Audio: ") } else { "Audio: ".to_string() };
+                            ui.label(RichText::new(format!("{prefix}{summary}")).color(color).small());
                         }
                         let judged = self.not_same.contains(&(id, other));
-                        let text = if judged { "judged not the same" } else { "Compare and merge…  (Ctrl+M)" };
+                        let text = if judged {
+                            if multi { format!("“{other_title}”: judged not the same") } else { "judged not the same".to_string() }
+                        } else {
+                            let key = if !shortcut_shown {
+                                shortcut_shown = true;
+                                "  (Ctrl+M)"
+                            } else {
+                                ""
+                            };
+                            if multi { format!("Compare “{other_title}”…{key}") } else { format!("Compare and merge…{key}") }
+                        };
                         if ui.add_enabled(!judged, egui::Button::new(text).small()).clicked() {
                             self.merge = Some(MergeView::new(id, other));
                         }

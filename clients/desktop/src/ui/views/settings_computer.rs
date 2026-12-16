@@ -48,18 +48,35 @@ impl ComputerTab {
                 let paused = if status.paused { " · stopped" } else { "" };
                 let coming = if status.queued > 0 { format!(" · {} coming", status.queued) } else { String::new() };
                 ui.label(format!("{} files · {}{coming}{paused}", status.files, size(status.bytes as i64)));
-                hint(ui, "Download from an album's, playlist's or track's page. It plays from here, with or without the server, and follows the quality chosen above.");
+                hint(ui, "Download from an album's, playlist's or track's page. It plays from here, with or without the server, and follows the quality chosen in Settings → Sound.");
                 if status.failed > 0 {
                     ui.label(RichText::new(format!("{} couldn't be fetched", status.failed)).color(P.danger));
-                    for (source, why) in offline.failures() {
-                        let short = &source[..source.len().min(8)];
-                        ui.label(RichText::new(format!("{short}: {why}")).color(P.muted).small());
+                    let failures = offline.failures();
+                    let catalog = shell.catalog.value.as_ref();
+                    const MAX_SHOWN: usize = 10;
+                    for (source, why) in failures.iter().take(MAX_SHOWN) {
+                        let label = catalog
+                            .and_then(|c| {
+                                (0..c.track_count() as u32)
+                                    .map(|i| c.track_at(i))
+                                    .find(|t| t.sha256().as_deref() == Some(source.as_str()))
+                                    .map(|t| t.title().to_string())
+                            })
+                            .unwrap_or_else(|| source[..source.len().min(8)].to_string());
+                        ui.label(RichText::new(format!("{label}: {why}")).color(P.muted).small());
+                    }
+                    if failures.len() > MAX_SHOWN {
+                        ui.label(RichText::new(format!("… and {} more", failures.len() - MAX_SHOWN)).color(P.faint).small());
                     }
                 }
                 if status.files > 0 || !offline.pins().is_empty() {
                     ui.add_space(6.0);
-                    if widgets::chip(ui, "Remove all downloads (Shift+click)", false) && ui.input(|i| i.modifiers.shift) {
-                        offline.remove_all();
+                    if widgets::chip(ui, "Remove all downloads (Shift+click)", false) {
+                        if ui.input(|i| i.modifiers.shift) {
+                            offline.remove_all();
+                        } else {
+                            shell.playlists.notice = Some(("Hold Shift while clicking to remove all downloaded files".into(), std::time::Instant::now()));
+                        }
                     }
                 }
             }

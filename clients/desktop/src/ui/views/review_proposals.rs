@@ -136,15 +136,16 @@ impl ProposalsFromTools {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                let n = self.marked.len();
+                let visible_marked: Vec<Uuid> = shown.iter().map(|&i| self.items[i].id).filter(|id| self.marked.contains(id)).collect();
+                let n = visible_marked.len();
                 let count = thousands(n);
                 if ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Adopt {count} marked"))).on_hover_text("Each makes its change, as it would adopted alone").clicked() {
-                    self.adopt(shell, self.marked_in_order());
+                    self.adopt(shell, visible_marked.clone());
                 }
                 ui.add(egui::TextEdit::singleline(&mut self.marked_reason).hint_text("why they're wrong (the tools read this)").desired_width(260.0));
                 if ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Reject {count} marked"))).clicked() {
                     let reason = self.marked_reason.clone();
-                    self.reject(shell, self.marked_in_order(), reason);
+                    self.reject(shell, visible_marked, reason);
                 }
                 if busy {
                     ui.label(RichText::new("Working…").color(P.muted).small());
@@ -169,11 +170,6 @@ impl ProposalsFromTools {
             });
         });
         ui.add_space(4.0);
-    }
-
-    /// The marked proposals, in the list's order.
-    fn marked_in_order(&self) -> Vec<Uuid> {
-        self.items.iter().map(|p| p.id).filter(|id| self.marked.contains(id)).collect()
     }
 
     fn adopt(&mut self, shell: &Shell, ids: Vec<Uuid>) {

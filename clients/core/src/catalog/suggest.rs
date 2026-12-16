@@ -135,10 +135,32 @@ fn values(catalog: &Catalog, key: Key, typed: &str) -> Vec<String> {
     ranked.into_iter().map(|(_, _, name)| name).filter(|n| n.to_lowercase() != typed).take(LIMIT).collect()
 }
 
+/// Which view a filter input belongs to, so dropdowns don't suggest keys the view ignores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterScope {
+    Tracks,
+    Albums,
+    Artists,
+}
+
+impl FilterScope {
+    fn allows(self, key: Key) -> bool {
+        match self {
+            FilterScope::Tracks => true,
+            FilterScope::Albums => matches!(key, Key::Artist | Key::Album | Key::Title | Key::Year | Key::Kind | Key::Og),
+            FilterScope::Artists => matches!(key, Key::Artist | Key::Title),
+        }
+    }
+}
+
 /// Choices for a desktop list filter dropdown while typing a `key:` / `key=` value.
 /// Entities (`artist:`, `album:`, `group:`) return `Take::Pin` rows with disambiguation and
 /// track counts so picking one pins its ID and switches to exact `=`.
 pub fn filter_rows(catalog: &Catalog, text: &str) -> Vec<Row> {
+    filter_rows_scoped(catalog, text, FilterScope::Tracks)
+}
+
+pub fn filter_rows_scoped(catalog: &Catalog, text: &str, scope: FilterScope) -> Vec<Row> {
     let line = schema::parse(&SEARCH, text);
     let schema::At::Value { chain, ended } = schema::at(&line, text) else { return Vec::new() };
     let node = *chain.last().unwrap();
@@ -146,6 +168,9 @@ pub fn filter_rows(catalog: &Catalog, text: &str) -> Vec<Row> {
         return Vec::new();
     }
     let Some(key) = Key::of(node.spec.key) else { return Vec::new() };
+    if !scope.allows(key) {
+        return Vec::new();
+    }
     let typed = node.value.trim();
     if ended && !typed.is_empty() {
         return Vec::new();
@@ -237,11 +262,17 @@ pub fn filter_rows(catalog: &Catalog, text: &str) -> Vec<Row> {
             let mut found: Vec<(u8, i64, usize, Row)> = Vec::new();
             for p in &catalog.playlists {
                 let Some(rank) = rank_of(&p.name, &needle) else { continue };
-                let tracks = if p.entries == 1 { "1 track".into() } else { format!("{} tracks", p.entries) };
-                let sub = if p.rules.is_empty() { tracks } else { format!("smart · {tracks}") };
+                let sub = if p.rules.is_empty() {
+                    if p.entries == 1 { "1 track".into() } else { format!("{} tracks", p.entries) }
+                } else if p.entries == 0 {
+                    "smart".into()
+                } else {
+                    format!("hybrid · {} manual", p.entries)
+                };
+                let weight = if p.rules.is_empty() { p.entries } else { p.entries.max(1) };
                 found.push((
                     rank,
-                    p.entries,
+                    weight,
                     p.name.chars().count(),
                     Row { label: p.name.clone(), sub, take: Take::Pin { tag: "playlist", name: p.name.clone(), id: p.id } },
                 ));

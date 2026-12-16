@@ -48,6 +48,8 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView) {
             if let Some(rating) = widgets::rating(&mut rating_ui, mark.rating, RATING_SIZE) {
                 shell.act(Action::Rate(Kind::Track, item.track_id, rating));
             }
+            ui.interact(rating_rect, ui.scope_id().with("rating-tip"), egui::Sense::hover())
+                .on_hover_text("Rate track (+ / −)");
         }
         // The title (to its album) and artists (to theirs) are links; the rest of this
         // area goes to Now playing.

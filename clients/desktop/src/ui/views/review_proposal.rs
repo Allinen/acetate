@@ -141,7 +141,26 @@ impl Proposals {
                     ui.label(RichText::new(format!("Cover{main}{note}")).color(P.muted).small());
                 });
             } else if let Some(copy_of) = cover.get("copy_of").and_then(|c| c.as_str()) {
-                ui.label(RichText::new(format!("Copy cover {copy_of}{main}{note}")).color(P.muted).small());
+                let found = copy_of.parse::<Uuid>().ok().and_then(|cid| {
+                    let cat = shell.catalog.value.as_ref()?;
+                    (0..cat.track_count() as u32)
+                        .filter_map(|i| cat.track_at(i).cover())
+                        .chain((0..cat.album_count() as u32).filter_map(|i| cat.album_at(i).cover()))
+                        .find(|c| c.id == cid)
+                });
+                ui.horizontal(|ui| {
+                    if let Some(c) = found {
+                        let (rect, response) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), egui::Sense::click());
+                        shell.cover(ui, Some(c), c.id, rect, 4, 0.0);
+                        if response.on_hover_cursor(egui::CursorIcon::ZoomIn).on_hover_text("The original").clicked() {
+                            let ctx = ui.ctx().clone();
+                            shell.open_original(&ctx, c);
+                        }
+                        ui.label(RichText::new(format!("Copy cover{main}{note}")).color(P.muted).small());
+                    } else {
+                        ui.label(RichText::new(format!("Copy cover {copy_of}{main}{note}")).color(P.muted).small());
+                    }
+                });
             }
         }
         for album in related.get("albums").and_then(|a| a.as_array()).into_iter().flatten() {
@@ -165,24 +184,10 @@ impl Proposals {
                 let title = new.get("title").and_then(|t| t.as_str()).unwrap_or("?");
                 let date = new.get("release_date").and_then(|d| d.as_str()).map(|d| format!(" ({d})")).unwrap_or_default();
                 ui.label(RichText::new(format!("New {kind}: “{title}”{date}{place}")).color(P.muted).small());
-                if let Some(credits) = new.get("credits").and_then(|c| c.as_array())
-                    && !credits.is_empty()
+                if let Some(credits) = new.get("credits")
+                    && credits.as_array().is_some_and(|a| !a.is_empty())
                 {
-                    let formatted: Vec<String> = credits
-                        .iter()
-                        .map(|c| {
-                            let role = c.get("role").and_then(|r| r.as_str()).unwrap_or("?");
-                            let who = if let Some(name) = c.get("name").and_then(|n| n.as_str()) {
-                                format!("{name} (new artist)")
-                            } else if let Some(aid) = c.get("artist_id").and_then(|a| a.as_str()).and_then(|s| s.parse::<Uuid>().ok()) {
-                                shell.catalog.value.as_ref().and_then(|cat| cat.artist(aid)).map(|a| a.name.clone()).unwrap_or_else(|| aid.to_string())
-                            } else {
-                                "?".to_string()
-                            };
-                            format!("{who} ({role})")
-                        })
-                        .collect();
-                    ui.label(RichText::new(format!("  Album credits: {}", formatted.join(", "))).color(P.faint).small());
+                    ui.label(RichText::new(format!("  Album credits: {}", shown(shell, credits))).color(P.faint).small());
                 }
                 for s in new.get("sources").and_then(|s| s.as_array()).into_iter().flatten() {
                     let platform = s.get("platform").and_then(|p| p.as_str()).unwrap_or("?");
@@ -236,7 +241,11 @@ impl Proposals {
             ui.horizontal(|ui| {
                 let field = ui.add(egui::TextEdit::singleline(reason).hint_text("why (the tool reads it)").desired_width(260.0));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if (ui.button("Reject").clicked() || enter) && !reason.trim().is_empty() {
+                let has_reason = !reason.trim().is_empty();
+                let reject_btn = ui
+                    .add_enabled(has_reason, egui::Button::new("Reject"))
+                    .on_disabled_hover_text("Give a reason first");
+                if (reject_btn.clicked() || (enter && has_reason)) && has_reason {
                     let resolution = format!("rejected: {}", reason.trim());
                     shell.flags.resolve(&shell.api, shell.runtime.handle(), &[flag.id], &resolution);
                     shell.act(Action::RefreshLibrary);

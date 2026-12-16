@@ -76,19 +76,26 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView, spectrum:
     if lyrics.as_ref().is_some_and(|l| l.is_synced) {
         widgets::lyrics_bluetooth_chip(&mut marks_ui, "now-playing-bt", shell);
     }
-    if let Some(status) = shell.controller.loudness_status(item.file_id, item.source) {
+    if item.source == crate::playback::AudioSource::File {
         use crate::playback::loudness::LoudnessState;
         marks_ui.add_space(6.0);
-        let (label, tip) = match status {
-            LoudnessState::Pending => (
+        let (label, tip, active) = match shell.controller.loudness_status(item.file_id, item.source) {
+            None => (
+                "ReplayGain".to_string(),
+                "Loudness normalization is off\nClick to turn on".to_string(),
+                false,
+            ),
+            Some(LoudnessState::Pending) => (
                 "ReplayGain …".to_string(),
                 "Fetching track loudness measurement…\nClick to turn off".to_string(),
+                true,
             ),
-            LoudnessState::Unavailable => (
-                "ReplayGain 0.0 dB".to_string(),
+            Some(LoudnessState::Unavailable) => (
+                "ReplayGain —".to_string(),
                 "No loudness measurement available for this item\nClick to turn off".to_string(),
+                false,
             ),
-            LoudnessState::Applied(plan) => {
+            Some(LoudnessState::Applied(plan)) => {
                 let limited = if plan.peak_limited { " (limited)" } else { "" };
                 let limit_note = if plan.peak_limited {
                     if plan.gain_db > 0.0 { " (boost reduced to avoid clipping)" } else { " (peak-limited to avoid clipping)" }
@@ -101,10 +108,11 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView, spectrum:
                         "Track loudness: {:.1} LUFS → {:.1} LUFS target\nPeak: {:.1} dBFS{limit_note}\nClick to turn off",
                         plan.loudness_lufs, plan.target_lufs, plan.peak_dbfs
                     ),
+                    true,
                 )
             }
         };
-        if widgets::chip_morph(&mut marks_ui, "now-playing-rg", &label, true).on_hover_text(tip).clicked() {
+        if widgets::chip_morph(&mut marks_ui, "now-playing-rg", &label, active).on_hover_text(tip).clicked() {
             shell.act(crate::ui::Action::ToggleLoudness);
         }
     }

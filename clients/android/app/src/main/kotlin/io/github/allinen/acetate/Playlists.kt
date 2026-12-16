@@ -146,7 +146,7 @@ fun PlaylistScreen(model: Model, id: String) {
     // Entries taken out meanwhile stay in their place, faded (unless they are back).
     val rows = remember(page, removed.toList()) {
         val live = page?.entries ?: emptyList()
-        val list = live.map { ListRow(it.track, it.entry, false) }.toMutableList()
+        val list = live.map { ListRow(it.track, it.entry.ifEmpty { null }, false) }.toMutableList()
         removed.filter { g -> live.none { it.entry == g.row.entry } }.sortedBy { it.at }.forEach { g -> list.add(minOf(g.at, list.size), ListRow(g.row.track, g.row.entry, true)) }
         list
     }
@@ -230,8 +230,8 @@ private fun TracksPage(
                         // Moving makes sense in the whole playlist, not in what a filter leaves,
                         // nor while the tracks just taken out are shown.
                         val moves = filter.isBlank() && !anyFaded
-                        if (moves && i > 0) DropdownMenuItem({ Text("Move up") }, { model.core.moveInPlaylist(playlist.id, row.entry, -1); close() })
-                        if (moves && i < rows.size - 1) DropdownMenuItem({ Text("Move down") }, { model.core.moveInPlaylist(playlist.id, row.entry, 1); close() })
+                        if (moves && i > 0 && rows[i - 1].entry != null) DropdownMenuItem({ Text("Move up") }, { model.core.moveInPlaylist(playlist.id, row.entry, -1); close() })
+                        if (moves && i < rows.size - 1 && rows[i + 1].entry != null) DropdownMenuItem({ Text("Move down") }, { model.core.moveInPlaylist(playlist.id, row.entry, 1); close() })
                         DropdownMenuItem({ Text("Remove from playlist") }, { onRemove(row); close() })
                     }
                 }) {
@@ -255,7 +255,7 @@ private fun PlaylistEdits(model: Model, playlist: uniffi.acetate_ffi.PlaylistPag
                 model.core.reorderPlaylist(playlist.id, ids)
                 null
             }
-        }, enabled = rows.size > 1) { Text("Reorder") }
+        }, enabled = rows.count { it.entry != null } > 1) { Text("Reorder") }
         OutlinedButton({ deleting = true }) { Text("Delete") }
     }
     if (renaming) {

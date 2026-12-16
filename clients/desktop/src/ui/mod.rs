@@ -1731,8 +1731,8 @@ impl App {
             });
             let target = self.shell.slash_target.unwrap_or(egui::Id::unique(views::FILTER_ID));
             ctx.memory_mut(|mem| mem.request_focus(target));
-        } else if key(Key::Plus) || key(Key::Equals) || key(Key::Minus) {
-            let by = if key(Key::Minus) { -1 } else { 1 };
+        } else if typed("+") || typed("=") || typed("-") {
+            let by = if typed("-") { -1 } else { 1 };
             let playing = playing_track(&self.shell.controller.view.lock().unwrap());
             if let Some(track) = playing {
                 self.shell.act(Action::RateBy(Kind::Track, track, by));

@@ -3,6 +3,8 @@ package io.github.allinen.acetate
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -121,6 +123,7 @@ fun QualityChoice(title: String, chosen: Int, choose: (Int) -> Unit) {
 @Composable
 private fun PlayOrderSection(order: PlayOrder) {
     Text("Play order", style = MaterialTheme.typography.titleSmall)
+    Spacer(Modifier.height(6.dp))
     Text("At the end of a list", style = MaterialTheme.typography.labelLarge)
     Choices(
         listOf(
@@ -130,24 +133,29 @@ private fun PlayOrderSection(order: PlayOrder) {
         ),
         order.listEnd, order::chooseListEnd,
     )
+    Spacer(Modifier.height(6.dp))
     Text("Shuffle", style = MaterialTheme.typography.labelLarge)
     Choices(
         listOf(ShuffleStyle.ROUNDS to "Every track once, then again", ShuffleStyle.RANDOM to "Fully random"),
         order.shuffleStyle, order::chooseShuffleStyle,
     )
     if (order.shuffleStyle == ShuffleStyle.ROUNDS && order.listEnd != ListEnd.STOP) {
+        Spacer(Modifier.height(6.dp))
         Text("Shuffled lists that start over", style = MaterialTheme.typography.labelLarge)
         Choices(listOf(false to "A new order each time", true to "The same order each time"), order.sameOrderEachRound, order::chooseSameOrderEachRound)
     }
+    Spacer(Modifier.height(4.dp))
     Text(
         "Fully random: a track can come twice before another comes once, and it never ends. Tracks queued by hand play once, before the list goes on.",
         style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun <T> Choices(options: List<Pair<T, String>>, chosen: T, choose: (T) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { (value, name) -> FilterChip(chosen == value, { choose(value) }, { Text(name) }) }
     }
 }

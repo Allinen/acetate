@@ -313,6 +313,9 @@ pub fn parse_sort(value: &str) -> Option<(TrackSort, bool)> {
     let mut parts = value.split_whitespace();
     let kind = parts.next()?.to_lowercase();
     let dir = parts.next().map(str::to_lowercase);
+    if parts.next().is_some() {
+        return None;
+    }
     let (sort, high_first) = match kind.as_str() {
         "natural" | "manual" | "playlist" | "#" => (TrackSort::Natural, false),
         "added" | "new" | "newest" => (TrackSort::Added, true),
@@ -329,9 +332,10 @@ pub fn parse_sort(value: &str) -> Option<(TrackSort, bool)> {
         _ => return None,
     };
     let reverse = match dir.as_deref() {
+        None => false,
         Some("asc" | "up") => high_first,
         Some("desc" | "down" | "rev" | "reverse") => !high_first,
-        _ => false,
+        Some(_) => return None,
     };
     Some((sort, reverse))
 }

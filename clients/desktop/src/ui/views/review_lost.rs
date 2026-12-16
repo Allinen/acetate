@@ -165,13 +165,14 @@ impl ProposedLost {
                     self.marked.clear();
                 }
                 if can {
-                    let n = self.marked.len();
+                    let visible_marked: Vec<Uuid> = shown.iter().map(|(e, _)| e.id).filter(|id| self.marked.contains(id)).collect();
+                    let n = visible_marked.len();
                     let count = crate::ui::thousands(n);
                     let accept = ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Accept {count} marked"))).on_hover_text("They become lost songs");
                     let take_off = ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Take off {count} marked"))).on_hover_text("Not lost songs (kept, and can be brought back on their pages)");
                     let answer = if accept.clicked() { Some(true) } else if take_off.clicked() { Some(false) } else { None };
                     if let Some(accept) = answer {
-                        self.send(shell, accept, songs.iter().map(|e| e.id).filter(|id| self.marked.contains(id)).collect());
+                        self.send(shell, accept, visible_marked);
                     }
                 }
                 if busy {

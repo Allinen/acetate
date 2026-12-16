@@ -339,6 +339,7 @@ impl Calibrator {
                 }
                 if take(egui::Modifiers::NONE, egui::Key::R) {
                     self.taps.clear();
+                    *active_ms = if bluetooth { self.was.1 } else { self.was.2 };
                 }
                 if take(egui::Modifiers::NONE, egui::Key::V) {
                     self.preview_flash = !self.preview_flash;
@@ -359,6 +360,8 @@ impl Calibrator {
                     if ui.small_button("Unmute").clicked() {
                         shell.act(Action::ToggleMute);
                     }
+                } else if player.volume <= 0.01 {
+                    ui.label(RichText::new("· Volume is 0 — turn it up to hear the beats").color(P.danger));
                 }
             });
             if let Some(to) = switched_to {
@@ -446,6 +449,7 @@ impl Calibrator {
                     }
                     if ui.add_enabled(!self.taps.is_empty(), egui::Button::new("Reset taps  (r)")).clicked() {
                         self.taps.clear();
+                        *active_ms = if bluetooth { self.was.1 } else { self.was.2 };
                     }
                     if ui.button("Cancel").clicked() {
                         cancelled = true;
@@ -454,7 +458,7 @@ impl Calibrator {
             });
         });
 
-        if cancelled {
+        if cancelled || (closed && !done) {
             let (bt, bt_ms, oth_ms) = self.was;
             shell.act(Action::SetLyricsTiming { bluetooth: bt, bluetooth_delay_ms: bt_ms, other_delay_ms: oth_ms });
             return true;
@@ -462,7 +466,7 @@ impl Calibrator {
         if (bluetooth, bluetooth_ms, other_ms) != (shell.settings.lyrics_bluetooth, shell.settings.lyrics_bluetooth_delay_ms, shell.settings.lyrics_other_delay_ms) {
             shell.act(Action::SetLyricsTiming { bluetooth, bluetooth_delay_ms: bluetooth_ms, other_delay_ms: other_ms });
         }
-        closed || done
+        done
     }
 }
 

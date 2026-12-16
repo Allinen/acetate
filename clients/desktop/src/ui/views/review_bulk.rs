@@ -476,7 +476,7 @@ impl ReviewBulk {
     /// Some(dry run?) when one is asked for.
     fn duplicates(&mut self, ui: &mut egui::Ui, merge: &mut Option<bool>) {
         ui.label(RichText::new("Merge the exact duplicates").font(font(14.0, semibold())));
-        ui.label("Of the pairs these flags name, those with the same title and about the same length are merged: the older track is kept (its metadata, its covers first), with the better of the two files (WAV over FLAC over MP3, then the bigger). Pairs that differ stay flagged. Each merge can be undone on the kept track's page.");
+        ui.label("Of the pairs these flags name, audio-printed pairs whose verdict is “identical” are merged (regardless of title or length); non-identical printed pairs stay flagged. Unprinted pairs fall back to the title and length options below. The older track is kept with the better of the two files (WAV over FLAC over MP3, then the bigger). Each merge can be undone on the kept track's page.");
         if self.flags.len() > MERGE_LIMIT {
             ui.label(RichText::new(format!("More than {} flags shown: filter to fewer.", thousands(MERGE_LIMIT))).color(P.danger));
             return;
@@ -514,7 +514,7 @@ impl ReviewBulk {
             }
         };
         let (merged, failed) = if run.dry_run { ("would be merged", "would fail") } else { ("merged", "failed") };
-        let mut text = format!("{} pairs {merged}, {} left as they are (title or length differs)", thousands(done.merged.len()), thousands(done.different));
+        let mut text = format!("{} pairs {merged}, {} left as they are (audio, title, or length differs)", thousands(done.merged.len()), thousands(done.different));
         if !done.failed.is_empty() {
             text.push_str(&format!(", {} {failed}", thousands(done.failed.len())));
         }
