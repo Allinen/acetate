@@ -269,4 +269,12 @@ fn kuwo_qq_and_vk_links_are_read() {
     assert_eq!(r.open_url("qq", "track", &serde_json::json!({ "song_id": 42 })).as_deref(), Some("https://i.y.qq.com/v8/playsong.html?songid=42"));
     assert_eq!(found(r, "https://vk.com/audio-2001234_56789", "track"), one("vk", "song_id", "-2001234_56789"));
     assert_eq!(found(r, "https://m.vk.ru/audio123_456", "track"), one("vk", "song_id", "123_456"));
+    assert_eq!(
+        r.open_url("bandcamp", "track", &serde_json::json!({ "song_id": 1, "url": "https://a.bandcamp.com/track/x" })).as_deref(),
+        Some("https://a.bandcamp.com/track/x")
+    );
+    assert_eq!(
+        r.open_url("bandcamp", "artist", &serde_json::json!({ "band_id": 2, "subdomain": "a" })).as_deref(),
+        Some("https://a.bandcamp.com")
+    );
 }

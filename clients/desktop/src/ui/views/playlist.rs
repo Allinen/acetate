@@ -25,15 +25,25 @@ use crate::ui::theme::{bold, font, medium, semibold, PALETTE as P};
 use crate::ui::{widgets, Action, Shell};
 
 struct RuleDraft {
+    uid: u64,
     query: String,
     exclude: bool,
     pins: super::FilterPins,
 }
 
+fn next_rule_uid() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl RuleDraft {
     fn from_rule(rule: &PlaylistRule) -> Self {
         let pins = super::FilterPins { pins: rule.to_pins(), ..Default::default() };
-        RuleDraft { query: rule.query.clone(), exclude: rule.exclude, pins }
+        RuleDraft { uid: next_rule_uid(), query: rule.query.clone(), exclude: rule.exclude, pins }
+    }
+
+    fn new(exclude: bool) -> Self {
+        RuleDraft { uid: next_rule_uid(), query: String::new(), exclude, pins: Default::default() }
     }
 
     fn to_rule(&self) -> PlaylistRule {
@@ -106,7 +116,6 @@ impl PlaylistPage {
         self.describing = None;
         self.editing_rules = None;
         self.editing_sort = None;
-        self.sort_applied_for = None;
         self.liked_seen.clear();
         self.removed.clear();
     }
@@ -293,7 +302,7 @@ impl PlaylistPage {
                     } else {
                         let mut drafts: Vec<RuleDraft> = detail.rules.iter().map(RuleDraft::from_rule).collect();
                         if drafts.is_empty() {
-                            drafts.push(RuleDraft { query: String::new(), exclude: false, pins: Default::default() });
+                            drafts.push(RuleDraft::new(false));
                         }
                         Some((id, drafts))
                     };
@@ -404,7 +413,7 @@ impl PlaylistPage {
                         }
                         super::filter_field(
                             ui,
-                            egui::Id::unique(("playlist-rule", id, idx)),
+                            egui::Id::unique(("playlist-rule", id, draft.uid)),
                             catalog,
                             &mut draft.query,
                             &mut draft.pins,
@@ -424,10 +433,10 @@ impl PlaylistPage {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if ui.button("+ Include (OR)").clicked() {
-                        drafts.push(RuleDraft { query: String::new(), exclude: false, pins: Default::default() });
+                        drafts.push(RuleDraft::new(false));
                     }
                     if ui.button("+ Exclude (EXCEPT)").clicked() {
-                        drafts.push(RuleDraft { query: String::new(), exclude: true, pins: Default::default() });
+                        drafts.push(RuleDraft::new(true));
                     }
                     ui.add_space(12.0);
                     if ui.button("Save rules").clicked() && shell.needs_server("changing a playlist's rules") {

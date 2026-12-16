@@ -239,12 +239,17 @@ impl Default for TrackTable {
 
 impl TrackTable {
     pub fn new(sort: TrackSort) -> TrackTable {
+        let random_seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(1)
+            .max(1);
         TrackTable {
             filter: String::new(),
             filter_pins: super::FilterPins::default(),
             sort,
             descending: false,
-            random_seed: 1,
+            random_seed,
             order: Vec::new(),
             lines: Vec::new(),
             copies: Vec::new(),

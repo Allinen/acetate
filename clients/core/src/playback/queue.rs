@@ -335,7 +335,7 @@ impl Queue {
             Place::List(i) if i < self.list.len() && !(self.same_track(i, self.list_index) && self.playing_from_list()) => {
                 let Some((order, _)) = self.original.as_ref() else {
                     Arc::make_mut(&mut self.list).remove(i);
-                    if i < self.list_index {
+                    if i < self.list_index || (i == self.list_index && !self.playing_from_list() && self.list_index > 0) {
                         self.list_index -= 1;
                     }
                     return true;

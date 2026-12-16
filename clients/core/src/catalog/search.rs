@@ -108,7 +108,7 @@ impl Search {
         let want_title: Vec<String> = query.fields.iter().filter(|t| !t.minus && !t.value.is_empty() && t.key == Key::Title).map(|t| t.value.to_lowercase()).collect();
         let want_artist: Vec<String> = query.fields.iter().filter(|t| !t.minus && !t.value.is_empty() && matches!(t.key, Key::Artist | Key::Featured)).map(|t| t.value.to_lowercase()).collect();
         let want_album: Vec<String> = query.fields.iter().filter(|t| !t.minus && !t.value.is_empty() && t.key == Key::Album).map(|t| t.value.to_lowercase()).collect();
-        if !want_title.is_empty() || !want_artist.is_empty() || !want_album.is_empty() || !query.words.is_empty() {
+        if query.sort_override().is_none() && (!want_title.is_empty() || !want_artist.is_empty() || !want_album.is_empty() || !query.words.is_empty()) {
             tracks.sort_by_cached_key(|&i| {
                 let t = catalog.track_at(i as u32);
                 let title = t.title().to_lowercase();

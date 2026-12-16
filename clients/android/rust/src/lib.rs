@@ -902,14 +902,25 @@ impl Core {
         playlists
             .list(catalog.as_deref())
             .iter()
-            .map(|p| PlaylistRow {
-                id: p.id.to_string(),
-                name: p.name.clone(),
-                owner: p.owner.clone(),
-                mine: p.mine,
-                public: p.public,
-                entries: p.entries,
-                duration_ms: p.duration_ms,
+            .map(|p| {
+                let (entries, duration_ms) = if !p.rules.is_empty()
+                    && let Some(cat) = catalog.as_deref()
+                {
+                    let matched = cat.eval_playlist(Some(p.id), &p.track_ids, &p.rules);
+                    let dur: i64 = matched.iter().filter_map(|&t| cat.track_at(t).duration_ms()).sum();
+                    (matched.len() as i64, dur)
+                } else {
+                    (p.entries, p.duration_ms)
+                };
+                PlaylistRow {
+                    id: p.id.to_string(),
+                    name: p.name.clone(),
+                    owner: p.owner.clone(),
+                    mine: p.mine,
+                    public: p.public,
+                    entries,
+                    duration_ms,
+                }
             })
             .collect()
     }
@@ -925,13 +936,42 @@ impl Core {
         let Some(detail) = cached.value.clone() else {
             return Some(PlaylistPage { id: id.to_string(), loading, error, ..PlaylistPage::default() });
         };
-        let entries = detail
-            .entries
-            .iter()
-            .filter_map(|e| {
-                let t = catalog.track_index(e.track_id)?;
-                Some(EntryRow { entry: e.id.to_string(), track: track_row(&catalog, catalog.track_at(t)) })
-            })
+        let mut rows: Vec<(u32, String, String)> = Vec::new();
+        if detail.rules.is_empty() {
+            for e in &detail.entries {
+                if let Some(t) = catalog.track_index(e.track_id) {
+                    rows.push((t, e.id.to_string(), e.added_at.clone()));
+                }
+            }
+        } else {
+            let manual_ids: Vec<Uuid> = detail.entries.iter().map(|e| e.track_id).collect();
+            let matched = catalog.eval_playlist(Some(id), &manual_ids, &detail.rules);
+            let matched_set: std::collections::HashSet<u32> = matched.iter().copied().collect();
+            let mut included = std::collections::HashSet::new();
+            for e in &detail.entries {
+                if let Some(t) = catalog.track_index(e.track_id)
+                    && matched_set.contains(&t)
+                {
+                    rows.push((t, e.id.to_string(), e.added_at.clone()));
+                    included.insert(t);
+                }
+            }
+            for t in matched {
+                if included.insert(t) {
+                    rows.push((t, String::new(), String::new()));
+                }
+            }
+        }
+        if let Some((sort, desc)) = detail.sort.as_deref().and_then(acetate_core::catalog::query::parse_sort) {
+            let track_indices: Vec<u32> = rows.iter().map(|(t, _, _)| *t).collect();
+            let added: Vec<String> = rows.iter().map(|(_, _, a)| a.clone()).collect();
+            let track_rows = acetate_core::catalog::index::TrackRows { tracks: Some(&track_indices), added: Some(&added), faded: None };
+            let order = catalog.order_tracks(&track_rows, "", sort, desc);
+            rows = order.into_iter().map(|idx| rows[idx].clone()).collect();
+        }
+        let entries = rows
+            .into_iter()
+            .map(|(t, entry, _)| EntryRow { entry, track: track_row(&catalog, catalog.track_at(t)) })
             .collect();
         Some(PlaylistPage {
             id: id.to_string(),
@@ -1132,7 +1172,7 @@ impl Core {
                 let tracks = acetate_core::offline::pin_tracks(
                     &pin,
                     &catalog,
-                    &mut |id| shared.playlists.lock().unwrap().detail(id).value.as_ref().map(|d| d.entries.iter().map(|e| e.track_id).collect()),
+                    &mut |id| playlist_track_ids(shared, &catalog, id),
                     &|| shared.marks.lock().unwrap().liked(&catalog),
                 );
                 let sources: Vec<String> = tracks.iter().flatten().filter_map(|&t| catalog.track_at(t).sha256()).collect();
@@ -1619,6 +1659,16 @@ impl acetate_core::Wake for DownloadWake {
     }
 }
 
+fn playlist_track_ids(shared: &Arc<Shared>, catalog: &Catalog, id: Uuid) -> Option<Vec<Uuid>> {
+    let detail = shared.playlists.lock().unwrap().detail(id).value.clone()?;
+    let manual: Vec<Uuid> = detail.entries.iter().map(|e| e.track_id).collect();
+    if detail.rules.is_empty() {
+        Some(manual)
+    } else {
+        Some(catalog.eval_playlist(Some(id), &manual, &detail.rules).into_iter().map(|t| catalog.track_at(t).id()).collect())
+    }
+}
+
 /// Works out which files the pins want now (an album's tracks, a playlist's, the liked
 /// ones…) and tells the downloads.
 fn refresh_offline(shared: &Arc<Shared>) {
@@ -1626,7 +1676,7 @@ fn refresh_offline(shared: &Arc<Shared>) {
     let (wants, complete) = acetate_core::offline::wanted(
         &offline.pins(),
         &catalog,
-        &mut |id| shared.playlists.lock().unwrap().detail(id).value.as_ref().map(|d| d.entries.iter().map(|e| e.track_id).collect()),
+        &mut |id| playlist_track_ids(shared, &catalog, id),
         &|| shared.marks.lock().unwrap().liked(&catalog),
     );
     offline.set_wanted(wants, complete);

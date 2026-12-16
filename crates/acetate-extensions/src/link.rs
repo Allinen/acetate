@@ -174,7 +174,7 @@ pub(crate) fn check(manifest: &Manifest, link: &Link) -> Result<(), String> {
         }
         return Ok(());
     }
-    if link.matches.is_empty() {
+    if link.matches.is_empty() && link.open.is_none() {
         return Err(format!("a {} link needs something to match", link.kind));
     }
     let shape = manifest.shapes.iter().find(|s| s.kind == link.kind).ok_or_else(|| format!("a {} link, and no {} shape", link.kind, link.kind))?;

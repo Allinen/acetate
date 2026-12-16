@@ -34,3 +34,19 @@ fields = [
   { name = "url", type = "str" },
   { name = "subdomain", type = "str" },
 ]
+
+[[link]]
+kind = "track"
+open = "{url}"
+
+[[link]]
+kind = "album"
+open = "{url}"
+
+[[link]]
+kind = "artist"
+open = "{url}"
+
+[[link]]
+kind = "artist"
+open = "https://{subdomain}.bandcamp.com"

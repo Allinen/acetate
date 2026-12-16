@@ -178,15 +178,20 @@ pub fn parse(title: &str, setting: &Setting, names: &NameTable, fixes: &Fixes) -
         }
     }
     if !setting.drop.is_empty() {
-        let (groups, _) = find::groups(&text);
-        // Innermost ones only: "[(CDQ)]" is cut as "(CDQ)", and its emptied "[]" with it.
-        let dropped: Vec<&find::Group> = groups
-            .iter()
-            .filter(|g| g.closed && !groups.iter().any(|o| o.open > g.open && o.open < g.inner_end))
-            .filter(|g| only_words(&text[g.inner..g.inner_end], &setting.drop))
-            .collect();
-        for g in dropped.iter().rev() {
-            text = cut_out(&text, g.open, g.end);
+        // Loop so nested dropped groups like `[Leak (CDQ)]` peel from innermost outward.
+        loop {
+            let (groups, _) = find::groups(&text);
+            let dropped: Vec<&find::Group> = groups
+                .iter()
+                .filter(|g| g.closed && !groups.iter().any(|o| o.open > g.open && o.open < g.inner_end))
+                .filter(|g| only_words(&text[g.inner..g.inner_end], &setting.drop))
+                .collect();
+            if dropped.is_empty() {
+                break;
+            }
+            for g in dropped.iter().rev() {
+                text = cut_out(&text, g.open, g.end);
+            }
         }
     }
     if text != title {

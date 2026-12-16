@@ -180,6 +180,7 @@ function show(token, share) {
   let seeking = false;
   progress.addEventListener("pointerdown", () => (seeking = true));
   progress.addEventListener("pointerup", () => (seeking = false));
+  progress.addEventListener("pointercancel", () => (seeking = false));
   progress.addEventListener("change", () => (seeking = false));
   progress.addEventListener("input", () => {
     audio.currentTime = Number(progress.value);
@@ -232,7 +233,9 @@ function show(token, share) {
   const qualityText = [share.original ? null : `Opus · ${share.kbps} kbps`, isAlbum ? "downloads as one .zip" : null]
     .filter(Boolean)
     .join(" · ");
-  const qualityLine = h("p", { class: "quality muted" }, qualityText.charAt(0).toUpperCase() + qualityText.slice(1));
+  const qualityLabel = qualityText.charAt(0).toUpperCase() + qualityText.slice(1);
+  const qualityLine = h("p", { class: "quality muted" }, qualityLabel);
+  let packNoticeTimer = null;
   const ogMark = (t) => (t.og_file ? h("span", { class: "og", title: "An original file: the file as the artist named it" }, "OG") : null);
 
   const hero = h("section", { class: "hero" },
@@ -250,7 +253,11 @@ function show(token, share) {
           href: `${base}/download`,
           download: true,
           onclick: () => {
-            if (isAlbum) qualityLine.textContent = "Packing the album into a .zip: the download starts when it's ready.";
+            if (isAlbum) {
+              qualityLine.textContent = "Packing the album into a .zip: the download starts when it's ready.";
+              clearTimeout(packNoticeTimer);
+              packNoticeTimer = setTimeout(() => { qualityLine.textContent = qualityLabel; }, 8000);
+            }
           },
         }, icon("download"), "Download")),
       qualityText ? qualityLine : null));

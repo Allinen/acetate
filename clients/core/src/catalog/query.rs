@@ -295,8 +295,11 @@ impl Query {
             if term.key == Key::Sort {
                 return true;
             }
-            let matched = track_has(catalog, t, i, term.key, &term.value.to_lowercase(), term.exact, pins, cache);
-            if term.minus { !matched } else { matched }
+            match track_has(catalog, t, i, term.key, &term.value.to_lowercase(), term.exact, pins, cache) {
+                Some(matched) => if term.minus { !matched } else { matched },
+                // Cycle guard (e.g. `-playlist=A` inside playlist A): never matches.
+                None => false,
+            }
         })
     }
 }
@@ -347,17 +350,18 @@ impl EvalCache {
         self.playlists.insert(id, None);
     }
 
-    /// Whether track `i` belongs to catalog playlist `id`, computing and memoizing its
-    /// membership set on first access. Returns `false` on a cycle.
-    fn playlist_contains(&mut self, catalog: &Catalog, p: &super::model::Playlist, i: u32) -> bool {
+    /// Whether track `i` belongs to catalog playlist `p`, computing and memoizing its
+    /// membership set on first access. Returns `None` on a cycle so negated self-references
+    /// don't flip to `true`.
+    fn playlist_contains(&mut self, catalog: &Catalog, p: &super::model::Playlist, i: u32) -> Option<bool> {
         if let Some(entry) = self.playlists.get(&p.id) {
-            return entry.as_ref().is_some_and(|set| set.contains(&i));
+            return entry.as_ref().map(|set| set.contains(&i));
         }
         if p.rules.is_empty() {
             let set: HashSet<u32> = p.track_ids.iter().filter_map(|&id| catalog.track_index(id)).collect();
             let hit = set.contains(&i);
             self.playlists.insert(p.id, Some(set));
-            return hit;
+            return Some(hit);
         }
         self.playlists.insert(p.id, None);
         let compiled = CompiledPlaylist::new(&p.track_ids, &p.rules);
@@ -378,7 +382,7 @@ impl EvalCache {
         }
         let hit = set.contains(&i);
         self.playlists.insert(p.id, Some(set));
-        hit
+        Some(hit)
     }
 }
 
@@ -420,25 +424,26 @@ impl CompiledPlaylist {
     }
 }
 
-/// Whether the track has `value` (lowercase) for `key`.
+/// Whether the track has `value` (lowercase) for `key`. Returns `None` only when a
+/// cyclic `playlist:` reference is hit.
 #[allow(clippy::too_many_arguments)]
-fn track_has(catalog: &Catalog, t: Track, i: u32, key: Key, value: &str, exact: bool, pins: Option<&schema::Pins>, cache: &mut EvalCache) -> bool {
+fn track_has(catalog: &Catalog, t: Track, i: u32, key: Key, value: &str, exact: bool, pins: Option<&schema::Pins>, cache: &mut EvalCache) -> Option<bool> {
     let has = |text: &str| {
         let lower = text.to_lowercase();
         if exact { lower == value } else { lower.contains(value) }
     };
     let pin = |tag: &'static str| if exact { pins.and_then(|p| p.get_tag(tag, value)) } else { None };
-    match key {
+    Some(match key {
         Key::Artist | Key::Featured => {
             if let Some(id) = pin("artist") {
-                return t.credits().iter().any(|c| c.0 == id);
+                return Some(t.credits().iter().any(|c| c.0 == id));
             }
             has(t.artist_display())
                 || t.credits().iter().any(|c| c.2.is_some_and(has) || catalog.artist(c.0).is_some_and(|a| has(&a.name) || a.aliases.iter().any(|x| has(x))))
         }
         Key::Album => {
             if let Some(id) = pin("album") {
-                return t.albums().iter().any(|m| m.0 == id);
+                return Some(t.albums().iter().any(|m| m.0 == id));
             }
             t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| has(a.title())))
         }
@@ -467,15 +472,15 @@ fn track_has(catalog: &Catalog, t: Track, i: u32, key: Key, value: &str, exact: 
         // Its own groupings, or its albums'.
         Key::Group => {
             if let Some(id) = pin("group") {
-                return t.groupings().contains(&id) || t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| a.groupings().contains(&id)));
+                return Some(t.groupings().contains(&id) || t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| a.groupings().contains(&id))));
             }
             let named = |id: &uuid::Uuid| catalog.grouping(*id).is_some_and(|g| has(&g.name));
             t.groupings().iter().any(named) || t.albums().iter().any(|m| catalog.album(m.0).is_some_and(|a| a.groupings().iter().any(named)))
         }
         Key::Source => t.platforms().any(|p| if exact { p == value } else { p.starts_with(value) }),
         Key::Og => og_matches(t.original_filename(), value, exact),
-        Key::Bitrate => t.bitrate().is_some_and(|b| compare(b as f64, value, 1.0, !exact)),
-        Key::SampleRate => t.sample_rate().is_some_and(|r| compare(r as f64, value, 1000.0, false)),
+        Key::Bitrate => t.bitrate().is_some_and(|b| compare(b as f64, value, 1.0, false, !exact)),
+        Key::SampleRate => t.sample_rate().is_some_and(|r| compare(r as f64, value, 1000.0, true, false)),
         Key::Starred => {
             let is_starred = catalog.annotations.get(&t.id()).is_some_and(|a| a.starred_at.is_some());
             match value {
@@ -488,29 +493,43 @@ fn track_has(catalog: &Catalog, t: Track, i: u32, key: Key, value: &str, exact: 
             let rating = catalog.annotations.get(&t.id()).map(|a| a.rating).unwrap_or(0);
             match value {
                 "none" | "unrated" | "0" => rating == 0,
-                _ => rating > 0 && compare(rating as f64 / 2.0, value, 1.0, false),
+                _ => rating > 0 && compare(rating as f64 / 2.0, value, 1.0, false, false),
             }
         }
         Key::Plays => {
             let plays = catalog.annotations.get(&t.id()).map(|a| a.play_count).unwrap_or(0);
-            compare(plays as f64, value, 1.0, false)
+            compare(plays as f64, value, 1000.0, false, false)
         }
         Key::Playlist => {
             if let Some(id) = pin("playlist") {
-                return catalog.playlists.iter().find(|p| p.id == id).is_some_and(|p| cache.playlist_contains(catalog, p, i));
+                return match catalog.playlists.iter().find(|p| p.id == id) {
+                    Some(p) => cache.playlist_contains(catalog, p, i),
+                    None => Some(false),
+                };
             }
-            catalog.playlists.iter().any(|p| has(&p.name) && cache.playlist_contains(catalog, p, i))
+            let mut saw_cycle = false;
+            for p in &catalog.playlists {
+                if !has(&p.name) {
+                    continue;
+                }
+                match cache.playlist_contains(catalog, p, i) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => saw_cycle = true,
+                }
+            }
+            return if saw_cycle { None } else { Some(false) };
         }
         Key::Sort => true,
-    }
+    })
 }
 
 /// Whether a number matches a comparison typed for it: `<N`, `<=N`, `>N`, `>=N`, or `N`
 /// alone (about N if `loose`: within 3%, so `bitrate:192` finds a VBR file's 193; else
-/// exactly, e.g. `bitrate=192`). `N` may end in `k` (times 1000, unless `unit` is 1000
-/// already: then as typed, and a number under 1000 counts in thousands too, so `rate:44.1`
-/// is 44.1 kHz).
-fn compare(have: f64, value: &str, unit: f64, loose: bool) -> bool {
+/// exactly, e.g. `bitrate=192`). `N` may end in `k` (multiplied by `k_scale`, so
+/// `bitrate:192k` stays 192 kbps while `plays:>1k` is > 1000 and `rate:44.1k` is 44100 Hz).
+/// When `implied_thousand` is true, numbers under 1000 also scale by `k_scale` (`rate:44.1`).
+fn compare(have: f64, value: &str, k_scale: f64, implied_thousand: bool, loose: bool) -> bool {
     let value = value.replace(' ', "");
     let (op, number) = ["<=", ">=", "<", ">"].iter().find_map(|op| value.strip_prefix(op).map(|n| (*op, n))).unwrap_or(("", value.as_str()));
     let (digits, k) = match number.strip_suffix(['k', 'K']) {
@@ -518,8 +537,8 @@ fn compare(have: f64, value: &str, unit: f64, loose: bool) -> bool {
         None => (number, false),
     };
     let Ok(mut want) = digits.parse::<f64>() else { return false };
-    if k || (unit >= 1000.0 && want < 1000.0) {
-        want *= 1000.0;
+    if k || (implied_thousand && want < 1000.0) {
+        want *= k_scale;
     }
     match op {
         "<" => have < want,
@@ -671,15 +690,16 @@ mod tests {
         assert_eq!(Query::parse("bitrate:<192").fields, [term(Key::Bitrate, "<192")]);
         assert_eq!(Query::parse("bitrate=192").fields, [Term { key: Key::Bitrate, value: "192".into(), exact: true, minus: false }]);
         assert_eq!(Query::parse("rate:44.1k").fields, [term(Key::SampleRate, "44.1k")]);
-        assert!(compare(128.0, "<192", 1.0, true) && !compare(256.0, "<192", 1.0, true));
-        assert!(compare(193.0, "192", 1.0, true), "about: VBR");
-        assert!(!compare(193.0, "192", 1.0, false), "exact: bitrate=192");
-        assert!(!compare(160.0, "192", 1.0, true));
-        assert!(compare(320.0, ">=320", 1.0, true) && compare(320.0, "320", 1.0, false));
-        assert!(!compare(320.0, "=320", 1.0, true), ":= dropped in favor of bitrate=320");
-        assert!(compare(44100.0, "44.1k", 1000.0, false) && compare(44100.0, "44.1", 1000.0, false) && compare(44100.0, "44100", 1000.0, false));
-        assert!(compare(96000.0, ">48k", 1000.0, false) && !compare(48000.0, ">48k", 1000.0, false));
-        assert!(!compare(128.0, "fast", 1.0, true));
+        assert!(compare(128.0, "<192", 1.0, false, true) && !compare(256.0, "<192", 1.0, false, true));
+        assert!(compare(193.0, "192", 1.0, false, true), "about: VBR");
+        assert!(compare(192.0, "192k", 1.0, false, false), "bitrate:192k is 192 kbps");
+        assert!(!compare(193.0, "192", 1.0, false, false), "exact: bitrate=192");
+        assert!(!compare(160.0, "192", 1.0, false, true));
+        assert!(compare(320.0, ">=320", 1.0, false, true) && compare(320.0, "320", 1.0, false, false));
+        assert!(!compare(320.0, "=320", 1.0, false, true), ":= dropped in favor of bitrate=320");
+        assert!(compare(44100.0, "44.1k", 1000.0, true, false) && compare(44100.0, "44.1", 1000.0, true, false) && compare(44100.0, "44100", 1000.0, true, false));
+        assert!(compare(96000.0, ">48k", 1000.0, true, false) && !compare(48000.0, ">48k", 1000.0, true, false));
+        assert!(!compare(128.0, "fast", 1.0, false, true));
     }
 
     #[test]
