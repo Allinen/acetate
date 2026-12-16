@@ -40,8 +40,8 @@ pub(crate) fn commands_of<'a>(text: &'a str) -> Vec<Vec<Token<'a>>> {
         }
     };
     while let Some((i, ch)) = chars.next() {
-        if ch == '\\' && chars.peek().is_some_and(|(_, c)| *c == '|') {
-            // `\|`: part of the token.
+        if ch == '\\' && chars.peek().is_some_and(|(_, c)| *c == '|' || (in_quote && *c == '"')) {
+            // `\|`, or `\"` inside quotes: part of the token.
             start.get_or_insert((i, in_quote));
             chars.next();
             continue;

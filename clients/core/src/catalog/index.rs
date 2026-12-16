@@ -448,7 +448,8 @@ impl Catalog {
         let query = super::query::Query::parse(filter);
         let (sort, descending) = query.sort_override().unwrap_or((sort, descending));
         let track = |row: usize| rows.track(row);
-        let mut list: Vec<usize> = (0..rows.len(self)).filter(|&row| query.matches_track_pinned(self, track(row), "", pins)).collect();
+        let mut cache = super::query::EvalCache::default();
+        let mut list: Vec<usize> = (0..rows.len(self)).filter(|&row| query.matches_track_cached(self, track(row), "", pins, &mut cache)).collect();
         let t = |row: usize| self.track_at(track(row));
         let plays = |row: usize| self.annotations.get(&t(row).id()).map(|a| a.play_count).unwrap_or(0);
         let rating = |row: usize| self.annotations.get(&t(row).id()).map(|a| a.rating).unwrap_or(0);
@@ -492,22 +493,25 @@ impl Catalog {
     /// then any additional tracks matching an Include rule, minus any track matching an
     /// Exclude rule.
     pub fn eval_playlist(&self, playlist_id: Option<Uuid>, manual_ids: &[Uuid], rules: &[super::model::PlaylistRule]) -> Vec<u32> {
-        let mut visited = std::collections::HashSet::new();
+        let mut cache = super::query::EvalCache::default();
+        if let Some(id) = playlist_id {
+            cache.mark_visiting(id);
+        }
+        let compiled = super::query::CompiledPlaylist::new(manual_ids, rules);
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         // Manual entries first, preserving their order (unless excluded by a rule).
         for &id in manual_ids {
             if let Some(i) = self.track_index(id)
                 && seen.insert(i)
-                && super::query::eval_playlist_rules(self, playlist_id, manual_ids, rules, i, &mut visited)
+                && compiled.matches(self, i, &mut cache)
             {
                 out.push(i);
             }
         }
-        let has_includes = rules.iter().any(|r| !r.exclude && !r.query.trim().is_empty());
-        if has_includes {
+        if compiled.has_includes() {
             for i in 0..self.track_count() as u32 {
-                if !seen.contains(&i) && super::query::eval_playlist_rules(self, playlist_id, manual_ids, rules, i, &mut visited) {
+                if !seen.contains(&i) && compiled.matches(self, i, &mut cache) {
                     out.push(i);
                 }
             }

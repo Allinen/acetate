@@ -353,7 +353,7 @@ impl Schema {
     pub fn quoted(&self, value: &str) -> String {
         let keys = self.every(&|k| k.words().iter().map(|w| w.word.to_string()).collect());
         let needs = value.contains(':') || value.contains('=') || value.contains('"') || value.contains('|') || value.split_whitespace().any(|w| w.strip_prefix('-').is_some_and(|k| keys.iter().any(|s| s.is(k))));
-        if needs { format!("\"{}\"", value.replace('"', "'")) } else { value.to_string() }
+        if needs { format!("\"{}\"", value.replace('"', "\\\"")) } else { value.to_string() }
     }
 }
 
@@ -491,9 +491,26 @@ fn value_of(text: &str, node: &Node) -> String {
     let raw = text[node.value_start..node.end].trim();
     let value = if node.quoted {
         let inner = raw.strip_prefix('"').unwrap_or(raw);
-        let (inner, after) = inner.split_once('"').unwrap_or((inner, ""));
-        let after = after.trim();
-        if after.is_empty() { inner.to_string() } else { format!("{inner} {after}") }
+        let mut close = None;
+        let mut escaped = false;
+        for (idx, ch) in inner.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                close = Some(idx);
+                break;
+            }
+        }
+        let (inside, after) = match close {
+            Some(idx) => (&inner[..idx], inner[idx + 1..].trim()),
+            None => (inner, ""),
+        };
+        let inside = inside.replace("\\\"", "\"");
+        if after.is_empty() { inside } else { format!("{inside} {after}") }
     } else {
         raw.to_string()
     };
@@ -563,10 +580,10 @@ fn argument(text: &str, root: &Node, path: &[usize], at: usize, token: &str) -> 
         chain.push(&chain.last().unwrap().args[i]);
     }
     let end = at + token.len();
-    let (name, minus, delim, value_start) = key_parts(at, token, true).filter(|(_, _, delim, _)| delim.is_some())?;
+    let (name, minus, delim, value_start) = key_parts(at, token, true).filter(|(_, minus, delim, _)| delim.is_some() || *minus)?;
     let quoted = text[value_start..end].starts_with('"');
     let lower = name.to_lowercase();
-    let prefix_ok = lower.chars().count() >= 2;
+    let prefix_ok = delim.is_some() && lower.chars().count() >= 2;
     for depth in (0..chain.len()).rev() {
         let open = chain[depth];
         if open.field.is_some() {
@@ -580,7 +597,7 @@ fn argument(text: &str, root: &Node, path: &[usize], at: usize, token: &str) -> 
             .find(|s| s.is(name))
             .or_else(|| prefix_ok.then(|| allowed.iter().copied().find(|s| s.prefix && std::iter::once(&s.key).chain(s.aliases).any(|k| k.starts_with(&lower)))).flatten());
         if let Some(spec) = spec
-            && (!minus || spec.minus != Minus::No)
+            && (delim.is_some() && (!minus || spec.minus != Minus::No) || (minus && spec.minus == Minus::OffOrClear))
         {
             return Some((depth, node(spec, minus, delim, at, value_start, end, quoted)));
         }

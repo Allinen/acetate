@@ -283,6 +283,9 @@ fn heading(ui: &mut egui::Ui, title: &str, count: usize) {
 pub(super) struct FilterPins {
     pub pins: crate::commandline::schema::Pins,
     highlighted: usize,
+    dropdown_open: bool,
+    dropdown_rect: Option<egui::Rect>,
+    cached_rows: Option<(usize, String, Vec<crate::commandline::schema::Row>)>,
 }
 
 /// The filter field. Esc and Backspace as in any field (`ui::field`); Enter or ↓ leave it
@@ -332,20 +335,37 @@ pub(super) fn filter_field(
 ) -> bool {
     let ctx = ui.ctx().clone();
     let was_focused = ctx.memory(|m| m.has_focus(id));
-    let rows = if was_focused { crate::catalog::suggest::filter_rows(catalog, text) } else { Vec::new() };
-    if rows.is_empty() {
+    let pointer_in_dropdown = state.dropdown_rect.is_some_and(|r| {
+        ctx.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()).is_some_and(|p| r.contains(p)))
+    });
+    let show_dropdown = was_focused || (state.dropdown_open && pointer_in_dropdown);
+    let catalog_key = catalog as *const crate::catalog::Catalog as usize;
+    let row_count = if show_dropdown {
+        let hit = state
+            .cached_rows
+            .as_ref()
+            .is_some_and(|(ck, cached_text, _)| *ck == catalog_key && cached_text == text);
+        if !hit {
+            let computed = crate::catalog::suggest::filter_rows(catalog, text);
+            state.cached_rows = Some((catalog_key, text.clone(), computed));
+        }
+        state.cached_rows.as_ref().map(|(_, _, r)| r.len()).unwrap_or(0)
+    } else {
+        0
+    };
+    if row_count == 0 {
         state.highlighted = 0;
     } else {
-        state.highlighted = state.highlighted.min(rows.len() - 1);
+        state.highlighted = state.highlighted.min(row_count - 1);
     }
-    let has_rows = !rows.is_empty();
+    let has_rows = row_count > 0;
     let rules = crate::ui::field::Rules { up: has_rows, down: has_rows, tab: has_rows, enter: has_rows, ..Default::default() };
     let keys = crate::ui::field::keys(&ctx, id, text, rules);
     if keys.up {
         state.highlighted = state.highlighted.saturating_sub(1);
     }
     if keys.down && has_rows {
-        state.highlighted = (state.highlighted + 1).min(rows.len() - 1);
+        state.highlighted = (state.highlighted + 1).min(row_count - 1);
     }
     let hint_text = if auto_focus { format!("{hint}   /") } else { hint.to_string() };
     let response = ui.add(
@@ -376,9 +396,13 @@ pub(super) fn filter_field(
     }
     if has_rows && !keys.escape {
         let mut clicked = None;
-        let list_rows: Vec<(String, String)> = rows.iter().map(|r| (r.label.clone(), r.sub.clone())).collect();
+        let list_rows: Vec<(String, String)> = state
+            .cached_rows
+            .as_ref()
+            .map(|(_, _, rows)| rows.iter().map(|r| (r.label.clone(), r.sub.clone())).collect())
+            .unwrap_or_default();
         let pos = egui::pos2(response.rect.left(), response.rect.bottom() + 4.0);
-        egui::Area::new(id.with("dropdown")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
+        let area = egui::Area::new(id.with("dropdown")).order(egui::Order::Foreground).fixed_pos(pos).show(&ctx, |ui| {
             egui::Frame::NONE
                 .fill(P.surface)
                 .stroke(egui::Stroke::new(1.0, P.line))
@@ -389,10 +413,16 @@ pub(super) fn filter_field(
                     crate::ui::edit::commandline::list(ui, list_rows, state.highlighted, &mut clicked, "↑/↓ choose · Tab or Enter to pick · Esc to close");
                 });
         });
+        state.dropdown_open = true;
+        state.dropdown_rect = Some(area.response.rect);
         let pick = clicked.or_else(|| (keys.tab || keys.enter).then_some(state.highlighted));
-        if let Some(row) = pick.and_then(|n| rows.get(n)) {
-            *text = crate::catalog::suggest::take_filter(text, row, &mut state.pins);
+        let picked = pick.and_then(|n| state.cached_rows.as_ref().and_then(|(_, _, rows)| rows.get(n)).cloned());
+        if let Some(row) = picked {
+            *text = crate::catalog::suggest::take_filter(text, &row, &mut state.pins);
             state.highlighted = 0;
+            state.dropdown_open = false;
+            state.dropdown_rect = None;
+            state.cached_rows = None;
             let mut edit_state = egui::text_edit::TextEditState::load(&ctx, id).unwrap_or_default();
             let end = egui::text::CCursor::new(text.chars().count());
             edit_state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
@@ -400,6 +430,9 @@ pub(super) fn filter_field(
             ctx.memory_mut(|m| m.request_focus(id));
             changed = true;
         }
+    } else {
+        state.dropdown_open = false;
+        state.dropdown_rect = None;
     }
     changed
 }

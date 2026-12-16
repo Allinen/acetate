@@ -280,11 +280,11 @@ impl Query {
     /// Like `matches_track`, honoring `pins` (entity IDs chosen from a dropdown, so
     /// `artist=Ann` matches only the pinned Ann even when two artists share the name).
     pub fn matches_track_pinned(&self, catalog: &Catalog, i: u32, extra: &str, pins: Option<&schema::Pins>) -> bool {
-        let mut visited = HashSet::new();
-        self.matches_track_ctx(catalog, i, extra, pins, &mut visited)
+        let mut cache = EvalCache::default();
+        self.matches_track_cached(catalog, i, extra, pins, &mut cache)
     }
 
-    pub(crate) fn matches_track_ctx(&self, catalog: &Catalog, i: u32, extra: &str, pins: Option<&schema::Pins>, visited: &mut HashSet<Uuid>) -> bool {
+    pub(crate) fn matches_track_cached(&self, catalog: &Catalog, i: u32, extra: &str, pins: Option<&schema::Pins>, cache: &mut EvalCache) -> bool {
         let text = catalog.track_text(i);
         let extra = extra.to_lowercase();
         if !contains_words(text, &extra, &self.words) {
@@ -295,7 +295,7 @@ impl Query {
             if term.key == Key::Sort {
                 return true;
             }
-            let matched = track_has(catalog, t, i, term.key, &term.value.to_lowercase(), term.exact, pins, visited);
+            let matched = track_has(catalog, t, i, term.key, &term.value.to_lowercase(), term.exact, pins, cache);
             if term.minus { !matched } else { matched }
         })
     }
@@ -333,43 +333,96 @@ pub fn parse_sort(value: &str) -> Option<(TrackSort, bool)> {
     Some((sort, reverse))
 }
 
-/// Evaluates a smart or hybrid playlist for track `i`:
-/// `(in_manual || matches any Include rule) && !(matches any Exclude rule)`.
-/// `visited` prevents cycles when smart playlists reference each other via `playlist:`.
-pub fn eval_playlist_rules(
-    catalog: &Catalog,
-    playlist_id: Option<Uuid>,
-    manual_ids: &[Uuid],
-    rules: &[PlaylistRule],
-    i: u32,
-    visited: &mut HashSet<Uuid>,
-) -> bool {
-    if let Some(id) = playlist_id
-        && !visited.insert(id)
-    {
-        return false;
+/// Reusable evaluation context for a batch of tracks: memoizes evaluated playlist
+/// membership sets (`None` while on the active call stack to break cycles) so
+/// `playlist:` terms and smart playlists don't re-parse rules or rescan the catalog
+/// per track.
+#[derive(Default)]
+pub(crate) struct EvalCache {
+    playlists: std::collections::HashMap<Uuid, Option<HashSet<u32>>>,
+}
+
+impl EvalCache {
+    pub(crate) fn mark_visiting(&mut self, id: Uuid) {
+        self.playlists.insert(id, None);
     }
-    let track_id = catalog.track_at(i).id();
-    let in_manual = manual_ids.contains(&track_id);
-    let in_includes = in_manual
-        || rules.iter().filter(|r| !r.exclude && !r.query.trim().is_empty()).any(|r| {
-            let pins = r.to_pins();
-            Query::parse(&r.query).matches_track_ctx(catalog, i, "", Some(&pins), visited)
-        });
-    let matched = in_includes
-        && !rules.iter().filter(|r| r.exclude && !r.query.trim().is_empty()).any(|r| {
-            let pins = r.to_pins();
-            Query::parse(&r.query).matches_track_ctx(catalog, i, "", Some(&pins), visited)
-        });
-    if let Some(id) = playlist_id {
-        visited.remove(&id);
+
+    /// Whether track `i` belongs to catalog playlist `id`, computing and memoizing its
+    /// membership set on first access. Returns `false` on a cycle.
+    fn playlist_contains(&mut self, catalog: &Catalog, p: &super::model::Playlist, i: u32) -> bool {
+        if let Some(entry) = self.playlists.get(&p.id) {
+            return entry.as_ref().is_some_and(|set| set.contains(&i));
+        }
+        if p.rules.is_empty() {
+            let set: HashSet<u32> = p.track_ids.iter().filter_map(|&id| catalog.track_index(id)).collect();
+            let hit = set.contains(&i);
+            self.playlists.insert(p.id, Some(set));
+            return hit;
+        }
+        self.playlists.insert(p.id, None);
+        let compiled = CompiledPlaylist::new(&p.track_ids, &p.rules);
+        let mut set = HashSet::new();
+        for &id in &p.track_ids {
+            if let Some(idx) = catalog.track_index(id)
+                && compiled.matches(catalog, idx, self)
+            {
+                set.insert(idx);
+            }
+        }
+        if compiled.has_includes() {
+            for idx in 0..catalog.track_count() as u32 {
+                if !set.contains(&idx) && compiled.matches(catalog, idx, self) {
+                    set.insert(idx);
+                }
+            }
+        }
+        let hit = set.contains(&i);
+        self.playlists.insert(p.id, Some(set));
+        hit
     }
-    matched
+}
+
+/// Pre-compiled smart/hybrid playlist rules so `Query::parse` and `to_pins` run once per
+/// playlist evaluation instead of once per track.
+pub(crate) struct CompiledPlaylist {
+    manual: HashSet<Uuid>,
+    includes: Vec<(Query, schema::Pins)>,
+    excludes: Vec<(Query, schema::Pins)>,
+}
+
+impl CompiledPlaylist {
+    pub(crate) fn new(manual_ids: &[Uuid], rules: &[PlaylistRule]) -> Self {
+        let mut includes = Vec::new();
+        let mut excludes = Vec::new();
+        for r in rules {
+            if r.query.trim().is_empty() {
+                continue;
+            }
+            let pair = (Query::parse(&r.query), r.to_pins());
+            if r.exclude {
+                excludes.push(pair);
+            } else {
+                includes.push(pair);
+            }
+        }
+        Self { manual: manual_ids.iter().copied().collect(), includes, excludes }
+    }
+
+    pub(crate) fn has_includes(&self) -> bool {
+        !self.includes.is_empty()
+    }
+
+    pub(crate) fn matches(&self, catalog: &Catalog, i: u32, cache: &mut EvalCache) -> bool {
+        let track_id = catalog.track_at(i).id();
+        let in_includes = self.manual.contains(&track_id)
+            || self.includes.iter().any(|(q, pins)| q.matches_track_cached(catalog, i, "", Some(pins), cache));
+        in_includes && !self.excludes.iter().any(|(q, pins)| q.matches_track_cached(catalog, i, "", Some(pins), cache))
+    }
 }
 
 /// Whether the track has `value` (lowercase) for `key`.
 #[allow(clippy::too_many_arguments)]
-fn track_has(catalog: &Catalog, t: Track, i: u32, key: Key, value: &str, exact: bool, pins: Option<&schema::Pins>, visited: &mut HashSet<Uuid>) -> bool {
+fn track_has(catalog: &Catalog, t: Track, i: u32, key: Key, value: &str, exact: bool, pins: Option<&schema::Pins>, cache: &mut EvalCache) -> bool {
     let has = |text: &str| {
         let lower = text.to_lowercase();
         if exact { lower == value } else { lower.contains(value) }
@@ -444,24 +497,9 @@ fn track_has(catalog: &Catalog, t: Track, i: u32, key: Key, value: &str, exact: 
         }
         Key::Playlist => {
             if let Some(id) = pin("playlist") {
-                return catalog.playlists.iter().find(|p| p.id == id).is_some_and(|p| {
-                    if p.rules.is_empty() {
-                        p.track_ids.contains(&t.id())
-                    } else {
-                        eval_playlist_rules(catalog, Some(p.id), &p.track_ids, &p.rules, i, visited)
-                    }
-                });
+                return catalog.playlists.iter().find(|p| p.id == id).is_some_and(|p| cache.playlist_contains(catalog, p, i));
             }
-            catalog.playlists.iter().any(|p| {
-                if !has(&p.name) {
-                    return false;
-                }
-                if p.rules.is_empty() {
-                    p.track_ids.contains(&t.id())
-                } else {
-                    eval_playlist_rules(catalog, Some(p.id), &p.track_ids, &p.rules, i, visited)
-                }
-            })
+            catalog.playlists.iter().any(|p| has(&p.name) && cache.playlist_contains(catalog, p, i))
         }
         Key::Sort => true,
     }
@@ -657,6 +695,21 @@ mod tests {
         assert_eq!(parse_sort("bogus"), None);
         assert_eq!(Query::parse("artist=Jo sort:random").sort_override(), Some((TrackSort::Random, false)));
         assert_eq!(Query::parse("starred: -plays:0").fields.len(), 2);
+        // Valueless negated keys work after other keys too.
+        let q = Query::parse("artist:Ann -starred -og");
+        assert_eq!(
+            q.fields,
+            [
+                term(Key::Artist, "Ann"),
+                Term { key: Key::Starred, value: String::new(), exact: false, minus: true },
+                Term { key: Key::Og, value: String::new(), exact: false, minus: true },
+            ]
+        );
+        // Quotes inside quoted values round-trip via `\"`.
+        let quoted = SEARCH.quoted(r#"Say "Hi""#);
+        assert_eq!(quoted, r#""Say \"Hi\"""#);
+        let parsed = Query::parse(&format!("title={quoted}"));
+        assert_eq!(parsed.fields, [Term { key: Key::Title, value: r#"Say "Hi""#.into(), exact: true, minus: false }]);
     }
 
     #[test]

@@ -134,6 +134,39 @@ pub async fn list(conn: &mut PgConnection, trash: bool) -> sqlx::Result<Vec<Play
     .await
 }
 
+/// Validates the JSON shape of smart/hybrid playlist `rules` so malformed entries cannot
+/// poison `GET /api/catalog` deserialization in clients.
+fn validate_rules(value: &serde_json::Value) -> anyhow::Result<()> {
+    let Some(items) = value.as_array() else {
+        return Err(invalid("rules must be a list"));
+    };
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            return Err(invalid("each rule must be an object"));
+        };
+        if !obj.get("query").is_some_and(|v| v.is_string()) {
+            return Err(invalid("each rule needs a string query"));
+        }
+        if let Some(ex) = obj.get("exclude")
+            && !ex.is_boolean()
+        {
+            return Err(invalid("rule exclude must be a boolean"));
+        }
+        if let Some(pins) = obj.get("pins") {
+            let Some(map) = pins.as_object() else {
+                return Err(invalid("rule pins must be an object"));
+            };
+            for val in map.values() {
+                let ok = val.as_str().is_some_and(|s| Uuid::parse_str(s).is_ok());
+                if !ok {
+                    return Err(invalid("rule pin values must be UUIDs"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn create(
     conn: &mut PgConnection,
     name: &str,
@@ -146,8 +179,10 @@ pub async fn create(
         return Err(invalid("a playlist needs a name"));
     }
     let rules = match rules {
-        Some(v) if !v.is_array() => return Err(invalid("rules must be a list")),
-        Some(v) => v.clone(),
+        Some(v) => {
+            validate_rules(v)?;
+            v.clone()
+        }
         None => serde_json::json!([]),
     };
     let sort = sort.map(str::trim).filter(|s| !s.is_empty());
@@ -235,8 +270,8 @@ pub async fn update(
     if name.is_some_and(|n| n.trim().is_empty()) {
         return Err(invalid("a playlist needs a name"));
     }
-    if rules.is_some_and(|v| !v.is_array()) {
-        return Err(invalid("rules must be a list"));
+    if let Some(v) = rules {
+        validate_rules(v)?;
     }
     let set_sort = sort.is_some();
     let sort_val = sort.flatten().map(str::trim).filter(|s| !s.is_empty());

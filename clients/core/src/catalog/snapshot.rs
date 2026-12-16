@@ -31,7 +31,7 @@ use super::text::{Str, Text, Texts, Utf8};
 const MAGIC: &[u8; 8] = b"ACETSNAP";
 
 /// Changes with what's stored and how.
-const FORMAT: u32 = 4;
+const FORMAT: u32 = 5;
 
 /// What isn't plain data.
 #[derive(Serialize, Deserialize)]

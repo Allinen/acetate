@@ -61,6 +61,8 @@ pub struct PlaylistPage {
     /// Entries taken out since the page opened, each with its place in the list then: still
     /// shown, faded, until the page is opened again (`p` on them puts them back).
     removed: Vec<(usize, Entry)>,
+    /// Cached smart/hybrid rule evaluation keyed on `(generation, id, manual_ids, rules)`.
+    eval_cache: Option<(u64, Uuid, Vec<Uuid>, Vec<PlaylistRule>, Vec<u32>)>,
 }
 
 /// A playlist's columns: its own order first (and which show to start with).
@@ -90,6 +92,7 @@ impl Default for PlaylistPage {
             sort_applied_for: None,
             liked_seen: Default::default(),
             removed: Vec::new(),
+            eval_cache: None,
         }
     }
 }
@@ -213,7 +216,14 @@ impl PlaylistPage {
                     manual_live_ids.push(e.track_id);
                 }
             }
-            let matched = catalog.eval_playlist(Some(id), &manual_live_ids, &active_rules);
+            let cache_hit = self.eval_cache.as_ref().is_some_and(|(cgen, cid, cmanual, crules, _)| {
+                *cgen == shell.generation && *cid == id && *cmanual == manual_live_ids && *crules == active_rules
+            });
+            if !cache_hit {
+                let evaluated = catalog.eval_playlist(Some(id), &manual_live_ids, &active_rules);
+                self.eval_cache = Some((shell.generation, id, manual_live_ids, active_rules.clone(), evaluated));
+            }
+            let matched = self.eval_cache.as_ref().map(|(_, _, _, _, m)| m.as_slice()).unwrap_or(&[]);
             let matched_set: std::collections::HashSet<u32> = matched.iter().copied().collect();
             let mut included_tracks: std::collections::HashSet<u32> = std::collections::HashSet::new();
             for (n, (e, gone)) in list.iter().enumerate() {
@@ -228,7 +238,7 @@ impl PlaylistPage {
                     included_tracks.insert(t);
                 }
             }
-            for t in matched {
+            for &t in matched {
                 if included_tracks.insert(t) {
                     tracks.push(t);
                     entries.push(None);
