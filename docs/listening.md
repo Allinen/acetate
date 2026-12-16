@@ -61,9 +61,16 @@ together; [edit mode](editing/README.md) adds merging and the other editing tool
 Make one from the `+` in the sidebar, or with `p` on anything. Inside a playlist:
 `Delete` or `Shift+P` takes a track out (all the marked tracks, if any are marked). A track taken out stays on the page, faded,
 until you open it again, so you see what went; `p` on it puts it back where it was.
-`Ctrl+↑`/`Ctrl+↓` reorders, `F2` renames. On Liked songs, `Shift+P` unstars the same way
+`Ctrl+↑`/`Ctrl+↓` reorders manual entries, `F2` renames. On Liked songs, `Shift+P` unstars the same way
 (faded, `p` or `s` stars it again). Deleted playlists go
 to the [trash](library/storage.md) and can be restored.
+
+**Smart and hybrid playlists** (desktop): click **Rules…** on any playlist you own to add
+`Include (OR)` rules (which add tracks matching a [search query](searching.md)) and
+`Exclude (EXCEPT)` rules (which remove matching tracks from the whole playlist). A playlist
+with only rules is a smart playlist; combining manual entries with rules makes a hybrid
+playlist. Click **Sort…** to save a default sort order (`year desc`, `random`, `starred`,
+`rating`, `plays`, …); when sorted randomly, **Reshuffle** picks a new order.
 
 ## Quality and downloads
 
@@ -80,6 +87,11 @@ track you play. The queue's next track is fetched again at the new quality.
 ±12 dB each; double-click a band to flatten it. It's heard at once, applies to everything
 played, and is remembered. To keep a boost from clipping, the whole sound is lowered by the
 largest boost (the settings say by how much).
+
+**Loudness normalization** (desktop Settings → Sound): balances track volume to a target
+loudness (`-23` to `-11 LUFS`, default `-18 LUFS`, ReplayGain 2.0) with peak limiting to avoid
+clipping. Toggle it from Settings → Sound, the **ReplayGain** chip on Now playing, or
+`do:loudness` in the command palette.
 
 `GET /api/tracks/{id}/download` (needs `download_original`; the apps don't have a button for it yet) gives the original
 file with the library's *current* title, artists, album, track and disc number, date, genres,

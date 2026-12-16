@@ -24,6 +24,12 @@ Use `=` instead of `:` for an exact match (`artist=Jo`, `title=Home`, `bitrate=1
 prefix a key with `-` to exclude matches (`-genre:rap`, `-artist=Jo`, `-og`). Repeating a
 plain word requires it to appear at least that many times (`artist artist`).
 
+On desktop list filters, typing a `key:` value opens a suggestion dropdown (`↑`/`↓` to move,
+`Tab`/`Enter` or click to pick, `Esc` to close). Picking an artist, album, grouping, or
+playlist pins its ID and switches `:` to `=`, so two artists with the same name stay distinct.
+Track-only keys (`genre:`, `format:`, `starred:`, `rating:`, `plays:`, `playlist:`, `sort:`, …)
+apply on track lists; Albums and Artists filters only suggest the keys that apply to them.
+
 Every key (bitrate, sample rate, original files, sources…), generated from the app:
 [Commands](commands.md).
 

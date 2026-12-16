@@ -130,7 +130,8 @@ function show(token, share) {
     progress.max = (t.duration_ms ?? 0) / 1000;
     progress.value = 0;
     paintProgress();
-    prevButton.disabled = i === 0;
+    hasError = false;
+    updatePrev();
     nextButton.disabled = i === tracks.length - 1;
     rows.forEach((row, j) => row.classList.toggle("current", j === i));
     setPlaying(!audio.paused);
@@ -145,8 +146,13 @@ function show(token, share) {
       });
     }
   };
+  let hasError = false;
+  const updatePrev = () => {
+    prevButton.disabled = current <= 0 && audio.currentTime <= 3;
+  };
   const toggle = () => {
     if (current < 0) load(0);
+    else if (hasError) load(current);
     else if (audio.paused) audio.play().catch(() => {});
     else audio.pause();
   };
@@ -164,7 +170,11 @@ function show(token, share) {
     else setPlaying(false);
   });
   audio.addEventListener("error", () => {
-    if (audio.getAttribute("src")) playerMessage("This track can't be played right now.");
+    if (audio.getAttribute("src")) {
+      hasError = true;
+      setPlaying(false);
+      playerMessage("This track can't be played right now.");
+    }
   });
   audio.addEventListener("durationchange", () => {
     if (Number.isFinite(audio.duration)) {
@@ -173,17 +183,28 @@ function show(token, share) {
     }
   });
   audio.addEventListener("timeupdate", () => {
-    if (!seeking) progress.value = audio.currentTime;
+    updatePrev();
+    if (seeking) return;
+    progress.value = audio.currentTime;
     timeText.textContent = clock(audio.currentTime);
     paintProgress();
   });
   let seeking = false;
-  progress.addEventListener("pointerdown", () => (seeking = true));
-  progress.addEventListener("pointerup", () => (seeking = false));
-  progress.addEventListener("pointercancel", () => (seeking = false));
-  progress.addEventListener("change", () => (seeking = false));
-  progress.addEventListener("input", () => {
+  const commitSeek = () => {
+    if (!seeking) return;
+    seeking = false;
     audio.currentTime = Number(progress.value);
+    updatePrev();
+  };
+  progress.addEventListener("pointerdown", () => (seeking = true));
+  progress.addEventListener("pointerup", commitSeek);
+  progress.addEventListener("pointercancel", () => (seeking = false));
+  progress.addEventListener("change", () => {
+    seeking = false;
+    audio.currentTime = Number(progress.value);
+    updatePrev();
+  });
+  progress.addEventListener("input", () => {
     timeText.textContent = clock(progress.value);
     paintProgress();
   });
@@ -191,8 +212,9 @@ function show(token, share) {
     const max = Number(progress.max) || 0;
     progress.style.setProperty("--done", `${max ? (Number(progress.value) / max) * 100 : 0}%`);
   }
+  const prevOrRestart = () => (audio.currentTime > 3 ? (audio.currentTime = 0) : step(-1));
   toggleButton.addEventListener("click", toggle);
-  prevButton.addEventListener("click", () => (audio.currentTime > 3 ? (audio.currentTime = 0) : step(-1)));
+  prevButton.addEventListener("click", prevOrRestart);
   nextButton.addEventListener("click", () => step(1));
   prevButton.hidden = nextButton.hidden = !isAlbum;
   prevButton.replaceChildren(icon("prev"));
@@ -202,7 +224,7 @@ function show(token, share) {
     const handlers = {
       play: () => toggle(),
       pause: () => audio.pause(),
-      previoustrack: isAlbum ? () => step(-1) : null,
+      previoustrack: isAlbum ? prevOrRestart : null,
       nexttrack: isAlbum ? () => step(1) : null,
       seekto: (details) => (audio.currentTime = details.seekTime),
     };
@@ -211,12 +233,14 @@ function show(token, share) {
     }
   }
 
-  // Space plays and pauses, the arrows skip 5 seconds: unless a control has the focus,
-  // which keeps its own keys.
+  // Space plays and pauses, the arrows skip 5 seconds: unless an input has focus (or
+  // Space is pressed on a focused button/link, which activates that control).
   document.addEventListener("keydown", (e) => {
-    if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest("button, a, input")) return;
-    if (e.key === " ") toggle();
-    else if (e.key === "ArrowRight" && current >= 0) audio.currentTime += 5;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest("input, textarea, select")) return;
+    if (e.key === " ") {
+      if (e.target.closest("button, a")) return;
+      toggle();
+    } else if (e.key === "ArrowRight" && current >= 0) audio.currentTime += 5;
     else if (e.key === "ArrowLeft" && current >= 0) audio.currentTime -= 5;
     else return;
     e.preventDefault();

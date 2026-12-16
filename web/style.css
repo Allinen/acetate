@@ -221,16 +221,16 @@ body:not(.playing) .bars i { animation-play-state: paused; }
 #player-seek input { flex: 1; min-width: 0; }
 
 /* The seek bar: played part in the accent colour (--done, set as it plays). */
-input[type="range"] { height: 16px; margin: 0; background: transparent; cursor: pointer; appearance: none; -webkit-appearance: none; }
+input[type="range"] { height: 28px; margin: 0; background: transparent; cursor: pointer; appearance: none; -webkit-appearance: none; }
 input[type="range"]::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 2px;
   background: linear-gradient(to right, var(--accent) var(--done, 0%), var(--line) var(--done, 0%));
 }
-input[type="range"]::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; border-radius: 50%; background: var(--text); -webkit-appearance: none; }
+input[type="range"]::-webkit-slider-thumb { width: 14px; height: 14px; margin-top: -5px; border-radius: 50%; background: var(--text); -webkit-appearance: none; }
 input[type="range"]::-moz-range-track { height: 4px; border-radius: 2px; background: var(--line); }
 input[type="range"]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--accent); }
-input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: var(--text); }
+input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--text); }
 
 @media (max-width: 640px) {
   .hero { flex-direction: column; align-items: center; gap: 22px; margin-top: 20px; text-align: center; }
@@ -240,10 +240,12 @@ input[type="range"]::-moz-range-thumb { width: 12px; height: 12px; border: 0; bo
   #player {
     left: 8px;
     right: 8px;
-    bottom: 8px;
+    bottom: max(8px, env(safe-area-inset-bottom));
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-areas: "cover info controls" "seek seek seek";
     row-gap: 4px;
     padding: 10px 12px 8px 10px;
   }
+  input[type="range"]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -6px; }
+  input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; }
 }
