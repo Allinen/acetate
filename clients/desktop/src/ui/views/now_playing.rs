@@ -90,7 +90,11 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView, spectrum:
             ),
             LoudnessState::Applied(plan) => {
                 let limited = if plan.peak_limited { " (limited)" } else { "" };
-                let limit_note = if plan.peak_limited { " (boost reduced to avoid clipping)" } else { "" };
+                let limit_note = if plan.peak_limited {
+                    if plan.gain_db > 0.0 { " (boost reduced to avoid clipping)" } else { " (peak-limited to avoid clipping)" }
+                } else {
+                    ""
+                };
                 (
                     format!("ReplayGain {:+.1} dB{limited}", plan.gain_db),
                     format!(

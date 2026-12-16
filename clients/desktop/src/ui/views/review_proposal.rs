@@ -165,6 +165,25 @@ impl Proposals {
                 let title = new.get("title").and_then(|t| t.as_str()).unwrap_or("?");
                 let date = new.get("release_date").and_then(|d| d.as_str()).map(|d| format!(" ({d})")).unwrap_or_default();
                 ui.label(RichText::new(format!("New {kind}: “{title}”{date}{place}")).color(P.muted).small());
+                if let Some(credits) = new.get("credits").and_then(|c| c.as_array())
+                    && !credits.is_empty()
+                {
+                    let formatted: Vec<String> = credits
+                        .iter()
+                        .map(|c| {
+                            let role = c.get("role").and_then(|r| r.as_str()).unwrap_or("?");
+                            let who = if let Some(name) = c.get("name").and_then(|n| n.as_str()) {
+                                format!("{name} (new artist)")
+                            } else if let Some(aid) = c.get("artist_id").and_then(|a| a.as_str()).and_then(|s| s.parse::<Uuid>().ok()) {
+                                shell.catalog.value.as_ref().and_then(|cat| cat.artist(aid)).map(|a| a.name.clone()).unwrap_or_else(|| aid.to_string())
+                            } else {
+                                "?".to_string()
+                            };
+                            format!("{who} ({role})")
+                        })
+                        .collect();
+                    ui.label(RichText::new(format!("  Album credits: {}", formatted.join(", "))).color(P.faint).small());
+                }
                 for s in new.get("sources").and_then(|s| s.as_array()).into_iter().flatten() {
                     let platform = s.get("platform").and_then(|p| p.as_str()).unwrap_or("?");
                     let data = s.get("data").map(|d| d.to_string()).unwrap_or_default();

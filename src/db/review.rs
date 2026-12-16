@@ -1196,6 +1196,8 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
                     let mut raw = new.credits.clone();
                     resolve_credit_values(conn, &mut raw, &mut new_artists, &mut stand_ins).await?;
                     serde_json::from_value(serde_json::Value::Array(raw))?
+                } else if let Some(meta) = &meta {
+                    meta.data.credits.iter().filter(|c| c.role == "primary" || c.role == "featured").cloned().collect()
                 } else {
                     let shown = sqlx::query_scalar!("SELECT primary_variant_id FROM tracks WHERE id = $1", row.track_id)
                         .fetch_one(&mut *conn)

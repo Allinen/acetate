@@ -47,8 +47,9 @@ pub fn compute_gain(info: TrackLoudness, target_lufs: f32) -> Option<GainPlan> {
     let target = target_lufs.clamp(MIN_TARGET_LUFS, MAX_TARGET_LUFS);
     let raw_gain_db = target - lufs;
     let max_gain_db = PEAK_CEILING_DBFS - peak;
-    let peak_limited = raw_gain_db > max_gain_db;
-    let gain_db = raw_gain_db.min(max_gain_db).clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
+    let clamped_raw = raw_gain_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
+    let peak_limited = clamped_raw > max_gain_db;
+    let gain_db = clamped_raw.min(max_gain_db).clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
     let amplitude = 10f32.powf(gain_db / 20.0);
     Some(GainPlan {
         gain_db,

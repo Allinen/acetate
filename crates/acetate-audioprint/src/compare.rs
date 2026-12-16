@@ -898,7 +898,13 @@ pub fn summarize(report: &Report) -> AudioSummary {
 
     let all_unchanged = report.segments.iter().all(|s| s.transform.kind == "none");
     if !all_unchanged {
-        let primary = &report.segments[0].transform;
+        let primary = report
+            .segments
+            .iter()
+            .filter(|s| s.transform.kind != "none")
+            .max_by(|a, b| (a.a[1] - a.a[0]).total_cmp(&(b.a[1] - b.a[0])))
+            .map(|s| &s.transform)
+            .unwrap_or(&report.segments[0].transform);
         let detail = match primary.kind {
             "pitch" => format!("pitch {:+.1} st", primary.semitones),
             "speed" => format!("tempo {:.2}×", primary.speed),

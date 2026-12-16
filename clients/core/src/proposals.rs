@@ -201,10 +201,16 @@ impl Listed {
                     lines.push(plain(format!("set its disambiguation to “{text}”")));
                 }
                 for alias in patch.get("aliases_add").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-                    let also = self.also_named.iter().find(|(named, _)| named == alias);
-                    lines.push(plain(match also {
-                        Some((_, other)) => format!("add the alias “{alias}” (also the name of “{other}” in the library)"),
-                        None => format!("add the alias “{alias}”"),
+                    let others: Vec<String> = self
+                        .also_named
+                        .iter()
+                        .filter(|(named, _)| named == alias)
+                        .map(|(_, other)| format!("“{other}”"))
+                        .collect();
+                    lines.push(plain(if others.is_empty() {
+                        format!("add the alias “{alias}”")
+                    } else {
+                        format!("add the alias “{alias}” (also the name of {} in the library)", others.join(", "))
                     }));
                 }
                 if patch.get("merge_from").is_some_and(|m| !m.is_null()) {

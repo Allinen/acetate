@@ -95,17 +95,18 @@ async fn check(conn: &mut PgConnection, album: Uuid, proposal: &Proposal) -> any
             data: given.data.clone(),
         };
         let valid = sources::validate(SourceKind::Album, new).map_err(|e| invalid(e.0))?;
-        if let Some(external_id) = valid.external_id.clone() {
-            let key = (valid.platform.clone(), Some(external_id));
-            if lacking.iter().any(|(v, _, _)| (v.platform.clone(), v.external_id.clone()) == key) {
-                continue;
+        let Some(external_id) = valid.external_id.clone() else {
+            return Err(invalid(format!("a {} source with no id can't be told apart from the album's", valid.platform)));
+        };
+        let key = (valid.platform.clone(), Some(external_id));
+        if lacking.iter().any(|(v, _, _)| (v.platform.clone(), v.external_id.clone()) == key) {
+            continue;
+        }
+        if let Some((_, _, _, flag)) = had.iter().find(|(_, platform, id, _)| (platform.clone(), id.clone()) == key) {
+            if valid.secondary_source.is_some_and(|said| *flag != Some(said)) {
+                lacking.push((valid, given.clone(), false));
             }
-            if let Some((_, _, _, flag)) = had.iter().find(|(_, platform, id, _)| (platform.clone(), id.clone()) == key) {
-                if valid.secondary_source.is_some_and(|said| *flag != Some(said)) {
-                    lacking.push((valid, given.clone(), false));
-                }
-                continue;
-            }
+            continue;
         }
         lacking.push((valid, given.clone(), true));
     }

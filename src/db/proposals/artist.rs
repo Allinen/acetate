@@ -140,7 +140,11 @@ pub struct Adopted {
 pub(super) async fn adopt(conn: &mut PgConnection, row: &Open, proposal: &Proposal) -> anyhow::Result<Adopted> {
     let artist = row.artist_id.ok_or_else(|| anyhow::anyhow!("artist proposal {} has no artist", row.id))?;
     check(conn, artist, proposal).await?;
-    let reason = format!("adopted {}'s artist proposal: {}", proposal.agent, proposal.reason);
+    let reason = if proposal.reason.trim().is_empty() {
+        format!("adopted {}'s artist proposal", proposal.agent)
+    } else {
+        format!("adopted {}'s artist proposal: {}", proposal.agent, proposal.reason)
+    };
     let patch = &proposal.patch;
 
     if patch.edits() {

@@ -296,7 +296,11 @@ async fn create_target_artist(conn: &mut PgConnection, new: &NewArtist, reason: 
 
 pub(super) async fn adopt(conn: &mut PgConnection, row: &Open, proposal: &Proposal) -> anyhow::Result<Adopted> {
     let (source, holding) = check(conn, row.artist_id, proposal).await?;
-    let reason = format!("adopted {}'s account proposal: {}", proposal.agent, proposal.reason);
+    let reason = if proposal.reason.trim().is_empty() {
+        format!("adopted {}'s account proposal", proposal.agent)
+    } else {
+        format!("adopted {}'s account proposal: {}", proposal.agent, proposal.reason)
+    };
     let mut adopted = Adopted { artist_id: None, grouping_id: None, tracks_added: 0 };
     match proposal.change {
         Change::Add => {
