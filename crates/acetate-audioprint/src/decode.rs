@@ -85,6 +85,12 @@ pub fn decode_file(path: &Path, mut sink: impl FnMut(&[f32])) -> Result<(), Stri
         }
     }
 
+    drop(stdout);
+    if read_err.is_some()
+        && let Ok(mut guard) = child.lock()
+    {
+        let _ = guard.kill();
+    }
     drop(done_tx);
     let _ = watchdog_handle.join();
     let stderr_bytes = stderr_handle.join().unwrap_or_default();

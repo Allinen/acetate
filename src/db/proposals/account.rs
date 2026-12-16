@@ -272,9 +272,23 @@ pub struct Adopted {
 }
 
 async fn create_target_artist(conn: &mut PgConnection, new: &NewArtist, reason: &str) -> anyhow::Result<Uuid> {
+    let name = new.name.trim();
+    let disambiguation = new.disambiguation.trim();
+    // Reuse a unique existing artist with the same name and disambiguation so bulk-adopting
+    // multiple account proposals for the same newcomer doesn't create duplicate artists.
+    let existing: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM artists WHERE merged_into IS NULL AND lower(name) = lower($1) AND lower(disambiguation) = lower($2) LIMIT 2",
+    )
+    .bind(name)
+    .bind(disambiguation)
+    .fetch_all(&mut *conn)
+    .await?;
+    if existing.len() == 1 {
+        return Ok(existing[0]);
+    }
     let data = crate::model::ArtistData {
-        name: new.name.trim().to_string(),
-        disambiguation: new.disambiguation.trim().to_string(),
+        name: name.to_string(),
+        disambiguation: disambiguation.to_string(),
         ..Default::default()
     };
     crate::db::revisions::create_artist(conn, &data, crate::db::revisions::Source::Edit, reason).await

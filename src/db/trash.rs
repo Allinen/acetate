@@ -441,8 +441,12 @@ pub async fn purge(
         )
         .fetch_one(&mut *conn)
         .await?;
-        system.end(conn).await?;
         if !used {
+            sqlx::query("DELETE FROM audio_prints WHERE sha256 = $1")
+                .bind(sha)
+                .execute(&mut *conn)
+                .await?;
+            system.end(conn).await?;
             let size = store.size(sha).await.unwrap_or(0) as i64;
             // Credited to the first purged item that used it.
             if let Some(t) = targets.iter().find(|t| t.blobs.contains(sha)) {
@@ -451,6 +455,8 @@ pub async fn purge(
             // No longer stored anywhere once it's deleted (after the commit).
             super::blobs::forget(conn, sha).await?;
             delete_blobs.push(sha.clone());
+        } else {
+            system.end(conn).await?;
         }
     }
 

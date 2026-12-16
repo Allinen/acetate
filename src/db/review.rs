@@ -147,30 +147,26 @@ async fn pair_already_flagged(conn: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx
 /// Two-stage audio duplicate check for `track_id` (whose file has `sha256`, `print`, and
 /// `K = 16` `coarse_hashes`): Stage 1 queries `audio_print_hashes` across the entire library,
 /// Stage 2 verifies candidates with `acetate_audioprint::compare`. Raises a
-/// `possible_duplicate` flag with `related.audio` summaries for verified matches not already
-/// in `except` or covered by an existing open/resolved flag.
-///
+/// Stage 1 DB query for `flag_audio_duplicates`: returns `(other_track_id, other_sha256)`
+/// pairs that pass coarse constellation matching and are not in `except` or already flagged.
 /// Caller must already be inside `db::as_system`.
-pub async fn flag_audio_duplicates(
+pub async fn find_audio_duplicate_candidates(
     conn: &mut PgConnection,
-    store: &BlobStore,
     track_id: Uuid,
     sha256: &str,
-    print: &Print,
     coarse_hashes: &[(i32, i32)],
     except: &[Uuid],
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Vec<(Uuid, String)>> {
     let candidates = super::prints::query_candidates(conn, sha256, coarse_hashes).await?;
     if candidates.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let shas: Vec<String> = candidates.into_iter().map(|c| c.sha256).collect();
     let tracks = super::prints::active_tracks_for_hashes(conn, &shas, track_id).await?;
     if tracks.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
 
-    // Filter out `except` and already-flagged pairs before loading prints from disk.
     let mut to_check: Vec<(Uuid, String)> = Vec::new();
     for (other_id, other_sha) in tracks {
         if except.contains(&other_id) {
@@ -181,11 +177,16 @@ pub async fn flag_audio_duplicates(
         }
         to_check.push((other_id, other_sha));
     }
-    if to_check.is_empty() {
-        return Ok(false);
-    }
+    Ok(to_check)
+}
 
-    // Compare once per unique candidate sha256.
+/// Stage 2 CPU/disk comparison for `flag_audio_duplicates`: compares `print` against each
+/// candidate's stored print without holding a DB connection.
+pub async fn compare_audio_duplicate_candidates(
+    store: &BlobStore,
+    print: &Print,
+    to_check: Vec<(Uuid, String)>,
+) -> anyhow::Result<(Vec<Uuid>, serde_json::Map<String, serde_json::Value>)> {
     let mut summaries_by_sha: HashMap<String, Option<AudioSummary>> = HashMap::new();
     for (_, other_sha) in &to_check {
         if summaries_by_sha.contains_key(other_sha) {
@@ -218,10 +219,19 @@ pub async fn flag_audio_duplicates(
             audio_map.insert(other_id.to_string(), serde_json::to_value(summary)?);
         }
     }
+    Ok((matched_tracks, audio_map))
+}
+
+/// Inserts a `possible_duplicate` flag for verified matches. Caller must be inside `db::as_system`.
+pub async fn insert_audio_duplicate_flag(
+    conn: &mut PgConnection,
+    track_id: Uuid,
+    matched_tracks: Vec<Uuid>,
+    audio_map: serde_json::Map<String, serde_json::Value>,
+) -> anyhow::Result<bool> {
     if matched_tracks.is_empty() {
         return Ok(false);
     }
-
     let related = json!({
         "tracks": matched_tracks,
         "audio": audio_map,
@@ -236,18 +246,33 @@ pub async fn flag_audio_duplicates(
     Ok(true)
 }
 
-/// Compares prints for an existing open `possible_duplicate` flag and writes `related.audio`
-/// entries for any listed track that lacks one (and whose print is on disk). Returns whether
-/// the flag was updated. Caller must be inside `db::as_system`.
-pub async fn annotate_open_duplicate_flag(
+/// Runs Stage 1 + Stage 2 audio duplicate detection on `conn`.
+/// Caller must already be inside `db::as_system`.
+pub async fn flag_audio_duplicates(
     conn: &mut PgConnection,
     store: &BlobStore,
-    flag_id: Uuid,
-    track_sha256: &str,
-    related: &serde_json::Value,
+    track_id: Uuid,
+    sha256: &str,
+    print: &Print,
+    coarse_hashes: &[(i32, i32)],
+    except: &[Uuid],
 ) -> anyhow::Result<bool> {
-    let Some(track_ids) = related.get("tracks").and_then(|v| v.as_array()) else {
+    let to_check = find_audio_duplicate_candidates(conn, track_id, sha256, coarse_hashes, except).await?;
+    if to_check.is_empty() {
         return Ok(false);
+    }
+    let (matched_tracks, audio_map) = compare_audio_duplicate_candidates(store, print, to_check).await?;
+    insert_audio_duplicate_flag(conn, track_id, matched_tracks, audio_map).await
+}
+
+/// Loads `(other_track_id, other_sha256)` targets for an open `possible_duplicate` flag
+/// that lack `related.audio` entries. Caller must be inside `db::as_system`.
+pub async fn load_unannotated_duplicate_targets(
+    conn: &mut PgConnection,
+    related: &serde_json::Value,
+) -> anyhow::Result<Vec<(Uuid, String)>> {
+    let Some(track_ids) = related.get("tracks").and_then(|v| v.as_array()) else {
+        return Ok(Vec::new());
     };
     let existing_audio = related.get("audio").and_then(|v| v.as_object());
     let mut missing: Vec<Uuid> = Vec::new();
@@ -261,16 +286,9 @@ pub async fn annotate_open_duplicate_flag(
         }
     }
     if missing.is_empty() {
-        return Ok(false);
+        return Ok(Vec::new());
     }
-    let Some(a_bytes) = store.read_print(track_sha256).await? else {
-        return Ok(false);
-    };
-    let Ok(a_print) = Print::from_bytes(&a_bytes) else {
-        return Ok(false);
-    };
-
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+    Ok(sqlx::query_as(
         r#"
         SELECT t.id, f.sha256
         FROM tracks t
@@ -280,9 +298,27 @@ pub async fn annotate_open_duplicate_flag(
     )
     .bind(&missing)
     .fetch_all(&mut *conn)
-    .await?;
+    .await?)
+}
 
-    let mut audio_map = existing_audio.cloned().unwrap_or_default();
+/// Compares prints for `rows` without holding a DB connection, returning the updated
+/// `related` JSON if any audio verdict was added.
+pub async fn compute_duplicate_flag_annotations(
+    store: &BlobStore,
+    track_sha256: &str,
+    related: &serde_json::Value,
+    rows: Vec<(Uuid, String)>,
+) -> anyhow::Result<Option<serde_json::Value>> {
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let Some(a_bytes) = store.read_print(track_sha256).await? else {
+        return Ok(None);
+    };
+    let Ok(a_print) = Print::from_bytes(&a_bytes) else {
+        return Ok(None);
+    };
+    let mut audio_map = related.get("audio").and_then(|v| v.as_object()).cloned().unwrap_or_default();
     let mut updated = false;
     for (other_id, other_sha) in rows {
         let Some(b_bytes) = store.read_print(&other_sha).await? else {
@@ -301,19 +337,23 @@ pub async fn annotate_open_duplicate_flag(
         updated = true;
     }
     if !updated {
-        return Ok(false);
+        return Ok(None);
     }
-
     let mut new_related = related.clone();
     if let Some(obj) = new_related.as_object_mut() {
         obj.insert("audio".into(), serde_json::Value::Object(audio_map));
     }
+    Ok(Some(new_related))
+}
+
+/// Writes updated `related` JSON for an open `possible_duplicate` flag. Caller must be inside `db::as_system`.
+pub async fn save_duplicate_flag_related(conn: &mut PgConnection, flag_id: Uuid, related: &serde_json::Value) -> anyhow::Result<()> {
     sqlx::query("UPDATE review_flags SET related = $2 WHERE id = $1")
         .bind(flag_id)
-        .bind(&new_related)
+        .bind(related)
         .execute(&mut *conn)
         .await?;
-    Ok(true)
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -1210,6 +1250,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
                     album_sources.push(AlbumSource {
                         album_id,
                         platform: source.platform.clone(),
+                        secondary_source: source.secondary_source,
                         data: source.data.clone(),
                     });
                 }

@@ -96,6 +96,8 @@ pub struct ArtistSource {
 pub struct AlbumSource {
     pub album_id: Uuid,
     pub platform: String,
+    #[serde(default)]
+    pub secondary_source: Option<bool>,
     pub data: serde_json::Value,
 }
 
@@ -380,7 +382,7 @@ pub async fn edit(
     }
     for added in &edit.album_sources {
         let album = albums.get(&added.album_id).copied().unwrap_or(added.album_id);
-        let source = NewSource { platform: added.platform.clone(), source_id: None, captured_at: None, secondary_source: None, data: added.data.clone() };
+        let source = NewSource { platform: added.platform.clone(), source_id: None, captured_at: None, secondary_source: added.secondary_source, data: added.data.clone() };
         let source = source_shapes::validate(Kind::Album, source)?;
         if !super::sources::owner_exists(conn, SourceOwner::Album(album)).await? {
             return Err(EditRejected::NotFound("album").into());

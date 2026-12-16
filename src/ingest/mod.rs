@@ -785,28 +785,57 @@ pub async fn print_and_flag_duplicates(
     let print = acetate_audioprint::Print::from_bytes(&print_bytes)
         .map_err(|e| anyhow::anyhow!("invalid print for {sha256}: {e}"))?;
 
-    let mut tx = db::begin(pool, None).await?;
-    let system = db::as_system(&mut tx).await?;
-    let Some(coarse) = db::prints::stored_coarse_hashes(&mut tx, sha256).await? else {
+    let to_check = {
+        let mut tx = db::begin(pool, None).await?;
+        let system = db::as_system(&mut tx).await?;
+        let found = if let Some(coarse) = db::prints::stored_coarse_hashes(&mut tx, sha256).await? {
+            db::review::find_audio_duplicate_candidates(&mut tx, track_id, sha256, &coarse, same_song_as).await?
+        } else {
+            Vec::new()
+        };
         system.end(&mut tx).await?;
-        return Ok(());
+        found
     };
-    db::review::flag_audio_duplicates(&mut tx, store, track_id, sha256, &print, &coarse, same_song_as).await?;
-
-    if !same_song_as.is_empty() {
-        let open_flags: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
-            "SELECT id, related FROM review_flags WHERE track_id = $1 AND kind = 'possible_duplicate' AND resolved_at IS NULL",
-        )
-        .bind(track_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        for (flag_id, related) in open_flags {
-            db::review::annotate_open_duplicate_flag(&mut tx, store, flag_id, sha256, &related).await?;
+    if !to_check.is_empty() {
+        let (matched, audio_map) = db::review::compare_audio_duplicate_candidates(store, &print, to_check).await?;
+        if !matched.is_empty() {
+            let mut tx = db::begin(pool, None).await?;
+            let system = db::as_system(&mut tx).await?;
+            db::review::insert_audio_duplicate_flag(&mut tx, track_id, matched, audio_map).await?;
+            system.end(&mut tx).await?;
+            tx.commit().await?;
         }
     }
 
-    system.end(&mut tx).await?;
-    tx.commit().await?;
+    if !same_song_as.is_empty() {
+        let open_flags = {
+            let mut tx = db::begin(pool, None).await?;
+            let system = db::as_system(&mut tx).await?;
+            let flags: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+                "SELECT id, related FROM review_flags WHERE track_id = $1 AND kind = 'possible_duplicate' AND resolved_at IS NULL",
+            )
+            .bind(track_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            let mut out = Vec::with_capacity(flags.len());
+            for (flag_id, related) in flags {
+                let targets = db::review::load_unannotated_duplicate_targets(&mut tx, &related).await?;
+                out.push((flag_id, related, targets));
+            }
+            system.end(&mut tx).await?;
+            out
+        };
+        for (flag_id, related, targets) in open_flags {
+            if let Some(new_related) = db::review::compute_duplicate_flag_annotations(store, sha256, &related, targets).await? {
+                let mut tx = db::begin(pool, None).await?;
+                let system = db::as_system(&mut tx).await?;
+                db::review::save_duplicate_flag_related(&mut tx, flag_id, &new_related).await?;
+                system.end(&mut tx).await?;
+                tx.commit().await?;
+            }
+        }
+    }
+
     Ok(())
 }
 
@@ -831,11 +860,13 @@ pub async fn flag_possible_duplicates(
         return Ok(());
     };
 
-    let (print, coarse) = match (store.read_print(&sha256).await?, db::prints::stored_coarse_hashes(conn, &sha256).await?) {
-        (Some(bytes), Some(coarse)) if acetate_audioprint::Print::from_bytes(&bytes).is_ok() => {
-            (acetate_audioprint::Print::from_bytes(&bytes).unwrap(), coarse)
-        }
-        _ => {
+    let cached = match (store.read_print(&sha256).await?, db::prints::stored_coarse_hashes(conn, &sha256).await?) {
+        (Some(bytes), Some(coarse)) => acetate_audioprint::Print::from_bytes(&bytes).ok().map(|p| (p, coarse)),
+        _ => None,
+    };
+    let (print, coarse) = match cached {
+        Some(pair) => pair,
+        None => {
             let Some((_, path)) = store.find(&sha256).await else {
                 system.end(conn).await?;
                 return Ok(());

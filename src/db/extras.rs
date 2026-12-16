@@ -457,6 +457,9 @@ pub async fn set_hidden(conn: &mut PgConnection, extra: Uuid, hidden: bool, reas
         return Ok(false);
     }
     sqlx::query!("UPDATE extras SET hidden_at = CASE WHEN $2 THEN now() END WHERE id = $1", extra, hidden).execute(&mut *conn).await?;
+    if hidden {
+        super::proposals::resolve_for_extra(conn, extra, "the lost song was taken off").await?;
+    }
     log(conn, extra, if hidden { "taken off" } else { "brought back" }, json!({}), reason).await?;
     Ok(true)
 }
@@ -749,6 +752,7 @@ pub async fn merge(conn: &mut PgConnection, target: Uuid, sources: &[Uuid], reas
         .execute(&mut *conn)
         .await?;
         let sources = super::sources::move_all(conn, SourceOwner::Extra(id), SourceOwner::Extra(target)).await?;
+        super::proposals::resolve_for_extra(conn, id, "the lost song was merged").await?;
         let details = MergeDetails { into: target, files: report.files_moved.iter().map(|f| f.id).collect(), link_ids, dropped_links: dropped, sources };
         log(conn, id, "merged into", serde_json::to_value(&details)?, reason).await?;
         let files: Vec<_> = report.files_moved.iter().map(|f| json!({ "id": f.id, "name": f.name })).collect();

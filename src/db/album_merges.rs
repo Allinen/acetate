@@ -223,6 +223,7 @@ pub async fn merge_album(conn: &mut PgConnection, from: Uuid, into: Uuid, reason
     .fetch_one(&mut *conn)
     .await?;
 
+    super::proposals::follow_album_merge(conn, from, into).await?;
     super::extras::touch_linked(conn, Some(into), None).await?;
     system.end(conn).await?;
 

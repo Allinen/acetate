@@ -51,9 +51,18 @@ pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
     ctx.progress.step("annotating open duplicate flags", open_flags.len() as u64);
     let mut annotated = 0usize;
     for (idx, (flag_id, sha256, related)) in open_flags.into_iter().enumerate() {
-        let mut tx = db::begin(&ctx.pool, None).await?;
-        let system = db::as_system(&mut tx).await?;
-        if db::review::annotate_open_duplicate_flag(&mut tx, &ctx.store, flag_id, &sha256, &related).await? {
+        let targets = {
+            let mut tx = db::begin(&ctx.pool, None).await?;
+            let system = db::as_system(&mut tx).await?;
+            let rows = db::review::load_unannotated_duplicate_targets(&mut tx, &related).await?;
+            system.end(&mut tx).await?;
+            rows
+        };
+        // Run disk reads and `compare()` outside any DB transaction.
+        if let Some(new_related) = db::review::compute_duplicate_flag_annotations(&ctx.store, &sha256, &related, targets).await? {
+            let mut tx = db::begin(&ctx.pool, None).await?;
+            let system = db::as_system(&mut tx).await?;
+            db::review::save_duplicate_flag_related(&mut tx, flag_id, &new_related).await?;
             system.end(&mut tx).await?;
             tx.commit().await?;
             annotated += 1;
@@ -84,15 +93,32 @@ pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
             ctx.progress.set_done((idx + 1) as u64);
             continue;
         };
-        let mut tx = db::begin(&ctx.pool, None).await?;
-        let system = db::as_system(&mut tx).await?;
-        if let Some(coarse) = db::prints::stored_coarse_hashes(&mut tx, &sha256).await?
-            && db::review::flag_audio_duplicates(&mut tx, &ctx.store, track_id, &sha256, &print, &coarse, &[]).await?
-        {
+        let to_check = {
+            let mut tx = db::begin(&ctx.pool, None).await?;
+            let system = db::as_system(&mut tx).await?;
+            let found = if let Some(coarse) = db::prints::stored_coarse_hashes(&mut tx, &sha256).await? {
+                db::review::find_audio_duplicate_candidates(&mut tx, track_id, &sha256, &coarse, &[]).await?
+            } else {
+                Vec::new()
+            };
             system.end(&mut tx).await?;
-            tx.commit().await?;
-            flagged += 1;
-            findings.push(Finding::note(format!("Flagged track {track_id} as a possible audio duplicate.")));
+            found
+        };
+        // Run disk reads and `compare()` outside any DB transaction.
+        if !to_check.is_empty() {
+            let (matched, audio_map) = db::review::compare_audio_duplicate_candidates(&ctx.store, &print, to_check).await?;
+            if !matched.is_empty() {
+                let mut tx = db::begin(&ctx.pool, None).await?;
+                let system = db::as_system(&mut tx).await?;
+                if db::review::insert_audio_duplicate_flag(&mut tx, track_id, matched, audio_map).await? {
+                    system.end(&mut tx).await?;
+                    tx.commit().await?;
+                    flagged += 1;
+                    findings.push(Finding::note(format!("Flagged track {track_id} as a possible audio duplicate.")));
+                } else {
+                    system.end(&mut tx).await?;
+                }
+            }
         }
         ctx.progress.set_done((idx + 1) as u64);
     }

@@ -5,13 +5,46 @@
 //! raising flags.
 
 use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
 
 use acetate_audioprint::constellation::{self, MAX_HASH_REPEATS, PROFILE as CONSTELLATION_PROFILE};
 use acetate_audioprint::{FORMAT as PRINT_FORMAT, Print};
 use sqlx::{PgConnection, PgPool};
+use tokio::sync::{Semaphore, watch};
 use uuid::Uuid;
 
 use crate::storage::BlobStore;
+
+/// Bounds concurrent on-demand `ffmpeg` decodes in `ensure_printed` so rapid skipping or
+/// parallel requests cannot spawn unbounded ffmpeg processes.
+fn print_semaphore() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| {
+        let n = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(2).clamp(2, 4);
+        Semaphore::new(n)
+    })
+}
+
+/// Per-`sha256` singleflight table so concurrent `ensure_printed` callers for the same
+/// file share one decode + upsert instead of duplicating work.
+fn in_flight() -> &'static Mutex<HashMap<String, watch::Receiver<bool>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, watch::Receiver<bool>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+struct InFlightGuard {
+    sha256: String,
+    done: watch::Sender<bool>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = in_flight().lock() {
+            map.remove(&self.sha256);
+        }
+        let _ = self.done.send(true);
+    }
+}
 
 /// Minimum aligned coarse-hash hits (`K = 16`) required for a candidate to enter Stage 2
 /// (`acetate_audioprint::compare`).
@@ -296,29 +329,79 @@ pub async fn active_tracks_for_hashes(
     .await
 }
 
+/// Whether `audio_prints` already has a current row for `sha256` (avoids loading all
+/// coarse hashes when only existence is needed).
+async fn has_current_print(conn: &mut PgConnection, sha256: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM audio_prints WHERE sha256 = $1 AND format = $2 AND pd_profile = $3)",
+    )
+    .bind(sha256)
+    .bind(PRINT_FORMAT as i32)
+    .bind(CONSTELLATION_PROFILE)
+    .fetch_one(conn)
+    .await
+}
+
+async fn read_current_print(pool: &PgPool, store: &BlobStore, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let Some(bytes) = store.read_print(sha256).await? else {
+        return Ok(None);
+    };
+    let mut tx = super::begin(pool, None).await?;
+    let system = super::as_system(&mut tx).await?;
+    let has_row = has_current_print(&mut tx, sha256).await?;
+    system.end(&mut tx).await?;
+    if has_row && Print::from_bytes(&bytes).is_ok() {
+        return Ok(Some(bytes));
+    }
+    Ok(None)
+}
+
 /// Computes, writes to disk, and indexes the audio print for `sha256` if not already current.
 /// Returns the raw `APRT` print bytes (or `None` if the blob is missing on disk).
 pub async fn ensure_printed(pool: &PgPool, store: &BlobStore, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
-    if let Some(bytes) = store.read_print(sha256).await? {
-        // Verify DB row is also current.
-        let mut tx = super::begin(pool, None).await?;
-        let system = super::as_system(&mut tx).await?;
-        let has_row = stored_coarse_hashes(&mut tx, sha256).await?.is_some();
-        system.end(&mut tx).await?;
-        if has_row && Print::from_bytes(&bytes).is_ok() {
-            return Ok(Some(bytes));
+    if let Some(bytes) = read_current_print(pool, store, sha256).await? {
+        return Ok(Some(bytes));
+    }
+
+    // Deduplicate concurrent prints of the same sha256.
+    let _guard = loop {
+        let state = {
+            let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(rx) = map.get(sha256) {
+                Err(rx.clone())
+            } else {
+                let (tx, rx) = watch::channel(false);
+                map.insert(sha256.to_string(), rx);
+                Ok(InFlightGuard { sha256: sha256.to_string(), done: tx })
+            }
+        };
+        match state {
+            Ok(guard) => break guard,
+            Err(mut rx) => {
+                let _ = rx.wait_for(|&done| done).await;
+                if let Some(bytes) = read_current_print(pool, store, sha256).await? {
+                    return Ok(Some(bytes));
+                }
+            }
         }
+    };
+
+    // Re-check after acquiring singleflight leadership in case a previous leader just finished.
+    if let Some(bytes) = read_current_print(pool, store, sha256).await? {
+        return Ok(Some(bytes));
     }
 
     let Some((volume, blob_path)) = store.find(sha256).await else {
         return Ok(None);
     };
+    let _permit = print_semaphore().acquire().await?;
     let path_for_task = blob_path.clone();
     let (print, full_hashes) = tokio::task::spawn_blocking(move || {
         acetate_audioprint::print_and_hash_file(&path_for_task)
     })
     .await?
     .map_err(|e| anyhow::anyhow!("audioprint failed for {}: {e}", blob_path.display()))?;
+    drop(_permit);
 
     let print_bytes = print.to_bytes();
     let pdh_bytes = constellation::serialize_hashes(&full_hashes);

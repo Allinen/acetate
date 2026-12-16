@@ -406,7 +406,22 @@ pub async fn adopt_proposals(
                 None => return Err(err),
             },
         };
-        let mut edited = track_edits::edit(&mut savepoint, &edit, may, &describe).await?;
+        let mut edited = match track_edits::edit(&mut savepoint, &edit, may, &describe).await {
+            Ok(edited) => edited,
+            Err(err) => match err.downcast_ref::<EditRejected>() {
+                Some(EditRejected::Stale { .. }) => {
+                    savepoint.rollback().await?;
+                    done.stale.push(flag);
+                    continue;
+                }
+                Some(_) => {
+                    savepoint.rollback().await?;
+                    done.refused.push(RefusedProposal { flag_id: flag, message: err.to_string() });
+                    continue;
+                }
+                None => return Err(err),
+            },
+        };
         match edited.tracks.remove(0).error {
             None => {
                 savepoint.commit().await?;
