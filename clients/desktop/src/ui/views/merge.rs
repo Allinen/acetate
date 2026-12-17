@@ -331,7 +331,7 @@ impl MergeView {
                                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                                 shell.cover(ui, cover, detail.id, rect, 4, 0.0);
                             }
-                            if n == FILE {
+                            if n == FILE && (l.file.original_filename.is_some() || r.file.original_filename.is_some()) {
                                 if detail.file.original_filename.is_some() {
                                     ui.label(RichText::new("Original file (OG)").font(font(12.0, semibold())).color(P.accent));
                                 } else {
