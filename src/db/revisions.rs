@@ -1447,6 +1447,7 @@ pub async fn merge_tracks(
     // own flags are all closed: it's only a redirect now.
     let resolution = format!("merged into {into}");
     let mut flags = super::review::settle_duplicate_pair(conn, into, from, &resolution).await?;
+    flags.extend(super::review::settle_relation_proposals(conn, into, from, &resolution).await?);
     flags.extend(
         sqlx::query_scalar!(
             r#"

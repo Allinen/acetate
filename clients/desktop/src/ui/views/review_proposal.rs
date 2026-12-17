@@ -6,15 +6,26 @@
 //! where to merge it by hand. Reject settles it with a reason, which the tool reads back
 //! so it doesn't propose the same again.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use eframe::egui::{self, RichText};
 use uuid::Uuid;
 
 use crate::api::ApiError;
+use crate::catalog::Catalog;
 use crate::details::TrackDetail;
+use crate::playback::PlayerView;
 use crate::review::Flag;
 use crate::ui::task::Task;
 use crate::ui::theme::{font, medium, semibold, PALETTE as P};
-use crate::ui::{Action, Shell};
+use crate::ui::{playing_track, Action, Shell};
+
+pub enum ProposalOutcome {
+    Notice(String),
+    /// Open the merge view with `(left, right)` (this track kept, alternate merged into it).
+    Merge(Uuid, Uuid),
+}
 
 #[derive(Default)]
 pub struct Proposals {
@@ -24,20 +35,57 @@ pub struct Proposals {
     adopting: Task<(Uuid, Uuid, Result<serde_json::Value, ApiError>)>,
     /// The last adopt's outcome, per flag (an error stays shown under it).
     outcome: Option<(Uuid, String)>,
+    /// Alternate-version pair currently warmed ahead for seamless switching.
+    warmed: Option<(Uuid, Uuid)>,
+    /// Controller and runtime holding the warmed files, released when switching tracks or dropping.
+    kept_by: Option<(Arc<crate::playback::Controller>, tokio::runtime::Handle)>,
+}
+
+impl Drop for Proposals {
+    fn drop(&mut self) {
+        self.release_warm();
+    }
 }
 
 impl Proposals {
-    /// Shows `flag` (a proposal of `detail`'s track, if loaded). Returns a line for the page's
-    /// notice when one was adopted or rejected.
-    pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, flag: &Flag, detail: Option<&TrackDetail>) -> Option<String> {
-        let mut notice = None;
+    /// Releases any files warmed ahead for seamless alternate-version comparison.
+    pub fn release_warm(&mut self) {
+        self.warmed = None;
+        if let Some((controller, runtime)) = self.kept_by.take() {
+            runtime.spawn(async move { controller.prepare(Vec::new()).await });
+        }
+    }
+
+    /// Hands ownership of warmed files off (e.g. to `MergeView`) without clearing the cache.
+    pub fn hand_off_warm(&mut self) {
+        self.warmed = None;
+        self.kept_by = None;
+    }
+
+    /// Shows `flag` (a proposal of `detail`'s track, if loaded). Returns a notice when one
+    /// was adopted or rejected, or a merge request for an alternate-version proposal.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        shell: &mut Shell,
+        catalog: &Catalog,
+        player: &PlayerView,
+        flag: &Flag,
+        detail: Option<&TrackDetail>,
+        merged_away: &HashSet<Uuid>,
+        shortcut_target: Option<Uuid>,
+        merge_shortcut_target: Option<Uuid>,
+        can_warm: bool,
+    ) -> Option<ProposalOutcome> {
+        let mut proposal_outcome = None;
         if let Some((id, track, answer)) = self.adopting.poll() {
             match answer {
                 Ok(_) => {
                     shell.flags.take_out(&[id]);
                     shell.track_details.refresh(track);
                     shell.act(Action::RefreshLibrary);
-                    notice = Some("Adopted.".to_string());
+                    proposal_outcome = Some(ProposalOutcome::Notice("Adopted.".to_string()));
                 }
                 Err(err) if err.status == Some(409) => {
                     self.outcome = Some((id, "The track changed since this was proposed: change it by hand in the form below, then reject this.".into()));
@@ -199,13 +247,23 @@ impl Proposals {
         if related.get("single").and_then(|s| s.as_bool()) == Some(true) {
             ui.label(RichText::new("Make a single of its own").color(P.muted).small());
         }
+        let alt_targets = alternate_targets(flag, catalog, merged_away);
+        if can_warm
+            && self.warmed.is_none()
+            && let Some(&other) = alt_targets.first()
+            && let (Some(a), Some(b)) = (catalog.track_index(flag.track_id), catalog.track_index(other))
+        {
+            shell.act(Action::Warm { a, b, at: super::merge::middle(catalog, flag.track_id, other) });
+            self.warmed = Some((flag.track_id, other));
+            self.kept_by = Some((shell.controller.clone(), shell.runtime.handle().clone()));
+        }
+        let playing = playing_track(player);
         for rel in related.get("relations").and_then(|r| r.as_array()).into_iter().flatten() {
             let kind = rel.get("kind").and_then(|k| k.as_str()).unwrap_or("?");
             let target = rel.get("track_id").and_then(|t| t.as_str()).unwrap_or("?");
-            let target_title = target
-                .parse::<Uuid>()
-                .ok()
-                .and_then(|tid| shell.catalog.value.as_ref().and_then(|c| c.track(tid)).map(|t| t.title().to_string()))
+            let target_id = target.parse::<Uuid>().ok();
+            let target_title = target_id
+                .and_then(|tid| catalog.track(tid).map(|t| t.title().to_string()))
                 .unwrap_or_else(|| target.to_string());
             let text = shell
                 .account
@@ -215,6 +273,41 @@ impl Proposals {
                 .map(|rk| rk.template.replace("%A", "This track").replace("%B", &format!("“{target_title}”")))
                 .unwrap_or_else(|| format!("{kind} “{target_title}”"));
             ui.label(RichText::new(format!("Relation: {text}")).color(P.text).small());
+            if kind == "alternate"
+                && let Some(tid) = target_id
+                && alt_targets.contains(&tid)
+            {
+                let has_play_keys = shortcut_target == Some(tid);
+                let playing_this = playing == Some(flag.track_id) && !player.paused;
+                let playing_other = playing == Some(tid) && !player.paused;
+                let this_label = match (playing_this, has_play_keys) {
+                    (true, true) => "⏸ Pause this  (Space)".to_string(),
+                    (false, true) => "▶ Play this  (Space)".to_string(),
+                    (true, false) => "⏸ Pause this".to_string(),
+                    (false, false) => "▶ Play this".to_string(),
+                };
+                let other_label = match (playing_other, has_play_keys) {
+                    (true, true) => format!("⏸ Pause “{target_title}”  (Shift+Space)"),
+                    (false, true) => format!("▶ Play “{target_title}”  (Shift+Space)"),
+                    (true, false) => format!("⏸ Pause “{target_title}”"),
+                    (false, false) => format!("▶ Play “{target_title}”"),
+                };
+                let tip = "Plays from the middle; switches seamlessly at the same moment when the other track is playing";
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button(this_label).on_hover_text(tip).clicked() {
+                        super::merge::play(shell, catalog, player, flag.track_id, tid);
+                    }
+                    if ui.small_button(other_label).on_hover_text(tip).clicked() {
+                        super::merge::play(shell, catalog, player, tid, flag.track_id);
+                    }
+                    if alt_targets.len() > 1 {
+                        let key = if merge_shortcut_target == Some(tid) { "  (Ctrl+M)" } else { "" };
+                        if ui.small_button(format!("Merge instead…{key}")).clicked() {
+                            proposal_outcome = Some(ProposalOutcome::Merge(flag.track_id, tid));
+                        }
+                    }
+                });
+            }
         }
         let evidence = related.get("evidence").and_then(|e| e.as_array()).cloned().unwrap_or_default();
         if !evidence.is_empty() {
@@ -237,7 +330,7 @@ impl Proposals {
             }
         }
 
-        // Adopt, or reject with a reason.
+        // Adopt, merge instead (for alternate-version proposals), or reject with a reason.
         let new_version = related.get("new_variant").is_some();
         let busy = self.adopting.is_running();
         ui.horizontal(|ui| {
@@ -246,6 +339,13 @@ impl Proposals {
             }
             if new_version && ui.add_enabled(!busy, egui::Button::new("Adopt and show it")).on_hover_text("The new version becomes the one shown").clicked() {
                 self.adopt(shell, flag, true);
+            }
+            if alt_targets.len() == 1 {
+                let tid = alt_targets[0];
+                let key = if merge_shortcut_target == Some(tid) { "  (Ctrl+M)" } else { "" };
+                if ui.add_enabled(!busy, egui::Button::new(format!("Merge instead…{key}"))).clicked() {
+                    proposal_outcome = Some(ProposalOutcome::Merge(flag.track_id, tid));
+                }
             }
             if self.rejecting.as_ref().is_none_or(|(id, _)| *id != flag.id) && ui.button("Reject…").clicked() {
                 self.rejecting = Some((flag.id, String::new()));
@@ -266,7 +366,7 @@ impl Proposals {
                     let resolution = format!("rejected: {}", reason.trim());
                     shell.flags.resolve(&shell.api, shell.runtime.handle(), &[flag.id], &resolution);
                     shell.act(Action::RefreshLibrary);
-                    notice = Some("Rejected.".to_string());
+                    proposal_outcome = Some(ProposalOutcome::Notice("Rejected.".to_string()));
                     done = true;
                 }
                 if ui.button("Cancel").clicked() {
@@ -282,7 +382,7 @@ impl Proposals {
         {
             ui.label(RichText::new(text).color(P.danger).small());
         }
-        notice
+        proposal_outcome
     }
 
     fn adopt(&mut self, shell: &Shell, flag: &Flag, make_shown: bool) {
@@ -347,5 +447,87 @@ fn shown(shell: &Shell, value: &serde_json::Value) -> String {
             if parts.is_empty() { "(none)".into() } else { parts.join(", ") }
         }
         other => other.to_string(),
+    }
+}
+
+/// Other tracks an `"alternate"` relation in `flag` points to that are still in `catalog`
+/// and not already merged away in this session.
+pub fn alternate_targets(flag: &Flag, catalog: &Catalog, merged_away: &HashSet<Uuid>) -> Vec<Uuid> {
+    if flag.kind != "proposal" {
+        return Vec::new();
+    }
+    flag.related
+        .get("relations")
+        .and_then(|r| r.as_array())
+        .into_iter()
+        .flatten()
+        .filter(|rel| rel.get("kind").and_then(|k| k.as_str()) == Some("alternate"))
+        .filter_map(|rel| rel.get("track_id").and_then(|t| t.as_str()).and_then(|s| s.parse::<Uuid>().ok()))
+        .filter(|id| *id != flag.track_id && !merged_away.contains(id) && catalog.track_index(*id).is_some())
+        .collect()
+}
+
+/// Whether `flag` is a relation-only proposal whose proposed relations all target `target`
+/// (settled on the server when `target` is merged into `flag.track_id`).
+pub fn is_relation_only_for(flag: &Flag, target: Uuid) -> bool {
+    if flag.kind != "proposal" {
+        return false;
+    }
+    let fields = flag.related.get("fields").and_then(|f| f.as_array());
+    if fields.is_none_or(|f| f.len() != 1 || f[0].as_str() != Some("relations")) {
+        return false;
+    }
+    let Some(rels) = flag.related.get("relations").and_then(|r| r.as_array()) else {
+        return false;
+    };
+    !rels.is_empty()
+        && rels
+            .iter()
+            .all(|r| r.get("track_id").and_then(|t| t.as_str()).and_then(|s| s.parse::<Uuid>().ok()) == Some(target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn flag(kind: &str, track_id: Uuid, related: serde_json::Value) -> Flag {
+        Flag {
+            id: Uuid::from_u128(99),
+            kind: kind.into(),
+            track_id,
+            track_title: String::new(),
+            track_artist: String::new(),
+            imported_from: None,
+            related,
+            related_tracks: json!([]),
+            related_artists: json!([]),
+        }
+    }
+
+    #[test]
+    fn relation_only_proposal_matches_target() {
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let alt = flag("proposal", a, json!({
+            "fields": ["relations"],
+            "relations": [{ "kind": "alternate", "track_id": b }]
+        }));
+        assert!(is_relation_only_for(&alt, b));
+        assert!(!is_relation_only_for(&alt, c));
+
+        let mixed = flag("proposal", a, json!({
+            "fields": ["title", "relations"],
+            "relations": [{ "kind": "alternate", "track_id": b }]
+        }));
+        assert!(!is_relation_only_for(&mixed, b));
+
+        let multi = flag("proposal", a, json!({
+            "fields": ["relations"],
+            "relations": [
+                { "kind": "alternate", "track_id": b },
+                { "kind": "alternate", "track_id": c }
+            ]
+        }));
+        assert!(!is_relation_only_for(&multi, b));
     }
 }

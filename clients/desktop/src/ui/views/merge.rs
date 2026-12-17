@@ -487,7 +487,7 @@ fn can_share(shell: &Shell) -> bool {
 
 /// Where comparing starts (when the other side isn't playing): the middle of the
 /// shorter, the same for both sides (see `Action::Warm`).
-fn middle(catalog: &Catalog, a: Uuid, b: Uuid) -> Duration {
+pub(super) fn middle(catalog: &Catalog, a: Uuid, b: Uuid) -> Duration {
     let length = |id: Uuid| catalog.track_index(id).and_then(|i| catalog.track_at(i).duration_ms()).map(|ms| Duration::from_millis(ms.max(0) as u64));
     let shorter = match (length(a), length(b)) {
         (Some(x), Some(y)) => x.min(y),
@@ -501,7 +501,7 @@ fn middle(catalog: &Catalog, a: Uuid, b: Uuid) -> Duration {
 /// Plays one side, for comparing: from where the other side is when that one's playing
 /// (switching sides hears the same moment of both), else from the middle (where the
 /// song is, rather than an intro). Playing again the side that plays pauses it.
-fn play(shell: &mut Shell, catalog: &Catalog, player: &PlayerView, track: Uuid, other: Uuid) {
+pub(super) fn play(shell: &mut Shell, catalog: &Catalog, player: &PlayerView, track: Uuid, other: Uuid) {
     let (Some(index), Some(other_index)) = (catalog.track_index(track), catalog.track_index(other)) else { return };
     let playing = playing_track(player);
     if playing == Some(track) {

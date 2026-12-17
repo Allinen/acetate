@@ -736,6 +736,38 @@ async fn settle_pair(
     Ok(changed)
 }
 
+/// Settles open relation-only proposals on `into` whose relations all target `from`, e.g.
+/// after `from` is merged into `into` (so an "alternate version" proposal for `from`
+/// doesn't remain open after the user chose to merge them instead).
+pub async fn settle_relation_proposals(
+    conn: &mut PgConnection,
+    into: Uuid,
+    from: Uuid,
+    resolution: &str,
+) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        r#"
+        UPDATE review_flags
+        SET resolved_at = now(), resolved_by = current_app_user(), resolution = $3
+        WHERE track_id = $1
+          AND kind = 'proposal'
+          AND resolved_at IS NULL
+          AND related -> 'fields' = '["relations"]'::jsonb
+          AND jsonb_array_length(related -> 'relations') > 0
+          AND NOT EXISTS (
+              SELECT 1 FROM jsonb_array_elements(related -> 'relations') AS elem
+              WHERE elem ->> 'track_id' <> $2::text
+          )
+        RETURNING id
+        "#,
+    )
+    .bind(into)
+    .bind(from.to_string())
+    .bind(resolution)
+    .fetch_all(&mut *conn)
+    .await
+}
+
 /// A kind of flag, as `GET /api/vocab` lists them.
 #[derive(Debug, Serialize)]
 pub struct Kind {

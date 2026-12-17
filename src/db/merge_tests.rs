@@ -667,3 +667,53 @@ async fn a_duplicate_can_take_a_previous_file_as_its_own(_: PgPoolOptions, conne
     assert!(db::access::get(&mut tx, restricted).await?.unwrap().restricted);
     Ok(())
 }
+
+#[sqlx::test]
+async fn merging_settles_relation_only_proposals_for_merged_track(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let mut tx = db::begin(&lib.owner, None).await?;
+    let (d, _) = make_track(&mut tx, "Song V (alt)", &[lib.both], None).await?;
+
+    let proposal = |key: &str, status: Option<&str>, target: Uuid| db::review::Proposal {
+        key: key.into(),
+        agent: "audioprint".into(),
+        job_id: None,
+        base_revision_id: None,
+        patch: None,
+        new_variant: None,
+        status: status.map(String::from),
+        sources: Vec::new(),
+        remove_sources: Vec::new(),
+        covers: Vec::new(),
+        albums: Vec::new(),
+        single: false,
+        relations: vec![Relation { kind: "alternate".into(), track_id: target }],
+        evidence: Vec::new(),
+    };
+    assert!(db::review::propose(&mut tx, lib.v, &proposal("audio_rel:alternate:d", None, d)).await?);
+    assert!(db::review::propose(&mut tx, lib.v, &proposal("audio_rel:alternate:o", None, lib.o)).await?);
+    assert!(db::review::propose(&mut tx, lib.v, &proposal("mixed:d", Some("unreleased"), d)).await?);
+    tx.commit().await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
+    db::revisions::merge_tracks(&mut tx, lib.v, d, &MergePicks::default(), None, None, "").await?;
+    tx.commit().await?;
+
+    let mut tx = db::begin(&lib.owner, None).await?;
+    let open_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT related ->> 'key' FROM review_flags WHERE track_id = $1 AND kind = 'proposal' AND resolved_at IS NULL ORDER BY 1",
+    )
+    .bind(lib.v)
+    .fetch_all(&mut *tx)
+    .await?;
+    assert_eq!(open_keys, vec!["audio_rel:alternate:o", "mixed:d"]);
+
+    let resolution: String = sqlx::query_scalar(
+        "SELECT resolution FROM review_flags WHERE track_id = $1 AND kind = 'proposal' AND related ->> 'key' = 'audio_rel:alternate:d'",
+    )
+    .bind(lib.v)
+    .fetch_one(&mut *tx)
+    .await?;
+    assert_eq!(resolution, format!("merged into {}", lib.v));
+    Ok(())
+}

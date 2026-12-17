@@ -440,7 +440,11 @@ impl Review {
 
     fn select(&mut self, catalog: &Catalog, at: usize) {
         let Some(entry) = self.entries.get(at) else { return };
-        self.selected = Some(catalog.track_at(entry.track).id());
+        let next = catalog.track_at(entry.track).id();
+        if self.selected != Some(next) {
+            self.proposals.release_warm();
+        }
+        self.selected = Some(next);
         self.selected_at = at;
         self.scroll_to_selected = true;
         self.focus_first = true;
@@ -521,28 +525,55 @@ impl Review {
             .collect()
     }
 
-    /// Opens the merge view with the first duplicate of the selected track not judged
-    /// yet: this one on the left (kept), the other on the right (merged into it; `s`
-    /// swaps). Kept, so a track with several duplicates stays in the list and the next
-    /// one can be merged into it too.
-    fn open_merge(&mut self, shell: &Shell, catalog: &Catalog) {
-        let Some(id) = self.selected else { return };
-        let other = shell
+    /// First unjudged duplicate target on `id`, if any.
+    fn duplicate_target(&self, shell: &Shell, catalog: &Catalog, id: Uuid) -> Option<Uuid> {
+        shell
             .flags
             .list
             .iter()
             .filter(|f| f.track_id == id && f.kind == "possible_duplicate")
             .flat_map(|f| self.duplicates(f, catalog))
-            .find(|other| !self.not_same.contains(&(id, *other)));
+            .find(|other| !self.not_same.contains(&(id, *other)))
+    }
+
+    /// First alternate-version proposal target on `id`, if any.
+    fn alternate_target(&self, shell: &Shell, catalog: &Catalog, id: Uuid) -> Option<Uuid> {
+        shell
+            .flags
+            .list
+            .iter()
+            .filter(|f| f.track_id == id && f.kind == "proposal")
+            .flat_map(|f| super::review_proposal::alternate_targets(f, catalog, &self.merged_away))
+            .next()
+    }
+
+    /// Opens the merge view with the first duplicate of the selected track not judged
+    /// yet (or, if none, the first alternate-version proposal target): this one on the
+    /// left (kept), the other on the right (merged into it; `s` swaps). Kept, so a track
+    /// with several duplicates stays in the list and the next one can be merged into it too.
+    fn open_merge(&mut self, shell: &Shell, catalog: &Catalog) {
+        let Some(id) = self.selected else { return };
+        let other = self.duplicate_target(shell, catalog, id).or_else(|| self.alternate_target(shell, catalog, id));
         match other {
-            Some(other) => self.merge = Some(MergeView::new(id, other)),
-            None => self.notice = Some("No possible duplicate to compare here.".into()),
+            Some(other) => {
+                self.proposals.hand_off_warm();
+                self.merge = Some(MergeView::new(id, other));
+            }
+            None => self.notice = Some("No possible duplicate or alternate version to compare here.".into()),
         }
     }
 
     /// `track` and `other` aren't the same song: a duplicate flag on `track` is settled
     /// once every track it names has been judged so.
     fn judged_not_same(&mut self, shell: &mut Shell, catalog: &Catalog, track: Uuid, other: Uuid) {
+        let has_dupe = shell
+            .flags
+            .list
+            .iter()
+            .any(|f| f.track_id == track && f.kind == "possible_duplicate" && self.duplicates(f, catalog).contains(&other));
+        if !has_dupe {
+            return;
+        }
         self.not_same.insert((track, other));
         let settled: Vec<Uuid> = shell
             .flags
@@ -658,10 +689,17 @@ impl Review {
             self.mark_done(shell, catalog, id, "done", false);
         } else if key(Key::B) && self.only.is_some() && !self.entries.is_empty() {
             self.open_bulk(shell, catalog);
+        } else if shift(Key::Space)
+            && let Some(id) = self.selected
+            && let Some(other) = self.alternate_target(shell, catalog, id)
+        {
+            super::merge::play(shell, catalog, player, other, id);
         } else if key(Key::Space)
             && let Some(id) = self.selected
         {
-            if playing_track(player) == Some(id) {
+            if let Some(other) = self.alternate_target(shell, catalog, id) {
+                super::merge::play(shell, catalog, player, id, other);
+            } else if playing_track(player) == Some(id) {
                 shell.act(Action::TogglePause);
             } else if let Some(index) = catalog.track_index(id) {
                 shell.act(Action::Play { tracks: vec![index], start: 0 });
@@ -806,6 +844,8 @@ impl Review {
                 ui.label(RichText::new(format!("File: {}", file_name(path))).color(P.text));
                 ui.label(RichText::new(format!("in {}", folder(path))).color(P.faint).small());
             }
+            let alt_shortcut = self.alternate_target(shell, catalog, id);
+            let merge_alt_shortcut = if self.duplicate_target(shell, catalog, id).is_none() { alt_shortcut } else { None };
             for f in &flags {
                 let mut line = vocab.review_kind_name(&f.kind).to_string();
                 if !f.note().is_empty() {
@@ -817,9 +857,26 @@ impl Review {
                 ui.label(RichText::new(line).color(P.muted));
                 related(ui, shell, f);
                 if f.kind == "proposal"
-                    && let Some(notice) = self.proposals.show(ui, shell, f, detail.as_deref())
+                    && let Some(outcome) = self.proposals.show(
+                        ui,
+                        shell,
+                        catalog,
+                        player,
+                        f,
+                        detail.as_deref(),
+                        &self.merged_away,
+                        alt_shortcut,
+                        merge_alt_shortcut,
+                        self.merge.is_none(),
+                    )
                 {
-                    self.notice = Some(notice);
+                    match outcome {
+                        super::review_proposal::ProposalOutcome::Notice(notice) => self.notice = Some(notice),
+                        super::review_proposal::ProposalOutcome::Merge(left, right) => {
+                            self.proposals.hand_off_warm();
+                            self.merge = Some(MergeView::new(left, right));
+                        }
+                    }
                 }
                 if f.kind == "lost_song_found"
                     && let Some(notice) = self.lost_found.show(ui, shell, catalog, f)
@@ -889,6 +946,7 @@ impl Review {
                             if multi { format!("Compare “{other_title}”…{key}") } else { format!("Compare and merge…{key}") }
                         };
                         if ui.add_enabled(!judged, egui::Button::new(text).small()).clicked() {
+                            self.proposals.hand_off_warm();
                             self.merge = Some(MergeView::new(id, other));
                         }
                     }
@@ -903,6 +961,16 @@ impl Review {
                     Some(Outcome::Merged { kept, gone }) => {
                         self.merge = None;
                         self.merged_away.insert(gone);
+                        let settled_proposals: Vec<Uuid> = shell
+                            .flags
+                            .list
+                            .iter()
+                            .filter(|f| f.track_id == kept && super::review_proposal::is_relation_only_for(f, gone))
+                            .map(|f| f.id)
+                            .collect();
+                        if !settled_proposals.is_empty() {
+                            shell.flags.take_out(&settled_proposals);
+                        }
                         self.done += 1;
                         self.notice = Some(if kept == id {
                             "Merged into this track. Undo is on its page.".into()
