@@ -309,9 +309,17 @@ fn summarize_distinguishes_verdicts() {
     let cut = slice(&a, 0.0, 25.0);
     assert_eq!(crate::summarize(&run(&a, &cut)).verdict, "same_master_partial");
 
-    // Different master (bass boost).
+    // Different master (full coverage, bass boost).
     let boosted = low_shelf(&a, 6.0, 150.0);
-    assert_eq!(crate::summarize(&run(&a, &boosted)).verdict, "different_master");
+    let dm = crate::summarize(&run(&a, &boosted));
+    assert_eq!(dm.verdict, "different_master");
+    assert!(dm.is_duplicate_candidate());
+
+    // Different version (partial coverage + bass boost): not a duplicate candidate.
+    let partial_boosted = cat(&[&slice(&boosted, 0.0, 22.0), &music(9, 18.0)]);
+    let dv = crate::summarize(&run(&a, &partial_boosted));
+    assert_eq!(dv.verdict, "different_version");
+    assert!(!dv.is_duplicate_candidate());
 
     // Transformed (nightcore).
     let nc = speed_up(&a, 1.25);

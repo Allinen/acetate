@@ -877,7 +877,8 @@ fn median(mut v: Vec<f64>) -> f64 {
 /// Concise verdict distilled from a [`Report`] for duplicate review flags and bulk merge.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AudioSummary {
-    /// One of: `"identical"`, `"same_master_partial"`, `"different_master"`, `"transformed"`, `"different"`.
+    /// One of: `"identical"`, `"same_master_partial"`, `"different_master"`, `"different_version"`,
+    /// `"transformed"`, `"different"`.
     pub verdict: String,
     /// Short human-readable description for the Review UI.
     pub summary: String,
@@ -996,13 +997,26 @@ pub fn summarize(report: &Report) -> AudioSummary {
         })
         .unwrap_or_else(|| "differs".into());
 
-    AudioSummary {
-        verdict: "different_master".into(),
-        summary: format!("different master ({note})"),
-        matched_a: round(matched_a, 2),
-        matched_b: round(matched_b, 2),
-        level_b_vs_a_db: report.level_b_vs_a_db,
-        offset_s,
+    if full_coverage {
+        AudioSummary {
+            verdict: "different_master".into(),
+            summary: format!("different master ({note})"),
+            matched_a: round(matched_a, 2),
+            matched_b: round(matched_b, 2),
+            level_b_vs_a_db: report.level_b_vs_a_db,
+            offset_s,
+        }
+    } else {
+        let a_pct = (matched_a * 100.0).round() as u32;
+        let b_pct = (matched_b * 100.0).round() as u32;
+        AudioSummary {
+            verdict: "different_version".into(),
+            summary: format!("different version ({a_pct}% / {b_pct}%, {note})"),
+            matched_a: round(matched_a, 2),
+            matched_b: round(matched_b, 2),
+            level_b_vs_a_db: report.level_b_vs_a_db,
+            offset_s,
+        }
     }
 }
 
