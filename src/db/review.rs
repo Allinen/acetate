@@ -3,8 +3,9 @@
 //! changed automatically; resolving a flag just records that someone looked (and what
 //! they did).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use acetate_audioprint::constellation::{self, MAX_HASH_REPEATS};
 use acetate_audioprint::{AudioSummary, Print};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,29 @@ pub async fn flag_same_song(
 
 /// Whether `(a, b)` is already covered by any `possible_duplicate` flag (open or resolved)
 /// in either direction. Resolved flags suppress re-flagging pairs a person already judged.
+/// Returns all canonical `(min(a, b), max(a, b))` track pairs already linked by any
+/// `possible_duplicate` flag (open or resolved). Caller must be inside `db::as_system`.
+pub async fn existing_duplicate_pairs(conn: &mut PgConnection) -> sqlx::Result<HashSet<(Uuid, Uuid)>> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"
+        SELECT rf.track_id, elem
+        FROM review_flags rf,
+             jsonb_array_elements_text(rf.related -> 'tracks') AS elem
+        WHERE rf.kind = 'possible_duplicate'
+          AND jsonb_typeof(rf.related -> 'tracks') = 'array'
+        "#,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut pairs = HashSet::with_capacity(rows.len());
+    for (a, b_str) in rows {
+        if let Ok(b) = Uuid::parse_str(&b_str) {
+            pairs.insert(if a < b { (a, b) } else { (b, a) });
+        }
+    }
+    Ok(pairs)
+}
+
 async fn pair_already_flagged(conn: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         r#"
@@ -180,18 +204,33 @@ pub async fn find_audio_duplicate_candidates(
     Ok(to_check)
 }
 
-/// Stage 2 CPU/disk comparison for `flag_audio_duplicates`: compares `print` against each
-/// candidate's stored print without holding a DB connection.
+/// Stages 2 & 3 for `flag_audio_duplicates`: filters candidates with full unthinned `.pdh`
+/// constellation scoring (`PDH_MIN_SCORE`), then verifies survivors with identity-only
+/// `acetate_audioprint::compare_unchanged` without holding a DB connection.
 pub async fn compare_audio_duplicate_candidates(
     store: &BlobStore,
     print: &Print,
+    query_pdh: Option<&[(i32, i32)]>,
     to_check: Vec<(Uuid, String)>,
 ) -> anyhow::Result<(Vec<Uuid>, serde_json::Map<String, serde_json::Value>)> {
+    let capped_query_pdh = query_pdh.map(|h| constellation::cap_repeats(h, MAX_HASH_REPEATS));
     let mut summaries_by_sha: HashMap<String, Option<AudioSummary>> = HashMap::new();
     for (_, other_sha) in &to_check {
         if summaries_by_sha.contains_key(other_sha) {
             continue;
         }
+        // Stage 2: fast full-density .pdh constellation check (falls back to Stage 3 if missing).
+        if let Some(ref q_pdh) = capped_query_pdh
+            && let Some(pdh_bytes) = store.read_pdh(other_sha).await?
+            && let Ok(other_pdh) = constellation::deserialize_hashes(&pdh_bytes)
+        {
+            let (score, _) = constellation::score_pair(q_pdh, &other_pdh);
+            if score < super::prints::PDH_MIN_SCORE {
+                summaries_by_sha.insert(other_sha.clone(), None);
+                continue;
+            }
+        }
+        // Stage 3: identity-only APRT verification.
         let Some(bytes) = store.read_print(other_sha).await? else {
             summaries_by_sha.insert(other_sha.clone(), None);
             continue;
@@ -202,7 +241,7 @@ pub async fn compare_audio_duplicate_candidates(
         };
         let a = print.clone();
         let summary = tokio::task::spawn_blocking(move || {
-            let report = acetate_audioprint::compare(&a, &other_print);
+            let report = acetate_audioprint::compare_unchanged(&a, &other_print);
             acetate_audioprint::summarize(&report)
         })
         .await?;
@@ -246,7 +285,7 @@ pub async fn insert_audio_duplicate_flag(
     Ok(true)
 }
 
-/// Runs Stage 1 + Stage 2 audio duplicate detection on `conn`.
+/// Runs Stage 1 + Stage 2 (`.pdh`) + Stage 3 (`APRT`) audio duplicate detection on `conn`.
 /// Caller must already be inside `db::as_system`.
 pub async fn flag_audio_duplicates(
     conn: &mut PgConnection,
@@ -254,6 +293,7 @@ pub async fn flag_audio_duplicates(
     track_id: Uuid,
     sha256: &str,
     print: &Print,
+    query_pdh: Option<&[(i32, i32)]>,
     coarse_hashes: &[(i32, i32)],
     except: &[Uuid],
 ) -> anyhow::Result<bool> {
@@ -261,7 +301,7 @@ pub async fn flag_audio_duplicates(
     if to_check.is_empty() {
         return Ok(false);
     }
-    let (matched_tracks, audio_map) = compare_audio_duplicate_candidates(store, print, to_check).await?;
+    let (matched_tracks, audio_map) = compare_audio_duplicate_candidates(store, print, query_pdh, to_check).await?;
     insert_audio_duplicate_flag(conn, track_id, matched_tracks, audio_map).await
 }
 

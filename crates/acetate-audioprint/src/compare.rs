@@ -388,6 +388,17 @@ pub struct Stretch {
 }
 
 pub fn compare(a: &Print, b: &Print) -> Report {
+    compare_inner(a, b, true)
+}
+
+/// Like [`compare`], but only searches the unchanged (identity) alignment, skipping pitch and
+/// speed transforms. Used for verifying constellation-hash duplicate candidates where
+/// transformed recordings cannot match anyway.
+pub fn compare_unchanged(a: &Print, b: &Print) -> Report {
+    compare_inner(a, b, false)
+}
+
+fn compare_inner(a: &Print, b: &Print, search_transforms: bool) -> Report {
     let n = a.info.chroma_frames.max(1);
     let m = b.info.chroma_frames.max(1);
     let mut step = BASE_STEP;
@@ -401,39 +412,45 @@ pub fn compare(a: &Print, b: &Print) -> Report {
     let a_raw = search_frames(a, step);
     let b_raw = search_frames(b, step);
     let a_frames = Frames::from(a_raw.iter().copied());
-    let mut all = transforms();
+    let mut all = if search_transforms {
+        transforms()
+    } else {
+        vec![Transform { family: Family::Identity, speed: 1.0, shift: 0.0 }]
+    };
     let mut runs = Vec::new();
     for (ti, &t) in all.iter().enumerate() {
         diagonal_runs(&a_frames, &transformed(&b_raw, t), ti, smooth, min_len, &mut runs);
     }
 
     let shorter_s = a.info.sound_s.min(b.info.sound_s);
-    // The speed grid is 1% apart, which over a few minutes drifts a second or more off the
-    // diagonal; the best speed is searched again at 0.1% around it.
-    let mut totals = vec![0f32; all.len()];
-    for r in &runs {
-        totals[r.transform] += run_score(r, &all[r.transform]);
-    }
-    let best_speed = (0..all.len())
-        .filter(|&i| matches!(all[i].family, Family::Speed | Family::SpeedAndPitch))
-        .max_by(|&x, &y| totals[x].total_cmp(&totals[y]))
-        .filter(|&i| totals[i] > 0.0 && totals[i] >= totals[0] * 0.5);
-    if let Some(best) = best_speed {
-        let t = all[best];
-        for k in -10..=10 {
-            let speed = t.speed + k as f64 / 1000.0;
-            // A speed that drifts under 1.5 s over the recording is the unchanged match's: a
-            // transcode's stream can read 0.1% fast, and a "speed x1.001" would cost it its
-            // precise verdict.
-            if k == 0 || k % 10 == 0 || (speed - 1.0).abs() * shorter_s < 1.5 {
-                continue;
+    if search_transforms {
+        // The speed grid is 1% apart, which over a few minutes drifts a second or more off the
+        // diagonal; the best speed is searched again at 0.1% around it.
+        let mut totals = vec![0f32; all.len()];
+        for r in &runs {
+            totals[r.transform] += run_score(r, &all[r.transform]);
+        }
+        let best_speed = (0..all.len())
+            .filter(|&i| matches!(all[i].family, Family::Speed | Family::SpeedAndPitch))
+            .max_by(|&x, &y| totals[x].total_cmp(&totals[y]))
+            .filter(|&i| totals[i] > 0.0 && totals[i] >= totals[0] * 0.5);
+        if let Some(best) = best_speed {
+            let t = all[best];
+            for k in -10..=10 {
+                let speed = t.speed + k as f64 / 1000.0;
+                // A speed that drifts under 1.5 s over the recording is the unchanged match's: a
+                // transcode's stream can read 0.1% fast, and a "speed x1.001" would cost it its
+                // precise verdict.
+                if k == 0 || k % 10 == 0 || (speed - 1.0).abs() * shorter_s < 1.5 {
+                    continue;
+                }
+                let refined = match t.family {
+                    Family::SpeedAndPitch => Transform::tied(speed),
+                    _ => Transform { family: Family::Speed, speed, shift: 0.0 },
+                };
+                all.push(refined);
+                diagonal_runs(&a_frames, &transformed(&b_raw, refined), all.len() - 1, smooth, min_len, &mut runs);
             }
-            let refined = match t.family {
-                Family::SpeedAndPitch => Transform::tied(speed),
-                _ => Transform { family: Family::Speed, speed, shift: 0.0 },
-            };
-            all.push(refined);
-            diagonal_runs(&a_frames, &transformed(&b_raw, refined), all.len() - 1, smooth, min_len, &mut runs);
         }
     }
 

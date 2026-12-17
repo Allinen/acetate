@@ -120,6 +120,10 @@ impl Progress {
     pub fn set_done(&self, done: u64) {
         self.done.store(done, Relaxed);
     }
+
+    pub fn inc(&self) {
+        self.done.fetch_add(1, Relaxed);
+    }
 }
 
 /// What a run's checks share.

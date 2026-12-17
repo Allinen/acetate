@@ -797,7 +797,12 @@ pub async fn print_and_flag_duplicates(
         found
     };
     if !to_check.is_empty() {
-        let (matched, audio_map) = db::review::compare_audio_duplicate_candidates(store, &print, to_check).await?;
+        let query_pdh = store
+            .read_pdh(sha256)
+            .await?
+            .and_then(|b| acetate_audioprint::constellation::deserialize_hashes(&b).ok());
+        let (matched, audio_map) =
+            db::review::compare_audio_duplicate_candidates(store, &print, query_pdh.as_deref(), to_check).await?;
         if !matched.is_empty() {
             let mut tx = db::begin(pool, None).await?;
             let system = db::as_system(&mut tx).await?;
@@ -861,18 +866,27 @@ pub async fn flag_possible_duplicates(
     };
 
     let cached = match (store.read_print(&sha256).await?, db::prints::stored_coarse_hashes(conn, &sha256).await?) {
-        (Some(bytes), Some(coarse)) => acetate_audioprint::Print::from_bytes(&bytes).ok().map(|p| (p, coarse)),
+        (Some(bytes), Some(coarse)) => {
+            let pdh = store
+                .read_pdh(&sha256)
+                .await?
+                .and_then(|b| acetate_audioprint::constellation::deserialize_hashes(&b).ok());
+            acetate_audioprint::Print::from_bytes(&bytes).ok().map(|p| (p, pdh, coarse))
+        }
         _ => None,
     };
-    let (print, coarse) = match cached {
-        Some(pair) => pair,
+    let (print, query_pdh, coarse) = match cached {
+        Some(triple) => triple,
         None => {
             let Some((_, path)) = store.find(&sha256).await else {
                 system.end(conn).await?;
                 return Ok(());
             };
             match tokio::task::spawn_blocking(move || acetate_audioprint::print_and_hash_file(&path)).await? {
-                Ok((print, full)) => (print, acetate_audioprint::constellation::thin_coarse(&full)),
+                Ok((print, full)) => {
+                    let coarse = acetate_audioprint::constellation::thin_coarse(&full);
+                    (print, Some(full), coarse)
+                }
                 Err(err) => {
                     tracing::warn!("audioprint skipped for {sha256}: {err}");
                     system.end(conn).await?;
@@ -881,7 +895,8 @@ pub async fn flag_possible_duplicates(
             }
         }
     };
-    db::review::flag_audio_duplicates(conn, store, track_id, &sha256, &print, &coarse, same_song_as).await?;
+    db::review::flag_audio_duplicates(conn, store, track_id, &sha256, &print, query_pdh.as_deref(), &coarse, same_song_as)
+        .await?;
     system.end(conn).await?;
     Ok(())
 }

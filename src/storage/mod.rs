@@ -222,6 +222,27 @@ impl BlobStore {
         Ok(Some(tokio::fs::read(&path).await.with_context(|| format!("reading print {}", path.display()))?))
     }
 
+    /// Where an audio print's `.pdh` constellation hash sidecar is stored on disk, if present.
+    pub async fn find_pdh(&self, sha256: &str) -> Option<(String, PathBuf)> {
+        let rel = blob_relative_path(sha256)?;
+        let rel_pdh = format!("{}.pdh", rel.display());
+        for volume in &self.volumes {
+            let path = volume.prints_dir.join(&rel_pdh);
+            if tokio::fs::try_exists(&path).await.unwrap_or(false) {
+                return Some((volume.name.clone(), path));
+            }
+        }
+        None
+    }
+
+    /// Reads a stored `.pdh` constellation hash sidecar's raw bytes, or `None` if not stored yet.
+    pub async fn read_pdh(&self, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let Some((_, path)) = self.find_pdh(sha256).await else {
+            return Ok(None);
+        };
+        Ok(Some(tokio::fs::read(&path).await.with_context(|| format!("reading pdh {}", path.display()))?))
+    }
+
     /// Atomically writes both the `APRT` print and `.pdh` constellation hash sidecar onto
     /// `volume` (falling back to the default volume if `volume` is unknown).
     pub async fn write_print(

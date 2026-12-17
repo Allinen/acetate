@@ -9,6 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use acetate_audioprint::constellation::{self, MAX_HASH_REPEATS, PROFILE as CONSTELLATION_PROFILE};
 use acetate_audioprint::{FORMAT as PRINT_FORMAT, Print};
+use futures_util::TryStreamExt;
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::{Semaphore, watch};
 use uuid::Uuid;
@@ -47,12 +48,15 @@ impl Drop for InFlightGuard {
 }
 
 /// Minimum aligned coarse-hash hits (`K = 16`) required for a candidate to enter Stage 2
-/// (`acetate_audioprint::compare`).
+/// (`.pdh` full constellation scoring).
 pub const PREPASS_MIN_SCORE: usize = 3;
 /// Keep candidates scoring at least this fraction of the top candidate's coarse score.
 pub const PREPASS_MIN_RATIO: f64 = 0.35;
 /// Hard cap on Stage 2 candidates per query file.
 pub const PREPASS_MAX_CANDIDATES: usize = 25;
+/// Minimum aligned unthinned `.pdh` constellation hits required for a Stage 2 candidate to
+/// enter Stage 3 (`acetate_audioprint::compare_unchanged`).
+pub const PDH_MIN_SCORE: usize = 15;
 
 #[derive(Debug, Clone)]
 pub struct CandidateMatch {
@@ -282,23 +286,46 @@ pub async fn stats(conn: &mut PgConnection) -> sqlx::Result<PrintStats> {
     Ok(PrintStats { printed, total })
 }
 
-/// All current unmerged tracks that have a current audio print: `(track_id, sha256)`.
+/// All current unmerged tracks that have a current audio print: `(track_id, print_id, sha256)`.
 /// Caller must be inside `db::as_system`.
-pub async fn printed_active_tracks(conn: &mut PgConnection) -> sqlx::Result<Vec<(Uuid, String)>> {
+pub async fn printed_active_prints(conn: &mut PgConnection) -> sqlx::Result<Vec<(Uuid, i64, String)>> {
     sqlx::query_as(
         r#"
-        SELECT t.id, f.sha256
+        SELECT t.id, p.id, f.sha256
         FROM tracks t
         JOIN files f ON f.id = t.file_id
         JOIN audio_prints p ON p.sha256 = f.sha256 AND p.format = $1 AND p.pd_profile = $2
         WHERE t.merged_into IS NULL AND f.purged_at IS NULL
-        ORDER BY t.id
+        ORDER BY p.id, t.id
         "#,
     )
     .bind(PRINT_FORMAT as i32)
     .bind(CONSTELLATION_PROFILE)
     .fetch_all(&mut *conn)
     .await
+}
+
+/// Streams `audio_print_hashes` once to build an in-memory forward list and inverted index
+/// for the active prints mapped in `pid_to_idx` (`0..count`).
+/// Caller must be inside `db::as_system`.
+pub async fn load_coarse_index(
+    conn: &mut PgConnection,
+    pid_to_idx: &HashMap<i64, u32>,
+    count: usize,
+) -> sqlx::Result<(Vec<Vec<(i32, i32)>>, HashMap<i32, Vec<(u32, i32)>>)> {
+    let mut by_idx: Vec<Vec<(i32, i32)>> = vec![Vec::new(); count];
+    let mut postings: HashMap<i32, Vec<(u32, i32)>> = HashMap::new();
+    let mut stream = sqlx::query_as::<_, (i32, i64, i32)>(
+        "SELECT hash, print_id, offset_frame FROM audio_print_hashes",
+    )
+    .fetch(&mut *conn);
+    while let Some((hash, print_id, offset_frame)) = stream.try_next().await? {
+        if let Some(&idx) = pid_to_idx.get(&print_id) {
+            by_idx[idx as usize].push((hash, offset_frame));
+            postings.entry(hash).or_default().push((idx, offset_frame));
+        }
+    }
+    Ok((by_idx, postings))
 }
 
 /// Active unmerged track IDs currently using any of `sha256s` (excluding `exclude_track`).

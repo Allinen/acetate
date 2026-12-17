@@ -318,3 +318,18 @@ fn summarize_distinguishes_verdicts() {
     assert_eq!(crate::summarize(&run(&a, &nc)).verdict, "transformed");
 }
 
+#[test]
+fn compare_unchanged_matches_identity_and_skips_transforms() {
+    let a = music(1, 40.0);
+    let pa = print_samples(&a);
+
+    let padded = print_samples(&cat(&[&silence(3.0), &a]));
+    let s_full = crate::summarize(&compare(&pa, &padded));
+    let s_unch = crate::summarize(&crate::compare_unchanged(&pa, &padded));
+    assert_eq!(s_full, s_unch);
+    assert_eq!(s_unch.verdict, "identical");
+
+    let nc = print_samples(&speed_up(&a, 1.25));
+    assert_eq!(crate::summarize(&crate::compare_unchanged(&pa, &nc)).verdict, "different");
+}
+

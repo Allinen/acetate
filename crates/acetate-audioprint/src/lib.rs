@@ -8,7 +8,7 @@ pub mod print;
 
 use std::path::Path;
 
-pub use compare::{AudioSummary, Report, compare, summarize};
+pub use compare::{AudioSummary, Report, compare, compare_unchanged, summarize};
 pub use constellation::{ConstellationHasher, PROFILE as CONSTELLATION_PROFILE};
 pub use print::{FORMAT, Print, Printer};
 
