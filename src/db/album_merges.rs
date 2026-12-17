@@ -861,38 +861,15 @@ pub fn pair_tracklists(a: &[Listed], b: &[Listed]) -> Vec<(Uuid, Uuid)> {
     pairs
 }
 
-/// Merges each pair (the first track into the second), the second keeping everything of
-/// its own but the file: the better of the two files stays (see `better_file`), the other
-/// becomes a previous file. Returns how many were merged.
+/// Merges each pair (the first track into the second), choosing fields and file with
+/// `revisions::suggest_merge_picks`; the other file becomes a previous file. Returns how
+/// many were merged.
 pub async fn merge_pairs(conn: &mut PgConnection, pairs: &[(Uuid, Uuid)], reason: &str) -> anyhow::Result<usize> {
     for &(from, into) in pairs {
-        let picks = revisions::MergePicks { file: better_file(conn, into, from).await?, ..Default::default() };
+        let picks = revisions::suggest_merge_picks(conn, into, from).await?;
         revisions::merge_tracks(conn, into, from, &picks, None, None, reason).await?;
     }
     Ok(pairs.len())
-}
-
-/// Which track's file is better, `left`'s or `right`'s: lossless first, then sample rate
-/// and bit depth, then bitrate, then size (as the merge view suggests it). Left if equal.
-async fn better_file(conn: &mut PgConnection, left: Uuid, right: Uuid) -> anyhow::Result<revisions::Side> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT t.id AS "track_id!", f.codec, f.sample_rate, f.bit_depth, f.bitrate, f.size_bytes
-        FROM tracks t JOIN files f ON f.id = t.file_id
-        WHERE t.id = ANY($1)
-        "#,
-        &[left, right][..]
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let quality = |track: Uuid| {
-        rows.iter().find(|r| r.track_id == track).map(|f| {
-            let codec = f.codec.as_deref().unwrap_or("").to_lowercase();
-            let lossless = matches!(codec.as_str(), "flac" | "alac" | "wav" | "aiff" | "ape" | "wavpack") || codec.starts_with("pcm");
-            (lossless, f.sample_rate.unwrap_or(0), f.bit_depth.unwrap_or(0), f.bitrate.unwrap_or(0), f.size_bytes)
-        })
-    };
-    Ok(if quality(right) > quality(left) { revisions::Side::Right } else { revisions::Side::Left })
 }
 
 #[cfg(test)]

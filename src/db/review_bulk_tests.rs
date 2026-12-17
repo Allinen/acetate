@@ -281,3 +281,90 @@ async fn bulk_merge_uses_audio_verdict_regardless_of_title(_: PgPoolOptions, con
     assert_eq!(skipped.different, 1);
     Ok(())
 }
+
+#[sqlx::test]
+async fn bulk_merge_picks_smarter_metadata_fields(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    // The smaller UUID is kept; give the merged track richer metadata on every field
+    // (except keeping an older date on kept to test mixed-side picks).
+    let (kept_id, merged_id) = if lib.v < lib.o { (lib.v, lib.o) } else { (lib.o, lib.v) };
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let kept_var: Uuid = sqlx::query_scalar("SELECT primary_variant_id FROM tracks WHERE id = $1").bind(kept_id).fetch_one(&mut *tx).await?;
+    let merged_var: Uuid = sqlx::query_scalar("SELECT primary_variant_id FROM tracks WHERE id = $1").bind(merged_id).fetch_one(&mut *tx).await?;
+    db::revisions::write_internal(
+        &mut tx,
+        kept_id,
+        kept_var,
+        None,
+        &crate::model::TrackMetadata {
+            title: "Short".into(),
+            release_date: Some("2021".into()),
+            genres: vec!["Pop".into()],
+            comment: Some("ok".into()),
+            credits: vec![crate::model::Credit { artist_id: lib.both, role: "primary".into(), alias_id: None }],
+        },
+        db::revisions::Source::Edit,
+        "setup",
+        false,
+    )
+    .await?;
+    db::revisions::write_internal(
+        &mut tx,
+        merged_id,
+        merged_var,
+        None,
+        &crate::model::TrackMetadata {
+            title: "Short (Extended Mix)".into(),
+            release_date: Some("2021-05-12".into()),
+            genres: vec!["Alternative Rock".into()],
+            comment: Some("much longer comment".into()),
+            credits: vec![
+                crate::model::Credit { artist_id: lib.both, role: "primary".into(), alias_id: None },
+                crate::model::Credit { artist_id: lib.x, role: "featured".into(), alias_id: None },
+            ],
+        },
+        db::revisions::Source::Edit,
+        "setup",
+        false,
+    )
+    .await?;
+    db::revisions::write_external(
+        &mut tx,
+        merged_id,
+        None,
+        &crate::model::TrackFacts { status: "unreleased".into(), albums: vec![], relations: vec![] },
+        db::revisions::Source::Edit,
+        "setup",
+    )
+    .await?;
+    tx.commit().await?;
+
+    let related = json!({
+        "tracks": [merged_id],
+        "audio": { merged_id.to_string(): { "verdict": "identical", "summary": "identical" } }
+    });
+    let flag_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO review_flags (kind, track_id, related) VALUES ('possible_duplicate', $1, $2) RETURNING id",
+    )
+    .bind(kept_id)
+    .bind(&related)
+    .fetch_one(&lib.owner)
+    .await?;
+
+    let same = db::review_bulk::SameTrack { max_length_difference_ms: 2_000, ignore_case: true };
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let done = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag_id]), same, "smart bulk").await?;
+    tx.commit().await?;
+    assert_eq!(done.merged.len(), 1);
+
+    let mut tx = db::begin(&lib.owner, None).await?;
+    let (_, meta) = db::revisions::latest_internal(&mut tx, kept_id, kept_var).await?.unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM tracks WHERE id = $1").bind(kept_id).fetch_one(&mut *tx).await?;
+    assert_eq!(meta.title, "Short (Extended Mix)");
+    assert_eq!(meta.release_date.as_deref(), Some("2021-05-12"));
+    assert_eq!(meta.genres, ["Alternative Rock"]);
+    assert_eq!(meta.comment.as_deref(), Some("much longer comment"));
+    assert_eq!(meta.credits.len(), 2);
+    assert_eq!(status, "unreleased");
+    Ok(())
+}

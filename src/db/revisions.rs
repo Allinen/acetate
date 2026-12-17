@@ -983,7 +983,7 @@ impl Side {
 
 /// What to take from which side. Everything not listed is left's. (Sources, albums,
 /// relations, lyrics and variants aren't picked: they're combined.)
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MergePicks {
     pub title: Side,
@@ -1003,6 +1003,149 @@ pub struct MergePicks {
     /// None of the duplicate's variants move: its metadata isn't news (e.g. the same file
     /// imported again, whose tags are the same bytes). For `ingest`; off for merges by hand.
     pub leave_variants: bool,
+}
+
+/// How good a file's format is, to keep the better of two: uncompressed (WAV, AIFF) over
+/// lossless (FLAC, ALAC…) over lossy (MP3, AAC…) over unknown. Within one, the bigger file
+/// is the better copy. The desktop client's merge view suggests a file the same way.
+pub fn format_rank(codec: Option<&str>) -> u8 {
+    let Some(codec) = codec.map(str::to_lowercase) else { return 0 };
+    if codec.starts_with("pcm") || matches!(codec.as_str(), "wav" | "aiff") {
+        3
+    } else if matches!(codec.as_str(), "flac" | "alac" | "ape" | "wavpack") {
+        2
+    } else {
+        1
+    }
+}
+
+/// One side of a track merge, for choosing smart default picks (`smart_merge_picks`).
+pub struct MergeSide<'a> {
+    pub title: &'a str,
+    pub credits_count: usize,
+    pub release_date: Option<&'a str>,
+    pub genres: &'a [String],
+    pub comment: Option<&'a str>,
+    pub status: &'a str,
+    pub codec: Option<&'a str>,
+    pub size_bytes: i64,
+}
+
+/// Whether `more` is a more specific ISO-style date for the same period as `less`
+/// (e.g. `"2021-05-12"` vs `"2021"`, `"2021-05-12"` vs `"2021-05"`,
+/// `"2021-05-12T11:11:11Z"` vs `"2021-05-12"`).
+fn is_more_specific_date(more: &str, less: &str) -> bool {
+    more.strip_prefix(less)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| matches!(c, '-' | 'T' | ' '))
+}
+
+/// Picks the better release date: present over missing; when one is a more specific date
+/// within the same period as the other (e.g. `"2021-05-12"` over `"2021"`), the more
+/// specific one; otherwise the strictly older one. Ties stay on the left.
+fn pick_release_date(left: Option<&str>, right: Option<&str>) -> Side {
+    fn norm(d: Option<&str>) -> Option<&str> {
+        d.map(str::trim).filter(|s| !s.is_empty())
+    }
+    match (norm(left), norm(right)) {
+        (None, Some(_)) => Side::Right,
+        (Some(l), Some(r)) if l != r => {
+            if is_more_specific_date(r, l) {
+                Side::Right
+            } else if is_more_specific_date(l, r) {
+                Side::Left
+            } else if r < l {
+                Side::Right
+            } else {
+                Side::Left
+            }
+        }
+        _ => Side::Left,
+    }
+}
+
+/// Chooses smart default picks when merging `right` into `left`:
+/// * title, genres (total text length), comment: longer one
+/// * credits: more credited artists
+/// * release_date: present over missing, more specific for the same period, else older
+/// * status: whichever is not the default `"released"` (if neither or both, left)
+/// * file: better format rank, then larger size
+/// * covers: left (all covers are merged regardless)
+/// Ties always stay on the left.
+pub fn smart_merge_picks(left: &MergeSide<'_>, right: &MergeSide<'_>) -> MergePicks {
+    let len = |s: &str| s.trim().chars().count();
+    let genres_len = |g: &[String]| g.join(", ").chars().count();
+    let quality = |s: &MergeSide<'_>| (format_rank(s.codec), s.size_bytes);
+    MergePicks {
+        title: if len(right.title) > len(left.title) { Side::Right } else { Side::Left },
+        credits: if right.credits_count > left.credits_count { Side::Right } else { Side::Left },
+        release_date: pick_release_date(left.release_date, right.release_date),
+        genres: if genres_len(right.genres) > genres_len(left.genres) { Side::Right } else { Side::Left },
+        comment: if len(right.comment.unwrap_or("")) > len(left.comment.unwrap_or("")) { Side::Right } else { Side::Left },
+        status: if left.status == crate::model::DEFAULT_STATUS && right.status != crate::model::DEFAULT_STATUS && !right.status.is_empty() {
+            Side::Right
+        } else {
+            Side::Left
+        },
+        file: if quality(right) > quality(left) { Side::Right } else { Side::Left },
+        covers: Side::Left,
+        ..Default::default()
+    }
+}
+
+/// Loads both tracks' metadata, status, and file info and computes smart default
+/// `MergePicks` for merging `from` (right) into `into` (left). Falls back to default picks
+/// if either track lacks metadata so `merge_tracks` reports its standard validation error.
+pub async fn suggest_merge_picks(conn: &mut PgConnection, into: Uuid, from: Uuid) -> anyhow::Result<MergePicks> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        primary_variant_id: Option<Uuid>,
+        codec: Option<String>,
+        size_bytes: i64,
+    }
+    let rows = sqlx::query_as::<_, Row>(
+        "SELECT t.id, t.primary_variant_id, f.codec, f.size_bytes \
+         FROM tracks t JOIN files f ON f.id = t.file_id \
+         WHERE t.id = ANY($1)",
+    )
+    .bind(&[into, from][..])
+    .fetch_all(&mut *conn)
+    .await?;
+    let (Some(l_row), Some(r_row)) = (rows.iter().find(|r| r.id == into), rows.iter().find(|r| r.id == from)) else {
+        return Ok(MergePicks::default());
+    };
+    let (Some(l_var), Some(r_var)) = (l_row.primary_variant_id, r_row.primary_variant_id) else {
+        return Ok(MergePicks::default());
+    };
+    let (Some((_, l_meta)), Some((_, r_meta))) = (
+        latest_internal(conn, into, l_var).await?,
+        latest_internal(conn, from, r_var).await?,
+    ) else {
+        return Ok(MergePicks::default());
+    };
+    let (l_facts, r_facts) = (current_facts(conn, into).await?, current_facts(conn, from).await?);
+    let left = MergeSide {
+        title: &l_meta.title,
+        credits_count: l_meta.credits.len(),
+        release_date: l_meta.release_date.as_deref(),
+        genres: &l_meta.genres,
+        comment: l_meta.comment.as_deref(),
+        status: &l_facts.status,
+        codec: l_row.codec.as_deref(),
+        size_bytes: l_row.size_bytes,
+    };
+    let right = MergeSide {
+        title: &r_meta.title,
+        credits_count: r_meta.credits.len(),
+        release_date: r_meta.release_date.as_deref(),
+        genres: &r_meta.genres,
+        comment: r_meta.comment.as_deref(),
+        status: &r_facts.status,
+        codec: r_row.codec.as_deref(),
+        size_bytes: r_row.size_bytes,
+    };
+    Ok(smart_merge_picks(&left, &right))
 }
 
 #[derive(Debug, Serialize)]
@@ -2941,4 +3084,76 @@ async fn check_album_kind(conn: &mut PgConnection, kind: &str) -> anyhow::Result
         return Err(invalid(format!("unknown album kind `{kind}`")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn side<'a>(
+        title: &'a str,
+        credits_count: usize,
+        release_date: Option<&'a str>,
+        genres: &'a [String],
+        comment: Option<&'a str>,
+        status: &'a str,
+        codec: Option<&'a str>,
+        size_bytes: i64,
+    ) -> MergeSide<'a> {
+        MergeSide { title, credits_count, release_date, genres, comment, status, codec, size_bytes }
+    }
+
+    #[test]
+    fn smart_picks_prefers_richer_metadata_and_better_file() {
+        let g_short = vec!["Pop".to_string()];
+        let g_long = vec!["Alternative Rock".to_string()];
+        let left = side("Song", 1, Some("2021-05-12"), &g_short, Some("short"), "released", Some("mp3"), 5_000);
+        let right = side("Song (Extended)", 2, Some("2020-01-01"), &g_long, Some("much longer comment"), "unreleased", Some("flac"), 4_000);
+        let picks = smart_merge_picks(&left, &right);
+        assert_eq!(picks.title, Side::Right);
+        assert_eq!(picks.credits, Side::Right);
+        assert_eq!(picks.release_date, Side::Right);
+        assert_eq!(picks.genres, Side::Right);
+        assert_eq!(picks.comment, Side::Right);
+        assert_eq!(picks.status, Side::Right);
+        assert_eq!(picks.file, Side::Right);
+        assert_eq!(picks.covers, Side::Left);
+    }
+
+    #[test]
+    fn smart_picks_ties_and_non_default_status_stay_left() {
+        let g_a = vec!["Pop".to_string(), "Rap".to_string()]; // "Pop, Rap" (8 chars)
+        let g_b = vec!["Synthpop".to_string()]; // "Synthpop" (8 chars)
+        let left = side("Same", 2, Some("2020"), &g_a, Some("abc"), "leaked", Some("flac"), 10_000);
+        let right = side("Same", 2, Some("2020"), &g_b, Some("xyz"), "unreleased", Some("flac"), 10_000);
+        let picks = smart_merge_picks(&left, &right);
+        assert_eq!(picks, MergePicks::default());
+    }
+
+    #[test]
+    fn smart_picks_genres_uses_total_character_length() {
+        let g_two_short = vec!["Pop".to_string(), "Rap".to_string()]; // "Pop, Rap" = 8
+        let g_one_long = vec!["Alternative Rock".to_string()]; // 16
+        let left = side("T", 1, None, &g_two_short, None, "released", None, 0);
+        let right = side("T", 1, None, &g_one_long, None, "released", None, 0);
+        assert_eq!(smart_merge_picks(&left, &right).genres, Side::Right);
+    }
+
+    #[test]
+    fn release_date_prefers_present_more_specific_same_period_else_older() {
+        assert_eq!(pick_release_date(None, None), Side::Left);
+        assert_eq!(pick_release_date(Some("2021"), None), Side::Left);
+        assert_eq!(pick_release_date(None, Some("2021")), Side::Right);
+        assert_eq!(pick_release_date(Some(""), Some("2021")), Side::Right);
+        // Same period, different precision: more specific wins.
+        assert_eq!(pick_release_date(Some("2021"), Some("2021-05-12")), Side::Right);
+        assert_eq!(pick_release_date(Some("2021-05-12"), Some("2021")), Side::Left);
+        assert_eq!(pick_release_date(Some("2021-05"), Some("2021-05-12")), Side::Right);
+        assert_eq!(pick_release_date(Some("2021-05-12"), Some("2021-05-12T11:11:11Z")), Side::Right);
+        // Different periods: strictly older wins.
+        assert_eq!(pick_release_date(Some("2021-05-12"), Some("2020")), Side::Right);
+        assert_eq!(pick_release_date(Some("2020"), Some("2021-05-12")), Side::Left);
+        assert_eq!(pick_release_date(Some("2021-05-12"), Some("2021-04")), Side::Right);
+        assert_eq!(pick_release_date(Some("2021-04-30"), Some("2021-05-01")), Side::Left);
+    }
 }

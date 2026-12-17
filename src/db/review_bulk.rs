@@ -186,19 +186,7 @@ pub struct PairTrack {
     pub size_bytes: i64,
 }
 
-/// How good a file's format is, to keep the better of two: uncompressed (WAV, AIFF) over
-/// lossless (FLAC, ALAC…) over lossy (MP3, AAC…) over unknown. Within one, the bigger file
-/// is the better copy. The desktop client's merge view suggests a file the same way.
-pub fn format_rank(codec: Option<&str>) -> u8 {
-    let Some(codec) = codec.map(str::to_lowercase) else { return 0 };
-    if codec.starts_with("pcm") || matches!(codec.as_str(), "wav" | "aiff") {
-        3
-    } else if matches!(codec.as_str(), "flac" | "alac" | "ape" | "wavpack") {
-        2
-    } else {
-        1
-    }
-}
+pub use super::revisions::format_rank;
 
 impl PairTrack {
     /// Which file to keep of two: the better format, then the bigger.
@@ -210,7 +198,7 @@ impl PairTrack {
 /// A pair merged (or that failed to be), and how.
 #[derive(Debug, Serialize)]
 pub struct MergedPair {
-    /// The older track: kept, with its metadata and its covers first.
+    /// The older track: kept, with smart metadata picks and its covers first.
     pub kept: PairTrack,
     pub merged: PairTrack,
     /// The merged track's file became the kept track's (the better: see `format_rank`).
@@ -238,8 +226,9 @@ pub struct FailedPair {
 /// are clearly the same track: the same title and about the same length (`same`). Each
 /// is an ordinary merge (`revisions::merge_tracks`: revisioned, settles the pair's flags,
 /// can be undone on the kept track's page), each in a savepoint: one that fails is left
-/// out and the rest go on. The older track is kept; the better file stays (`format_rank`:
-/// WAV over FLAC over MP3, then the bigger one).
+/// out and the rest go on. The older track is kept; fields and file are chosen by
+/// `revisions::suggest_merge_picks` (longer title/genres/comment, more artists, older/more
+/// specific date, non-default status, better file format/size).
 ///
 /// A track merged by an earlier pair is looked at as the track it went into (A looks like
 /// B, B like C: C is compared with A, once B is A). Rolled back, it's an exact preview.
@@ -297,10 +286,15 @@ pub async fn merge_duplicates(conn: &mut PgConnection, flags: Option<&[Uuid]>, s
 
         // UUIDv7: the smaller id was made first.
         let (kept, merged) = if a.id < b.id { (a, b) } else { (b, a) };
-        let merged_file_kept = merged.better_file() > kept.better_file();
-        let picks = revisions::MergePicks { file: if merged_file_kept { revisions::Side::Right } else { revisions::Side::Left }, ..Default::default() };
         let mut savepoint = sqlx::Connection::begin(&mut *conn).await?;
-        let result = revisions::merge_tracks(&mut savepoint, kept.id, merged.id, &picks, None, None, reason).await;
+        let (result, merged_file_kept) = match revisions::suggest_merge_picks(&mut savepoint, kept.id, merged.id).await {
+            Ok(picks) => {
+                let file_kept = picks.file == revisions::Side::Right;
+                let res = revisions::merge_tracks(&mut savepoint, kept.id, merged.id, &picks, None, None, reason).await;
+                (res, file_kept)
+            }
+            Err(err) => (Err(err), merged.better_file() > kept.better_file()),
+        };
         let pair = MergedPair { kept, merged, merged_file_kept };
         match result {
             Ok(_) => {

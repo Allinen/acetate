@@ -59,6 +59,12 @@ const FIELDS: [(&str, &str); 8] = [
     ("file", "File"),
     ("covers", "Main cover"),
 ];
+const TITLE: usize = 0;
+const CREDITS: usize = 1;
+const RELEASE_DATE: usize = 2;
+const GENRES: usize = 3;
+const COMMENT: usize = 4;
+const STATUS: usize = 5;
 const FILE: usize = 6;
 const COVERS: usize = 7;
 
@@ -86,8 +92,8 @@ pub struct MergeView {
     /// A "share a file instead" on its way, and its answer.
     sharing: bool,
     share_answer: Task<Result<(), ApiError>>,
-    /// The file pick was set from the files' quality (once both details are there).
-    file_suggested: bool,
+    /// Default picks were suggested from both tracks (once both details are there).
+    picks_suggested: bool,
     /// Both files are being downloaded ahead (for switching between them at once); let
     /// go when the view goes.
     kept_by: Option<(Arc<crate::playback::Controller>, tokio::runtime::Handle)>,
@@ -151,7 +157,7 @@ impl MergeView {
             answer: Task::default(),
             sharing: false,
             share_answer: Task::default(),
-            file_suggested: false,
+            picks_suggested: false,
             kept_by: None,
             in_popup: false,
             access_asked_for: Task::default(),
@@ -206,11 +212,9 @@ impl MergeView {
         let singles = lone_singles(catalog, self.left, self.right);
         // Rows where both are the same: nothing to pick, so ↑/↓ pass over them.
         let same: Vec<bool> = FIELDS.iter().map(|(field, _)| same(&l, &r, catalog, field)).collect();
-        if !self.file_suggested {
-            self.file_suggested = true;
-            if quality(&r) > quality(&l) {
-                self.picks[FILE] = Side::Right;
-            }
+        if !self.picks_suggested {
+            self.picks_suggested = true;
+            self.picks = suggest_picks(&l, &r, catalog);
             // Starting on the first row with something to pick.
             self.row = same.iter().position(|s| !s).unwrap_or(0);
         }
@@ -561,6 +565,68 @@ fn value(d: &TrackDetail, catalog: &Catalog, field: &str) -> String {
     }
 }
 
+/// Whether `more` is a more specific ISO-style date for the same period as `less`
+/// (e.g. `"2021-05-12"` vs `"2021"`).
+fn is_more_specific_date(more: &str, less: &str) -> bool {
+    more.strip_prefix(less)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| matches!(c, '-' | 'T' | ' '))
+}
+
+/// Picks the better release date: present over missing; more specific for the same period;
+/// otherwise strictly older. Ties stay on the left.
+fn pick_release_date(left: Option<&str>, right: Option<&str>) -> Side {
+    fn norm(d: Option<&str>) -> Option<&str> {
+        d.map(str::trim).filter(|s| !s.is_empty())
+    }
+    match (norm(left), norm(right)) {
+        (None, Some(_)) => Side::Right,
+        (Some(l), Some(r)) if l != r => {
+            if is_more_specific_date(r, l) {
+                Side::Right
+            } else if is_more_specific_date(l, r) {
+                Side::Left
+            } else if r < l {
+                Side::Right
+            } else {
+                Side::Left
+            }
+        }
+        _ => Side::Left,
+    }
+}
+
+/// Suggests default picks for each row (matching the server's `smart_merge_picks`):
+/// longer title/genres/comment, more artists, older/more specific date, non-default status,
+/// better file quality, and right's cover only if left has none.
+fn suggest_picks(l: &TrackDetail, r: &TrackDetail, catalog: &Catalog) -> [Side; 8] {
+    let len = |s: &str| s.trim().chars().count();
+    let mut picks = [Side::Left; 8];
+    if len(&r.title) > len(&l.title) {
+        picks[TITLE] = Side::Right;
+    }
+    if r.credits.len() > l.credits.len() {
+        picks[CREDITS] = Side::Right;
+    }
+    picks[RELEASE_DATE] = pick_release_date(l.release_date.as_deref(), r.release_date.as_deref());
+    if value(r, catalog, "genres").chars().count() > value(l, catalog, "genres").chars().count() {
+        picks[GENRES] = Side::Right;
+    }
+    if len(&value(r, catalog, "comment")) > len(&value(l, catalog, "comment")) {
+        picks[COMMENT] = Side::Right;
+    }
+    if l.status == "released" && r.status != "released" && !r.status.is_empty() {
+        picks[STATUS] = Side::Right;
+    }
+    if quality(r) > quality(l) {
+        picks[FILE] = Side::Right;
+    }
+    if l.covers.is_empty() && !r.covers.is_empty() {
+        picks[COVERS] = Side::Right;
+    }
+    picks
+}
+
 /// How good a file is, to suggest which to keep (shown, and changeable): its format first,
 /// uncompressed (WAV, AIFF) over lossless (FLAC, ALAC…) over lossy (MP3, AAC…) over
 /// unknown; then the bigger file. As the server's bulk merge picks (`format_rank` there).
@@ -579,12 +645,22 @@ fn format_rank(codec: Option<&str>) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::format_rank;
+    use super::{format_rank, pick_release_date, Side};
 
     #[test]
     fn wav_over_flac_over_mp3() {
         let order = [None, Some("mp3"), Some("aac"), Some("flac"), Some("pcm_s16le"), Some("pcm_s24le")].map(format_rank);
         assert_eq!(order, [0, 1, 1, 2, 3, 3]);
+    }
+
+    #[test]
+    fn release_date_picks_more_specific_same_period_else_older() {
+        assert_eq!(pick_release_date(None, Some("2021")), Side::Right);
+        assert_eq!(pick_release_date(Some("2021"), None), Side::Left);
+        assert_eq!(pick_release_date(Some("2021"), Some("2021-05-12")), Side::Right);
+        assert_eq!(pick_release_date(Some("2021-05-12"), Some("2021")), Side::Left);
+        assert_eq!(pick_release_date(Some("2021-05-12"), Some("2020")), Side::Right);
+        assert_eq!(pick_release_date(Some("2020"), Some("2021-05-12")), Side::Left);
     }
 }
 
@@ -615,7 +691,7 @@ mod against_a_server {
             let mut view = MergeView::new(l.id, r.id);
             // The suggestion: the better file (the original FLAC over its MP3 copy) is kept.
             assert!(quality(&l) > quality(&r));
-            view.file_suggested = true;
+            view.picks_suggested = true;
             view.reason = "merge test".into();
             let merged: serde_json::Value =
                 api.send_json(reqwest::Method::POST, &format!("/api/tracks/{}/merge", l.id), Some(view.body(&l, &r, false))).await.unwrap();

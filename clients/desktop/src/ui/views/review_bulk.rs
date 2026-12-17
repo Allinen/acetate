@@ -476,7 +476,7 @@ impl ReviewBulk {
     /// Some(dry run?) when one is asked for.
     fn duplicates(&mut self, ui: &mut egui::Ui, merge: &mut Option<bool>) {
         ui.label(RichText::new("Merge the exact duplicates").font(font(14.0, semibold())));
-        ui.label("Of the pairs these flags name, audio-printed pairs whose verdict is “identical” are merged (regardless of title or length); non-identical printed pairs stay flagged. Unprinted pairs fall back to the title and length options below. The older track is kept with the better of the two files (WAV over FLAC over MP3, then the bigger). Each merge can be undone on the kept track's page.");
+        ui.label("Of the pairs these flags name, audio-printed pairs whose verdict is “identical” are merged (regardless of title or length); non-identical printed pairs stay flagged. Unprinted pairs fall back to the title and length options below. The older track is kept with the better file (WAV over FLAC over MP3, then the bigger) and smarter metadata picks (longer title/genres/comment, more artists, older/more specific date, non-default status). Each merge can be undone on the kept track's page.");
         if self.flags.len() > MERGE_LIMIT {
             ui.label(RichText::new(format!("More than {} flags shown: filter to fewer.", thousands(MERGE_LIMIT))).color(P.danger));
             return;
