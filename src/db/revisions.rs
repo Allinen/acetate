@@ -1027,6 +1027,7 @@ pub struct MergeSide<'a> {
     pub genres: &'a [String],
     pub comment: Option<&'a str>,
     pub status: &'a str,
+    pub is_original_file: bool,
     pub codec: Option<&'a str>,
     pub size_bytes: i64,
 }
@@ -1069,13 +1070,13 @@ fn pick_release_date(left: Option<&str>, right: Option<&str>) -> Side {
 /// * credits: more credited artists
 /// * release_date: present over missing, more specific for the same period, else older
 /// * status: whichever is not the default `"released"` (if neither or both, left)
-/// * file: better format rank, then larger size
+/// * file: original (OG) file first, then better format rank, then larger size
 /// * covers: left (all covers are merged regardless)
 /// Ties always stay on the left.
 pub fn smart_merge_picks(left: &MergeSide<'_>, right: &MergeSide<'_>) -> MergePicks {
     let len = |s: &str| s.trim().chars().count();
     let genres_len = |g: &[String]| g.join(", ").chars().count();
-    let quality = |s: &MergeSide<'_>| (format_rank(s.codec), s.size_bytes);
+    let quality = |s: &MergeSide<'_>| (s.is_original_file, format_rank(s.codec), s.size_bytes);
     MergePicks {
         title: if len(right.title) > len(left.title) { Side::Right } else { Side::Left },
         credits: if right.credits_count > left.credits_count { Side::Right } else { Side::Left },
@@ -1101,11 +1102,12 @@ pub async fn suggest_merge_picks(conn: &mut PgConnection, into: Uuid, from: Uuid
     struct Row {
         id: Uuid,
         primary_variant_id: Option<Uuid>,
+        is_original_file: bool,
         codec: Option<String>,
         size_bytes: i64,
     }
     let rows = sqlx::query_as::<_, Row>(
-        "SELECT t.id, t.primary_variant_id, f.codec, f.size_bytes \
+        "SELECT t.id, t.primary_variant_id, (f.original_filename IS NOT NULL) AS is_original_file, f.codec, f.size_bytes \
          FROM tracks t JOIN files f ON f.id = t.file_id \
          WHERE t.id = ANY($1)",
     )
@@ -1132,6 +1134,7 @@ pub async fn suggest_merge_picks(conn: &mut PgConnection, into: Uuid, from: Uuid
         genres: &l_meta.genres,
         comment: l_meta.comment.as_deref(),
         status: &l_facts.status,
+        is_original_file: l_row.is_original_file,
         codec: l_row.codec.as_deref(),
         size_bytes: l_row.size_bytes,
     };
@@ -1142,6 +1145,7 @@ pub async fn suggest_merge_picks(conn: &mut PgConnection, into: Uuid, from: Uuid
         genres: &r_meta.genres,
         comment: r_meta.comment.as_deref(),
         status: &r_facts.status,
+        is_original_file: r_row.is_original_file,
         codec: r_row.codec.as_deref(),
         size_bytes: r_row.size_bytes,
     };
@@ -3097,18 +3101,19 @@ mod tests {
         genres: &'a [String],
         comment: Option<&'a str>,
         status: &'a str,
+        is_original_file: bool,
         codec: Option<&'a str>,
         size_bytes: i64,
     ) -> MergeSide<'a> {
-        MergeSide { title, credits_count, release_date, genres, comment, status, codec, size_bytes }
+        MergeSide { title, credits_count, release_date, genres, comment, status, is_original_file, codec, size_bytes }
     }
 
     #[test]
     fn smart_picks_prefers_richer_metadata_and_better_file() {
         let g_short = vec!["Pop".to_string()];
         let g_long = vec!["Alternative Rock".to_string()];
-        let left = side("Song", 1, Some("2021-05-12"), &g_short, Some("short"), "released", Some("mp3"), 5_000);
-        let right = side("Song (Extended)", 2, Some("2020-01-01"), &g_long, Some("much longer comment"), "unreleased", Some("flac"), 4_000);
+        let left = side("Song", 1, Some("2021-05-12"), &g_short, Some("short"), "released", false, Some("mp3"), 5_000);
+        let right = side("Song (Extended)", 2, Some("2020-01-01"), &g_long, Some("much longer comment"), "unreleased", false, Some("flac"), 4_000);
         let picks = smart_merge_picks(&left, &right);
         assert_eq!(picks.title, Side::Right);
         assert_eq!(picks.credits, Side::Right);
@@ -3121,11 +3126,27 @@ mod tests {
     }
 
     #[test]
+    fn smart_picks_always_prefers_og_file() {
+        // An OG MP3 beats a non-OG WAV.
+        let left = side("Song", 1, None, &[], None, "released", false, Some("wav"), 50_000);
+        let right = side("Song", 1, None, &[], None, "released", true, Some("mp3"), 3_000);
+        assert_eq!(smart_merge_picks(&left, &right).file, Side::Right);
+
+        // Left OG MP3 beats right non-OG WAV.
+        assert_eq!(smart_merge_picks(&right, &left).file, Side::Left);
+
+        // When both are OG files, fall back to format rank and size.
+        let og_mp3 = side("Song", 1, None, &[], None, "released", true, Some("mp3"), 5_000);
+        let og_flac = side("Song", 1, None, &[], None, "released", true, Some("flac"), 4_000);
+        assert_eq!(smart_merge_picks(&og_mp3, &og_flac).file, Side::Right);
+    }
+
+    #[test]
     fn smart_picks_ties_and_non_default_status_stay_left() {
         let g_a = vec!["Pop".to_string(), "Rap".to_string()]; // "Pop, Rap" (8 chars)
         let g_b = vec!["Synthpop".to_string()]; // "Synthpop" (8 chars)
-        let left = side("Same", 2, Some("2020"), &g_a, Some("abc"), "leaked", Some("flac"), 10_000);
-        let right = side("Same", 2, Some("2020"), &g_b, Some("xyz"), "unreleased", Some("flac"), 10_000);
+        let left = side("Same", 2, Some("2020"), &g_a, Some("abc"), "leaked", false, Some("flac"), 10_000);
+        let right = side("Same", 2, Some("2020"), &g_b, Some("xyz"), "unreleased", false, Some("flac"), 10_000);
         let picks = smart_merge_picks(&left, &right);
         assert_eq!(picks, MergePicks::default());
     }
@@ -3134,8 +3155,8 @@ mod tests {
     fn smart_picks_genres_uses_total_character_length() {
         let g_two_short = vec!["Pop".to_string(), "Rap".to_string()]; // "Pop, Rap" = 8
         let g_one_long = vec!["Alternative Rock".to_string()]; // 16
-        let left = side("T", 1, None, &g_two_short, None, "released", None, 0);
-        let right = side("T", 1, None, &g_one_long, None, "released", None, 0);
+        let left = side("T", 1, None, &g_two_short, None, "released", false, None, 0);
+        let right = side("T", 1, None, &g_one_long, None, "released", false, None, 0);
         assert_eq!(smart_merge_picks(&left, &right).genres, Side::Right);
     }
 

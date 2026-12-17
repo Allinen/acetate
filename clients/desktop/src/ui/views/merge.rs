@@ -331,6 +331,13 @@ impl MergeView {
                                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
                                 shell.cover(ui, cover, detail.id, rect, 4, 0.0);
                             }
+                            if n == FILE {
+                                if detail.file.original_filename.is_some() {
+                                    ui.label(RichText::new("Original file (OG)").font(font(12.0, semibold())).color(P.accent));
+                                } else {
+                                    ui.label(RichText::new("Not an original file").color(P.faint).small());
+                                }
+                            }
                             ui.add(egui::Label::new(RichText::new(if text.is_empty() { "—" } else { text }).color(P.text)).wrap());
                             if n == FILE {
                                 let (id, other) = if side == Side::Left { (self.left, self.right) } else { (self.right, self.left) };
@@ -515,6 +522,9 @@ fn same(l: &TrackDetail, r: &TrackDetail, catalog: &Catalog, field: &str) -> boo
     if field == "covers" {
         return l.covers.iter().map(|c| &c.blob_sha256).eq(r.covers.iter().map(|c| &c.blob_sha256));
     }
+    if field == "file" && l.file.original_filename.is_some() != r.file.original_filename.is_some() {
+        return false;
+    }
     value(l, catalog, field) == value(r, catalog, field)
 }
 
@@ -627,11 +637,12 @@ fn suggest_picks(l: &TrackDetail, r: &TrackDetail, catalog: &Catalog) -> [Side; 
     picks
 }
 
-/// How good a file is, to suggest which to keep (shown, and changeable): its format first,
-/// uncompressed (WAV, AIFF) over lossless (FLAC, ALAC…) over lossy (MP3, AAC…) over
-/// unknown; then the bigger file. As the server's bulk merge picks (`format_rank` there).
-fn quality(d: &TrackDetail) -> (u8, i64) {
-    (format_rank(d.file.codec.as_deref()), d.file.size_bytes)
+/// How good a file is, to suggest which to keep (shown, and changeable): an original (OG)
+/// file always wins first; then its format, uncompressed (WAV, AIFF) over lossless (FLAC,
+/// ALAC…) over lossy (MP3, AAC…) over unknown; then the bigger file. As the server's bulk
+/// merge picks (`smart_merge_picks` there).
+fn quality(d: &TrackDetail) -> (bool, u8, i64) {
+    (d.file.original_filename.is_some(), format_rank(d.file.codec.as_deref()), d.file.size_bytes)
 }
 
 fn format_rank(codec: Option<&str>) -> u8 {

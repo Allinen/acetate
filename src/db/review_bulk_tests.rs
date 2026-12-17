@@ -339,6 +339,17 @@ async fn bulk_merge_picks_smarter_metadata_fields(_: PgPoolOptions, connect: PgC
     .await?;
     tx.commit().await?;
 
+    // Give kept a non-OG WAV and merged an OG MP3: the OG file should still win.
+    sqlx::query("UPDATE files SET codec = 'wav', size_bytes = 50000000, original_filename = NULL WHERE id = (SELECT file_id FROM tracks WHERE id = $1)")
+        .bind(kept_id)
+        .execute(&lib.owner)
+        .await?;
+    sqlx::query("UPDATE files SET codec = 'mp3', size_bytes = 3000000, original_filename = 'song_og.mp3' WHERE id = (SELECT file_id FROM tracks WHERE id = $1)")
+        .bind(merged_id)
+        .execute(&lib.owner)
+        .await?;
+    let og_file_id: Uuid = sqlx::query_scalar("SELECT file_id FROM tracks WHERE id = $1").bind(merged_id).fetch_one(&lib.owner).await?;
+
     let related = json!({
         "tracks": [merged_id],
         "audio": { merged_id.to_string(): { "verdict": "identical", "summary": "identical" } }
@@ -356,15 +367,17 @@ async fn bulk_merge_picks_smarter_metadata_fields(_: PgPoolOptions, connect: PgC
     let done = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag_id]), same, "smart bulk").await?;
     tx.commit().await?;
     assert_eq!(done.merged.len(), 1);
+    assert!(done.merged[0].merged_file_kept, "OG file wins even over higher-format non-OG file");
 
     let mut tx = db::begin(&lib.owner, None).await?;
     let (_, meta) = db::revisions::latest_internal(&mut tx, kept_id, kept_var).await?.unwrap();
-    let status: String = sqlx::query_scalar("SELECT status FROM tracks WHERE id = $1").bind(kept_id).fetch_one(&mut *tx).await?;
+    let (status, file_id): (String, Uuid) = sqlx::query_as("SELECT status, file_id FROM tracks WHERE id = $1").bind(kept_id).fetch_one(&mut *tx).await?;
     assert_eq!(meta.title, "Short (Extended Mix)");
     assert_eq!(meta.release_date.as_deref(), Some("2021-05-12"));
     assert_eq!(meta.genres, ["Alternative Rock"]);
     assert_eq!(meta.comment.as_deref(), Some("much longer comment"));
     assert_eq!(meta.credits.len(), 2);
     assert_eq!(status, "unreleased");
+    assert_eq!(file_id, og_file_id);
     Ok(())
 }
