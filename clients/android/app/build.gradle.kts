@@ -88,9 +88,13 @@ android {
         applicationId = "io.github.allinen.acetate"
         minSdk = 29
         targetSdk = 36
-        // -Pacetate.versionCode=2 -Pacetate.versionName=0.2.0 for a release.
-        versionCode = (findProperty("acetate.versionCode") as String?)?.toInt() ?: 1
+        // -Pacetate.versionCode=2 -Pacetate.versionName=0.2.0 for a release; by default
+        // versionCode is derived from versionName (1.2.3 -> 10203), matching release.yml.
         versionName = (findProperty("acetate.versionName") as String?) ?: "0.4.9"
+        versionCode = (findProperty("acetate.versionCode") as String?)?.toInt()
+            ?: versionName!!.substringBefore("-").substringBefore("+").split(".")
+                .map(String::toInt)
+                .let { (major, minor, patch) -> major * 10000 + minor * 100 + patch }
     }
 
     // The key a release is signed with: `keystore.properties` next to settings.gradle.kts
