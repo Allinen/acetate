@@ -344,9 +344,14 @@ pub async fn compare_audio_duplicate_candidates(
     primary_artists: &HashMap<Uuid, HashSet<Uuid>>,
     to_check: Vec<(Uuid, String)>,
 ) -> anyhow::Result<AudioCandidateMatches> {
+    struct VerifiedCandidate {
+        summary: AudioSummary,
+        rel_same: Option<RelationMatch>,
+        rel_diff: Option<RelationMatch>,
+    }
+
     let capped_query_pdh = query_pdh.map(|h| constellation::cap_repeats(h, MAX_HASH_REPEATS));
-    let mut results_by_sha: HashMap<String, Option<(AudioSummary, Option<RelationMatch>, Option<RelationMatch>)>> =
-        HashMap::new();
+    let mut results_by_sha: HashMap<String, Option<VerifiedCandidate>> = HashMap::new();
     for (_, other_sha) in &to_check {
         if results_by_sha.contains_key(other_sha) {
             continue;
@@ -377,7 +382,7 @@ pub async fn compare_audio_duplicate_candidates(
             let summary = acetate_audioprint::summarize(&report);
             let rel_same = acetate_audioprint::classify_relation(&a, &other_print, &report, &summary, true);
             let rel_diff = acetate_audioprint::classify_relation(&a, &other_print, &report, &summary, false);
-            (summary, rel_same, rel_diff)
+            VerifiedCandidate { summary, rel_same, rel_diff }
         })
         .await?;
         results_by_sha.insert(other_sha.clone(), Some(entry));
@@ -388,7 +393,7 @@ pub async fn compare_audio_duplicate_candidates(
     let mut audio_map = serde_json::Map::new();
     let mut relations: Vec<(Uuid, RelationMatch)> = Vec::new();
     for (other_id, other_sha) in to_check {
-        let Some(Some((summary, rel_same, rel_diff))) = results_by_sha.get(&other_sha) else {
+        let Some(Some(VerifiedCandidate { summary, rel_same, rel_diff })) = results_by_sha.get(&other_sha) else {
             continue;
         };
         if summary.is_duplicate_candidate() {
@@ -432,6 +437,7 @@ pub async fn insert_audio_duplicate_flag(
 
 /// Runs Stage 1 + Stage 2 (`.pdh`) + Stage 3 (`APRT`) audio duplicate & relation detection on `conn`.
 /// Caller must already be inside `db::as_system`.
+#[allow(clippy::too_many_arguments)]
 pub async fn flag_audio_duplicates(
     conn: &mut PgConnection,
     store: &BlobStore,
