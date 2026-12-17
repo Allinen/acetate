@@ -199,6 +199,23 @@ impl Proposals {
         if related.get("single").and_then(|s| s.as_bool()) == Some(true) {
             ui.label(RichText::new("Make a single of its own").color(P.muted).small());
         }
+        for rel in related.get("relations").and_then(|r| r.as_array()).into_iter().flatten() {
+            let kind = rel.get("kind").and_then(|k| k.as_str()).unwrap_or("?");
+            let target = rel.get("track_id").and_then(|t| t.as_str()).unwrap_or("?");
+            let target_title = target
+                .parse::<Uuid>()
+                .ok()
+                .and_then(|tid| shell.catalog.value.as_ref().and_then(|c| c.track(tid)).map(|t| t.title().to_string()))
+                .unwrap_or_else(|| target.to_string());
+            let text = shell
+                .account
+                .vocab
+                .as_ref()
+                .and_then(|v| v.relation_kinds.iter().find(|rk| rk.kind == kind))
+                .map(|rk| rk.template.replace("%A", "This track").replace("%B", &format!("“{target_title}”")))
+                .unwrap_or_else(|| format!("{kind} “{target_title}”"));
+            ui.label(RichText::new(format!("Relation: {text}")).color(P.text).small());
+        }
         let evidence = related.get("evidence").and_then(|e| e.as_array()).cloned().unwrap_or_default();
         if !evidence.is_empty() {
             ui.label(RichText::new("Found in").font(font(12.0, medium())).color(P.muted));

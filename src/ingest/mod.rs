@@ -785,7 +785,7 @@ pub async fn print_and_flag_duplicates(
     let print = acetate_audioprint::Print::from_bytes(&print_bytes)
         .map_err(|e| anyhow::anyhow!("invalid print for {sha256}: {e}"))?;
 
-    let to_check = {
+    let (to_check, primary_artists) = {
         let mut tx = db::begin(pool, None).await?;
         let system = db::as_system(&mut tx).await?;
         let found = if let Some(coarse) = db::prints::stored_coarse_hashes(&mut tx, sha256).await? {
@@ -793,20 +793,41 @@ pub async fn print_and_flag_duplicates(
         } else {
             Vec::new()
         };
+        let artists = if found.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            let mut ids: Vec<Uuid> = found.iter().map(|&(id, _)| id).collect();
+            ids.push(track_id);
+            db::review::primary_artists_for_tracks(&mut tx, &ids).await?
+        };
         system.end(&mut tx).await?;
-        found
+        (found, artists)
     };
     if !to_check.is_empty() {
         let query_pdh = store
             .read_pdh(sha256)
             .await?
             .and_then(|b| acetate_audioprint::constellation::deserialize_hashes(&b).ok());
-        let (matched, audio_map) =
-            db::review::compare_audio_duplicate_candidates(store, &print, query_pdh.as_deref(), to_check).await?;
-        if !matched.is_empty() {
+        let matches = db::review::compare_audio_duplicate_candidates(
+            store,
+            &print,
+            query_pdh.as_deref(),
+            track_id,
+            &primary_artists,
+            to_check,
+        )
+        .await?;
+        if !matches.dup_tracks.is_empty() || !matches.relations.is_empty() {
             let mut tx = db::begin(pool, None).await?;
             let system = db::as_system(&mut tx).await?;
-            db::review::insert_audio_duplicate_flag(&mut tx, track_id, matched, audio_map).await?;
+            if !matches.dup_tracks.is_empty() {
+                db::review::insert_audio_duplicate_flag(&mut tx, track_id, matches.dup_tracks, matches.audio_map).await?;
+            }
+            for (other_id, rel) in matches.relations {
+                if !db::review::pair_already_related(&mut tx, track_id, other_id).await? {
+                    let _ = db::review::propose_audio_relation(&mut tx, track_id, other_id, &rel).await;
+                }
+            }
             system.end(&mut tx).await?;
             tx.commit().await?;
         }

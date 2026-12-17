@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use acetate_audioprint::constellation::{self, MAX_HASH_REPEATS};
-use acetate_audioprint::{AudioSummary, Print};
+use acetate_audioprint::{AudioSummary, Print, RelationKind, RelationMatch};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -147,6 +147,94 @@ pub async fn existing_duplicate_pairs(conn: &mut PgConnection) -> sqlx::Result<H
     Ok(pairs)
 }
 
+/// Returns all canonical `(min(a, b), max(a, b))` track pairs already linked by a
+/// `track_relations` row or an `audioprint` relation proposal (open or resolved).
+/// Caller must be inside `db::as_system`.
+pub async fn existing_relation_pairs(conn: &mut PgConnection) -> sqlx::Result<HashSet<(Uuid, Uuid)>> {
+    let mut pairs = HashSet::new();
+    let rel_rows: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT from_track_id, to_track_id FROM track_relations")
+        .fetch_all(&mut *conn)
+        .await?;
+    for (a, b) in rel_rows {
+        pairs.insert(if a < b { (a, b) } else { (b, a) });
+    }
+    let prop_rows: Vec<(Uuid, String)> = sqlx::query_as(
+        r#"
+        SELECT rf.track_id, rel ->> 'track_id'
+        FROM review_flags rf,
+             jsonb_array_elements(rf.related -> 'relations') AS rel
+        WHERE rf.kind = 'proposal'
+          AND rf.related ->> 'agent' = 'audioprint'
+          AND jsonb_typeof(rf.related -> 'relations') = 'array'
+        "#,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for (a, b_str) in prop_rows {
+        if let Ok(b) = Uuid::parse_str(&b_str) {
+            pairs.insert(if a < b { (a, b) } else { (b, a) });
+        }
+    }
+    Ok(pairs)
+}
+
+/// Primary artist IDs for every active unmerged track. Caller must be inside `db::as_system`.
+pub async fn all_primary_artists(conn: &mut PgConnection) -> sqlx::Result<HashMap<Uuid, HashSet<Uuid>>> {
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        r#"
+        SELECT tc.track_id, tc.artist_id
+        FROM track_credits tc
+        JOIN tracks t ON t.id = tc.track_id
+        WHERE tc.role = 'primary' AND t.merged_into IS NULL
+        "#,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut map: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+    for (track_id, artist_id) in rows {
+        map.entry(track_id).or_default().insert(artist_id);
+    }
+    Ok(map)
+}
+
+/// Proposes an audio-detected track relation between `track_a` and `track_b` via the standard
+/// track proposal mechanism (`agent = "audioprint"`). Caller must be inside `db::as_system`.
+pub async fn propose_audio_relation(
+    conn: &mut PgConnection,
+    track_a: Uuid,
+    track_b: Uuid,
+    rel: &RelationMatch,
+) -> anyhow::Result<bool> {
+    if track_a == track_b {
+        return Ok(false);
+    }
+    let (from, to, kind) = match rel.kind {
+        RelationKind::AInstrumentalOfB => (track_a, track_b, "instrumental_of"),
+        RelationKind::BInstrumentalOfA => (track_b, track_a, "instrumental_of"),
+        RelationKind::AContainsB => (track_a, track_b, "contains"),
+        RelationKind::BContainsA => (track_b, track_a, "contains"),
+        RelationKind::SameBeat => (track_a, track_b, "same_beat"),
+        RelationKind::Alternate => (track_a, track_b, "alternate"),
+    };
+    let proposal = Proposal {
+        key: format!("audio_rel:{kind}:{to}"),
+        agent: "audioprint".into(),
+        job_id: None,
+        base_revision_id: None,
+        patch: None,
+        new_variant: None,
+        status: None,
+        sources: Vec::new(),
+        remove_sources: Vec::new(),
+        covers: Vec::new(),
+        albums: Vec::new(),
+        single: false,
+        relations: vec![crate::model::Relation { kind: kind.into(), track_id: to }],
+        evidence: vec![Evidence { label: rel.reason.clone(), url: None, quote: None, finding_id: None }],
+    };
+    propose(conn, from, &proposal).await
+}
+
 async fn pair_already_flagged(conn: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         r#"
@@ -204,19 +292,63 @@ pub async fn find_audio_duplicate_candidates(
     Ok(to_check)
 }
 
+/// Result of Stage 2 (`.pdh`) + Stage 3 (`APRT`) comparison for a single track's candidates.
+pub struct AudioCandidateMatches {
+    pub dup_tracks: Vec<Uuid>,
+    pub audio_map: serde_json::Map<String, serde_json::Value>,
+    pub relations: Vec<(Uuid, RelationMatch)>,
+}
+
+/// Primary artist IDs for a set of tracks. Caller must be inside `db::as_system`.
+pub async fn primary_artists_for_tracks(
+    conn: &mut PgConnection,
+    track_ids: &[Uuid],
+) -> sqlx::Result<HashMap<Uuid, HashSet<Uuid>>> {
+    if track_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT track_id, artist_id FROM track_credits WHERE track_id = ANY($1) AND role = 'primary'",
+    )
+    .bind(track_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut map: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
+    for (tid, aid) in rows {
+        map.entry(tid).or_default().insert(aid);
+    }
+    Ok(map)
+}
+
+/// Whether `(a, b)` already have a `track_relations` row in either direction.
+/// Caller must be inside `db::as_system`.
+pub async fn pair_already_related(conn: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM track_relations WHERE (from_track_id = $1 AND to_track_id = $2) OR (from_track_id = $2 AND to_track_id = $1))",
+    )
+    .bind(a)
+    .bind(b)
+    .fetch_one(&mut *conn)
+    .await
+}
+
 /// Stages 2 & 3 for `flag_audio_duplicates`: filters candidates with full unthinned `.pdh`
 /// constellation scoring (`PDH_MIN_SCORE`), then verifies survivors with identity-only
-/// `acetate_audioprint::compare_unchanged` without holding a DB connection.
+/// `acetate_audioprint::compare_unchanged` (classifying identical matches as duplicates and
+/// non-identical matches as relation proposals) without holding a DB connection.
 pub async fn compare_audio_duplicate_candidates(
     store: &BlobStore,
     print: &Print,
     query_pdh: Option<&[(i32, i32)]>,
+    track_id: Uuid,
+    primary_artists: &HashMap<Uuid, HashSet<Uuid>>,
     to_check: Vec<(Uuid, String)>,
-) -> anyhow::Result<(Vec<Uuid>, serde_json::Map<String, serde_json::Value>)> {
+) -> anyhow::Result<AudioCandidateMatches> {
     let capped_query_pdh = query_pdh.map(|h| constellation::cap_repeats(h, MAX_HASH_REPEATS));
-    let mut summaries_by_sha: HashMap<String, Option<AudioSummary>> = HashMap::new();
+    let mut results_by_sha: HashMap<String, Option<(AudioSummary, Option<RelationMatch>, Option<RelationMatch>)>> =
+        HashMap::new();
     for (_, other_sha) in &to_check {
-        if summaries_by_sha.contains_key(other_sha) {
+        if results_by_sha.contains_key(other_sha) {
             continue;
         }
         // Stage 2: fast full-density .pdh constellation check (falls back to Stage 3 if missing).
@@ -226,39 +358,52 @@ pub async fn compare_audio_duplicate_candidates(
         {
             let (score, _) = constellation::score_pair(q_pdh, &other_pdh);
             if score < super::prints::PDH_MIN_SCORE {
-                summaries_by_sha.insert(other_sha.clone(), None);
+                results_by_sha.insert(other_sha.clone(), None);
                 continue;
             }
         }
-        // Stage 3: identity-only APRT verification.
+        // Stage 3: identity-only APRT verification + relation classification.
         let Some(bytes) = store.read_print(other_sha).await? else {
-            summaries_by_sha.insert(other_sha.clone(), None);
+            results_by_sha.insert(other_sha.clone(), None);
             continue;
         };
         let Ok(other_print) = Print::from_bytes(&bytes) else {
-            summaries_by_sha.insert(other_sha.clone(), None);
+            results_by_sha.insert(other_sha.clone(), None);
             continue;
         };
         let a = print.clone();
-        let summary = tokio::task::spawn_blocking(move || {
+        let entry = tokio::task::spawn_blocking(move || {
             let report = acetate_audioprint::compare_unchanged(&a, &other_print);
-            acetate_audioprint::summarize(&report)
+            let summary = acetate_audioprint::summarize(&report);
+            let rel_same = acetate_audioprint::classify_relation(&a, &other_print, &report, &summary, true);
+            let rel_diff = acetate_audioprint::classify_relation(&a, &other_print, &report, &summary, false);
+            (summary, rel_same, rel_diff)
         })
         .await?;
-        summaries_by_sha.insert(other_sha.clone(), Some(summary));
+        results_by_sha.insert(other_sha.clone(), Some(entry));
     }
 
-    let mut matched_tracks: Vec<Uuid> = Vec::new();
+    let query_artists = primary_artists.get(&track_id);
+    let mut dup_tracks: Vec<Uuid> = Vec::new();
     let mut audio_map = serde_json::Map::new();
+    let mut relations: Vec<(Uuid, RelationMatch)> = Vec::new();
     for (other_id, other_sha) in to_check {
-        if let Some(Some(summary)) = summaries_by_sha.get(&other_sha)
-            && summary.is_duplicate_candidate()
-        {
-            matched_tracks.push(other_id);
+        let Some(Some((summary, rel_same, rel_diff))) = results_by_sha.get(&other_sha) else {
+            continue;
+        };
+        if summary.is_duplicate_candidate() {
+            dup_tracks.push(other_id);
             audio_map.insert(other_id.to_string(), serde_json::to_value(summary)?);
+        } else {
+            let share_artist = query_artists
+                .zip(primary_artists.get(&other_id))
+                .is_some_and(|(qa, oa)| qa.iter().any(|id| oa.contains(id)));
+            if let Some(rel) = if share_artist { rel_same } else { rel_diff } {
+                relations.push((other_id, rel.clone()));
+            }
         }
     }
-    Ok((matched_tracks, audio_map))
+    Ok(AudioCandidateMatches { dup_tracks, audio_map, relations })
 }
 
 /// Inserts a `possible_duplicate` flag for verified matches. Caller must be inside `db::as_system`.
@@ -285,7 +430,7 @@ pub async fn insert_audio_duplicate_flag(
     Ok(true)
 }
 
-/// Runs Stage 1 + Stage 2 (`.pdh`) + Stage 3 (`APRT`) audio duplicate detection on `conn`.
+/// Runs Stage 1 + Stage 2 (`.pdh`) + Stage 3 (`APRT`) audio duplicate & relation detection on `conn`.
 /// Caller must already be inside `db::as_system`.
 pub async fn flag_audio_duplicates(
     conn: &mut PgConnection,
@@ -301,8 +446,17 @@ pub async fn flag_audio_duplicates(
     if to_check.is_empty() {
         return Ok(false);
     }
-    let (matched_tracks, audio_map) = compare_audio_duplicate_candidates(store, print, query_pdh, to_check).await?;
-    insert_audio_duplicate_flag(conn, track_id, matched_tracks, audio_map).await
+    let mut ids: Vec<Uuid> = to_check.iter().map(|&(id, _)| id).collect();
+    ids.push(track_id);
+    let primary_artists = primary_artists_for_tracks(conn, &ids).await?;
+    let matches = compare_audio_duplicate_candidates(store, print, query_pdh, track_id, &primary_artists, to_check).await?;
+    let flagged = insert_audio_duplicate_flag(conn, track_id, matches.dup_tracks, matches.audio_map).await?;
+    for (other_id, rel) in matches.relations {
+        if !pair_already_related(conn, track_id, other_id).await? {
+            let _ = propose_audio_relation(conn, track_id, other_id, &rel).await;
+        }
+    }
+    Ok(flagged)
 }
 
 /// Loads `(other_track_id, other_sha256)` targets for an open `possible_duplicate` flag
@@ -685,6 +839,9 @@ pub struct Proposal {
     /// Make a single of its own on adopting (only when the track is on no album).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single: bool,
+    /// Track relations to add on adopting (e.g. `instrumental_of`, `same_beat`, `contains`, `alternate`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relations: Vec<crate::model::Relation>,
     /// Why: where each thing was found.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
@@ -916,8 +1073,9 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
         && proposal.covers.is_empty()
         && proposal.albums.is_empty()
         && !proposal.single
+        && proposal.relations.is_empty()
     {
-        return Err(invalid("it proposes nothing: give a `patch`, a `new_variant`, a `status`, `sources`, `remove_sources`, `covers`, `albums`, or `single`".into()));
+        return Err(invalid("it proposes nothing: give a `patch`, a `new_variant`, a `status`, `sources`, `remove_sources`, `covers`, `albums`, `single`, or `relations`".into()));
     }
     if proposal.patch.is_some() && proposal.new_variant.is_some() {
         return Err(invalid("a `patch` of one version or a `new_variant`, not both (they'd be one edit of the metadata)".into()));
@@ -1108,6 +1266,30 @@ pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposa
         }
         fields.push("albums".into());
     }
+    if !proposal.relations.is_empty() {
+        for rel in &proposal.relations {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM vocabulary WHERE list = 'relation_kind' AND word = $1)",
+            )
+            .bind(&rel.kind)
+            .fetch_one(&mut *conn)
+            .await?;
+            if !exists {
+                return Err(invalid(format!("unknown relation kind `{}`", rel.kind)));
+            }
+            let target: Option<Uuid> = sqlx::query_scalar(
+                "SELECT id FROM tracks WHERE id = final_track($1) AND merged_into IS NULL",
+            )
+            .bind(rel.track_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+            let target = target.ok_or_else(|| invalid(format!("related track {} not found", rel.track_id)))?;
+            if target == track_id {
+                return Err(invalid("a track can't be related to itself".into()));
+            }
+        }
+        fields.push("relations".into());
+    }
     let mut related = serde_json::to_value(proposal)?;
     related["fields"] = json!(fields);
     if let Some(variant_id) = variant_id {
@@ -1171,7 +1353,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
     } else {
         proposal.new_variant.as_ref().map(|v| MetaEdit { variant_id: None, base_revision_id: None, new_variant: Some(v.label.clone()), label: None, data: v.data.clone() })
     };
-    let facts = if proposal.status.is_some() || !proposal.albums.is_empty() {
+    let facts = if proposal.status.is_some() || !proposal.albums.is_empty() || !proposal.relations.is_empty() {
         let (latest, data) = super::revisions::latest_external(conn, row.track_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("track {} has no facts revision", row.track_id))?;
@@ -1308,6 +1490,21 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
                         track_number: album.track_number,
                     });
                 }
+            }
+        }
+        for rel in &proposal.relations {
+            let real_id: Uuid = sqlx::query_scalar(
+                "SELECT id FROM tracks WHERE id = final_track($1) AND merged_into IS NULL",
+            )
+            .bind(rel.track_id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .ok_or(EditRejected::NotFound("track"))?;
+            if real_id == row.track_id {
+                return Err(EditRejected::Invalid("a track can't be related to itself".into()).into());
+            }
+            if !data.relations.iter().any(|r| r.kind == rel.kind && r.track_id == real_id) {
+                data.relations.push(crate::model::Relation { kind: rel.kind.clone(), track_id: real_id });
             }
         }
         Some(FactsEdit { base_revision_id: latest, data })

@@ -1312,3 +1312,43 @@ async fn possible_duplicate_flags_from_tools_deduplicate(_: PgPoolOptions, conne
     assert_eq!(count, 1);
     Ok(())
 }
+
+/// Audio relation proposals (`contains`, `same_beat`, `instrumental_of`, `alternate`) can be
+/// proposed, deduplicated, and adopted via `adopt_proposals`, writing both directions.
+#[sqlx::test]
+async fn relation_proposal_adopts_and_writes_inverse(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let rel = acetate_audioprint::RelationMatch {
+        kind: acetate_audioprint::RelationKind::AContainsB,
+        reason: "Audio: 98% of track matches 32% of longer recording".into(),
+    };
+
+    let mut tx = db::begin(&lib.owner, None).await?;
+    let sys = db::as_system(&mut tx).await?;
+    assert!(db::review::propose_audio_relation(&mut tx, lib.o, lib.v, &rel).await?);
+    assert!(!db::review::propose_audio_relation(&mut tx, lib.o, lib.v, &rel).await?);
+    sys.end(&mut tx).await?;
+    tx.commit().await?;
+
+    let flag_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM review_flags WHERE track_id = $1 AND kind = 'proposal' AND resolved_at IS NULL",
+    )
+    .bind(lib.o)
+    .fetch_one(&lib.owner)
+    .await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let done = db::review_bulk::adopt_proposals(&mut tx, &[flag_id], ALL, describe).await?;
+    tx.commit().await?;
+    assert_eq!(done.adopted, [flag_id], "{done:?}");
+
+    let inverse: Option<String> = sqlx::query_scalar(
+        "SELECT kind FROM track_relations WHERE from_track_id = $1 AND to_track_id = $2",
+    )
+    .bind(lib.v)
+    .bind(lib.o)
+    .fetch_optional(&lib.owner)
+    .await?;
+    assert_eq!(inverse.as_deref(), Some("contained_in"));
+    Ok(())
+}

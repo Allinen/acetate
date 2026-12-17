@@ -71,8 +71,8 @@ pub const CHECKS: &[CheckInfo] = &[
     },
     CheckInfo {
         id: "possible-duplicates",
-        title: "Possible audio duplicates",
-        description: "Compares audio prints across the library to flag duplicates and adds audio verdicts to existing open duplicate flags.",
+        title: "Audio duplicates and relations",
+        description: "Compares audio prints across the library to flag identical duplicates, propose track relations (instrumentals, shared beats, alternate versions, mixes), and annotate open duplicate flags.",
         heavy: true,
     },
 ];

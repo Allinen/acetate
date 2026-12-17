@@ -309,17 +309,30 @@ fn summarize_distinguishes_verdicts() {
     let cut = slice(&a, 0.0, 25.0);
     assert_eq!(crate::summarize(&run(&a, &cut)).verdict, "same_master_partial");
 
-    // Different master (full coverage, bass boost).
+    // Different master (full coverage, bass boost): not an identical duplicate, classifies as Alternate.
     let boosted = low_shelf(&a, 6.0, 150.0);
-    let dm = crate::summarize(&run(&a, &boosted));
+    let rep_dm = run(&a, &boosted);
+    let dm = crate::summarize(&rep_dm);
     assert_eq!(dm.verdict, "different_master");
-    assert!(dm.is_duplicate_candidate());
+    assert!(!dm.is_duplicate_candidate());
+    let rel = crate::classify_relation(&print_samples(&a), &print_samples(&boosted), &rep_dm, &dm, true);
+    assert_eq!(rel.map(|r| r.kind), Some(crate::RelationKind::Alternate));
 
     // Different version (partial coverage + bass boost): not a duplicate candidate.
     let partial_boosted = cat(&[&slice(&boosted, 0.0, 22.0), &music(9, 18.0)]);
     let dv = crate::summarize(&run(&a, &partial_boosted));
     assert_eq!(dv.verdict, "different_version");
     assert!(!dv.is_duplicate_candidate());
+
+    // Contains: a 65 s track inside a 150 s mix classifies as BContainsA.
+    let track = music(2, 65.0);
+    let mix = cat(&[&music(3, 45.0), &track, &music(4, 45.0)]);
+    let p_track = print_samples(&track);
+    let p_mix = print_samples(&mix);
+    let rep_mix = crate::compare_unchanged(&p_track, &p_mix);
+    let sum_mix = crate::summarize(&rep_mix);
+    let rel_mix = crate::classify_relation(&p_track, &p_mix, &rep_mix, &sum_mix, false);
+    assert_eq!(rel_mix.map(|r| r.kind), Some(crate::RelationKind::BContainsA));
 
     // Transformed (nightcore).
     let nc = speed_up(&a, 1.25);

@@ -892,7 +892,7 @@ pub struct AudioSummary {
 
 impl AudioSummary {
     pub fn is_duplicate_candidate(&self) -> bool {
-        matches!(self.verdict.as_str(), "identical" | "same_master_partial" | "different_master")
+        self.verdict == "identical"
     }
 }
 
@@ -1018,5 +1018,221 @@ pub fn summarize(report: &Report) -> AudioSummary {
             offset_s,
         }
     }
+}
+
+/// Relationship between two non-identical recordings inferred from their aligned audio prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationKind {
+    /// `A` is the instrumental of `B` (`A --instrumental_of--> B`).
+    AInstrumentalOfB,
+    /// `B` is the instrumental of `A` (`B --instrumental_of--> A`).
+    BInstrumentalOfA,
+    /// `A` contains `B` (`A --contains--> B`).
+    AContainsB,
+    /// `B` contains `A` (`B --contains--> A`).
+    BContainsA,
+    /// Two different vocal recordings sharing the same beat (`same_beat`).
+    SameBeat,
+    /// Alternate mix, master, edit, or version of the same song (`alternate`).
+    Alternate,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RelationMatch {
+    pub kind: RelationKind,
+    /// Short human-readable evidence explaining why this relation was detected.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VocalStats {
+    a_louder: f64,
+    b_louder: f64,
+    p10: f64,
+    p50: f64,
+    p90: f64,
+    overlap_s: f64,
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() - 1) as f64 * p).round() as usize;
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+/// Compares vocal-band energy (300–4500 Hz) between `a` and `b` over `[a_start_s, a_end_s]`
+/// aligned by `offset_s`, anchoring gain on the low bands (40–220 Hz) where vocals have
+/// minimal energy.
+fn vocal_asymmetry(a: &Print, b: &Print, a_start_s: f64, a_end_s: f64, offset_s: f64) -> VocalStats {
+    let edges = band_edges();
+    let low_bands: Vec<usize> = (0..BANDS).filter(|&i| edges[i + 1] <= 220.0).collect();
+    let voc_bands: Vec<usize> = (0..BANDS).filter(|&i| edges[i] >= 300.0 && edges[i + 1] <= 4500.0).collect();
+
+    let sr = crate::decode::SAMPLE_RATE as f64;
+    let f0 = ((a_start_s * sr / ENV_HOP as f64).round() as isize).max(0) as usize;
+    let f1 = ((a_end_s * sr / ENV_HOP as f64).round() as isize).min(a.info.env_frames as isize).max(0) as usize;
+    let lag = (offset_s * sr / ENV_HOP as f64).round() as isize;
+
+    let mut bass_diffs: Vec<f64> = Vec::new();
+    let mut raw_vdiffs: Vec<f64> = Vec::new();
+
+    for fa in (f0..f1).step_by(4) {
+        let fb = fa as isize + lag;
+        if fb < 0 || (fb as usize) >= b.info.env_frames {
+            continue;
+        }
+        let fb = fb as usize;
+        let ba = a.band(fa);
+        let bb = b.band(fb);
+
+        let mut b_sum = 0.0;
+        let mut b_cnt = 0;
+        for &k in &low_bands {
+            let da = dequantize_db(ba[k]);
+            let db = dequantize_db(bb[k]);
+            if da > -65.0 && db > -65.0 {
+                b_sum += da - db;
+                b_cnt += 1;
+            }
+        }
+        if b_cnt >= 2 {
+            bass_diffs.push(b_sum / b_cnt as f64);
+        }
+
+        let mut v_sum = 0.0;
+        let mut v_cnt = 0;
+        for &k in &voc_bands {
+            let da = dequantize_db(ba[k]);
+            let db = dequantize_db(bb[k]);
+            if da > -65.0 || db > -65.0 {
+                v_sum += da - db;
+                v_cnt += 1;
+            }
+        }
+        if v_cnt >= 4 {
+            raw_vdiffs.push(v_sum / v_cnt as f64);
+        }
+    }
+
+    if bass_diffs.is_empty() || raw_vdiffs.is_empty() {
+        return VocalStats { a_louder: 0.0, b_louder: 0.0, p10: 0.0, p50: 0.0, p90: 0.0, overlap_s: 0.0 };
+    }
+    bass_diffs.sort_by(f64::total_cmp);
+    let bass_med = percentile(&bass_diffs, 0.50);
+
+    let mut vdiffs: Vec<f64> = raw_vdiffs.into_iter().map(|d| d - bass_med).collect();
+    let n = vdiffs.len() as f64;
+    let a_louder = vdiffs.iter().filter(|&&d| d > 2.5).count() as f64 / n;
+    let b_louder = vdiffs.iter().filter(|&&d| d < -2.5).count() as f64 / n;
+    vdiffs.sort_by(f64::total_cmp);
+    VocalStats {
+        a_louder,
+        b_louder,
+        p10: percentile(&vdiffs, 0.10),
+        p50: percentile(&vdiffs, 0.50),
+        p90: percentile(&vdiffs, 0.90),
+        overlap_s: (a_end_s - a_start_s).max(0.0),
+    }
+}
+
+/// Classifies a non-identical aligned pair into a suggested track relation, if any.
+/// Returns `None` for identical pairs (handled as duplicates) and low-overlap noise/samples.
+pub fn classify_relation(
+    a: &Print,
+    b: &Print,
+    report: &Report,
+    summary: &AudioSummary,
+    share_primary_artist: bool,
+) -> Option<RelationMatch> {
+    if summary.verdict == "identical" {
+        return None;
+    }
+
+    // Contains: one track >=90% inside a much longer track (<50% of longer), shorter >= 60 s
+    // so short snippets aren't proposed as contained tracks.
+    if summary.matched_a >= 0.90 && summary.matched_b < 0.50 && a.info.sound_s >= 60.0 {
+        let a_pct = (summary.matched_a * 100.0).round() as u32;
+        let b_pct = (summary.matched_b * 100.0).round() as u32;
+        return Some(RelationMatch {
+            kind: RelationKind::BContainsA,
+            reason: format!("Audio: {a_pct}% of track matches {b_pct}% of longer recording"),
+        });
+    }
+    if summary.matched_b >= 0.90 && summary.matched_a < 0.50 && b.info.sound_s >= 60.0 {
+        let a_pct = (summary.matched_a * 100.0).round() as u32;
+        let b_pct = (summary.matched_b * 100.0).round() as u32;
+        return Some(RelationMatch {
+            kind: RelationKind::AContainsB,
+            reason: format!("Audio: {b_pct}% of track matches {a_pct}% of longer recording"),
+        });
+    }
+
+    let v = report
+        .segments
+        .iter()
+        .max_by(|x, y| (x.a[1] - x.a[0]).total_cmp(&(y.a[1] - y.a[0])))
+        .and_then(|s| {
+            s.precise.as_ref().map(|p| {
+                let start = (-p.offset_s).max(0.0);
+                let end = a.info.duration_s.min(b.info.duration_s - p.offset_s);
+                vocal_asymmetry(a, b, start, end, p.offset_s)
+            })
+        })
+        .unwrap_or(VocalStats { a_louder: 0.0, b_louder: 0.0, p10: 0.0, p50: 0.0, p90: 0.0, overlap_s: 0.0 });
+
+    // Instrumental: strongly one-sided AND dynamic vocal-band difference (spread >= 5 dB rules
+    // out static bass-boost/EQ shifts).
+    let (dom, min_s) = if v.a_louder >= v.b_louder { (v.a_louder, v.b_louder) } else { (v.b_louder, v.a_louder) };
+    let ratio = dom / min_s.max(0.001);
+    let spread = v.p90 - v.p10;
+    let is_instrumental = v.overlap_s >= 30.0
+        && spread >= 5.0
+        && ((dom >= 0.35 && min_s <= 0.15 && ratio >= 4.5 && v.p50.abs() >= 2.0)
+            || (dom >= 0.28 && min_s <= 0.05 && v.p50.abs() >= 1.2));
+    if is_instrumental {
+        let kind = if v.a_louder > v.b_louder { RelationKind::BInstrumentalOfA } else { RelationKind::AInstrumentalOfB };
+        return Some(RelationMatch {
+            kind,
+            reason: format!(
+                "Audio: one-sided vocal-band energy ({:.0}% vs {:.0}%, {:+.1} dB median)",
+                dom * 100.0,
+                min_s * 100.0,
+                v.p50.abs()
+            ),
+        });
+    }
+
+    // Two-sided vocal difference over an aligned beat: `same_beat` when artists differ,
+    // `alternate` when they share a primary artist.
+    let two_sided = (v.a_louder >= 0.15 && v.b_louder >= 0.15) || (dom >= 0.30 && min_s > 0.12);
+    if two_sided && (summary.matched_a >= 0.35 || summary.matched_b >= 0.35) {
+        let kind = if share_primary_artist { RelationKind::Alternate } else { RelationKind::SameBeat };
+        return Some(RelationMatch {
+            kind,
+            reason: format!(
+                "Audio: shared beat with different vocals ({:.0}% / {:.0}% vocal-band diff)",
+                v.a_louder * 100.0,
+                v.b_louder * 100.0
+            ),
+        });
+    }
+
+    // Full-coverage different master (remaster, bass-boost, alternate mix) or substantial
+    // partial/version overlap (clean, radio edit, extended).
+    let ma = summary.matched_a;
+    let mb = summary.matched_b;
+    if summary.verdict == "different_master"
+        || (summary.verdict == "same_master_partial" && (ma.min(mb) >= 0.45 || ma.max(mb) >= 0.70))
+        || (summary.verdict == "different_version" && (ma.min(mb) >= 0.50 || ma.max(mb) >= 0.75))
+    {
+        return Some(RelationMatch {
+            kind: RelationKind::Alternate,
+            reason: format!("Audio: {}", summary.summary),
+        });
+    }
+
+    None
 }
 
