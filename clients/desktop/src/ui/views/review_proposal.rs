@@ -31,8 +31,12 @@ pub enum ProposalOutcome {
 pub struct Proposals {
     /// The proposal whose reason for rejecting it is being typed, and the reason.
     rejecting: Option<(Uuid, String)>,
+    /// Replacing a proposed relation with a different kind: (flag, target track, chosen kind).
+    replacing_relation: Option<(Uuid, Uuid, String)>,
     /// An adopt sent: (the flag, the track, the server's answer).
     adopting: Task<(Uuid, Uuid, Result<serde_json::Value, ApiError>)>,
+    /// A "reject & apply different relation" edit sent: (flag, track, target, server's answer).
+    applying_relation: Task<(Uuid, Uuid, Uuid, Result<serde_json::Value, ApiError>)>,
     /// The last adopt's outcome, per flag (an error stays shown under it).
     outcome: Option<(Uuid, String)>,
     /// Alternate-version pair currently warmed ahead for seamless switching.
@@ -91,6 +95,33 @@ impl Proposals {
                     self.outcome = Some((id, "The track changed since this was proposed: change it by hand in the form below, then reject this.".into()));
                 }
                 Err(err) => self.outcome = Some((id, format!("Not adopted: {}", err.message))),
+            }
+        }
+        if let Some((id, track, target, answer)) = self.applying_relation.poll() {
+            match answer {
+                Ok(val) => {
+                    let err = val
+                        .get("tracks")
+                        .and_then(|t| t.as_array())
+                        .and_then(|a| a.first())
+                        .and_then(|t| t.get("error"))
+                        .filter(|e| !e.is_null());
+                    if let Some(err) = err {
+                        let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("couldn't apply relation");
+                        if err.get("code").and_then(|c| c.as_str()) == Some("stale") {
+                            shell.track_details.refresh(track);
+                        }
+                        self.outcome = Some((id, format!("Not applied: {msg}")));
+                    } else {
+                        shell.flags.take_out(&[id]);
+                        shell.track_details.refresh(track);
+                        shell.track_details.refresh(target);
+                        shell.act(Action::RefreshLibrary);
+                        self.replacing_relation = None;
+                        proposal_outcome = Some(ProposalOutcome::Notice("Added relation and rejected proposal.".to_string()));
+                    }
+                }
+                Err(err) => self.outcome = Some((id, format!("Not applied: {}", err.message))),
             }
         }
 
@@ -330,10 +361,16 @@ impl Proposals {
             }
         }
 
-        // Adopt, merge instead (for alternate-version proposals), or reject with a reason.
+        // Adopt, merge instead (for alternate-version proposals), pick a different relation, or reject.
         let new_version = related.get("new_variant").is_some();
-        let busy = self.adopting.is_running();
-        ui.horizontal(|ui| {
+        let busy = self.adopting.is_running() || self.applying_relation.is_running();
+        let proposed_rels = proposed_relations(flag, catalog, merged_away);
+        let single_rel = (proposed_rels.len() == 1).then(|| proposed_rels[0].clone());
+        let can_replace_rel = single_rel.is_some()
+            && shell.account.can("edit_relations")
+            && detail.is_some_and(|d| d.external_revision_id.is_some())
+            && shell.account.vocab.as_ref().is_some_and(|v| v.relation_kinds.len() > 1);
+        ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(!busy, egui::Button::new("Adopt")).clicked() {
                 self.adopt(shell, flag, false);
             }
@@ -347,10 +384,70 @@ impl Proposals {
                     proposal_outcome = Some(ProposalOutcome::Merge(flag.track_id, tid));
                 }
             }
+            if can_replace_rel
+                && self.replacing_relation.as_ref().is_none_or(|(id, _, _)| *id != flag.id)
+                && let Some((proposed_kind, rel_target)) = &single_rel
+                && ui
+                    .add_enabled(!busy, egui::Button::new("Other relation…"))
+                    .on_hover_text("Reject this proposed relation and add a different one between these two tracks")
+                    .clicked()
+            {
+                let default_kind = shell
+                    .account
+                    .vocab
+                    .as_ref()
+                    .and_then(|v| v.relation_kinds.iter().find(|rk| rk.kind != *proposed_kind))
+                    .map(|rk| rk.kind.clone())
+                    .unwrap_or_default();
+                self.rejecting = None;
+                self.replacing_relation = Some((flag.id, *rel_target, default_kind));
+            }
             if self.rejecting.as_ref().is_none_or(|(id, _)| *id != flag.id) && ui.button("Reject…").clicked() {
+                self.replacing_relation = None;
                 self.rejecting = Some((flag.id, String::new()));
             }
         });
+        if let Some((id, target, chosen)) = &mut self.replacing_relation
+            && *id == flag.id
+            && let Some((proposed_kind, _)) = &single_rel
+            && let Some(d) = detail
+        {
+            let target = *target;
+            let target_title = catalog.track(target).map(|t| t.title().to_string()).unwrap_or_else(|| target.to_string());
+            let kinds = shell.account.vocab.as_ref().map(|v| v.relation_kinds.as_slice()).unwrap_or(&[]);
+            let label_for = |kind: &str| {
+                kinds
+                    .iter()
+                    .find(|rk| rk.kind == kind)
+                    .map(|rk| rk.template.replace("%A", "This track").replace("%B", &format!("“{target_title}”")))
+                    .unwrap_or_else(|| format!("{kind} “{target_title}”"))
+            };
+            let mut apply_kind = None;
+            let mut cancel = false;
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt(("proposal-other-relation", flag.id))
+                    .selected_text(label_for(chosen))
+                    .show_ui(ui, |ui| {
+                        for rk in kinds {
+                            if rk.kind == *proposed_kind {
+                                continue;
+                            }
+                            ui.selectable_value(chosen, rk.kind.clone(), label_for(&rk.kind));
+                        }
+                    });
+                if ui.add_enabled(!busy && !chosen.is_empty(), egui::Button::new("Use instead")).clicked() {
+                    apply_kind = Some(chosen.clone());
+                }
+                if ui.button("Cancel").clicked() {
+                    cancel = true;
+                }
+            });
+            if let Some(kind) = apply_kind {
+                self.apply_other_relation(shell, flag.id, d, target, &kind);
+            } else if cancel {
+                self.replacing_relation = None;
+            }
+        }
         if let Some((id, reason)) = &mut self.rejecting
             && *id == flag.id
         {
@@ -394,6 +491,54 @@ impl Proposals {
             (id, track, api.send_json::<serde_json::Value>(reqwest::Method::POST, &path, Some(body)).await)
         });
     }
+
+    fn apply_other_relation(&mut self, shell: &Shell, flag_id: Uuid, detail: &TrackDetail, target: Uuid, kind: &str) {
+        let track = detail.id;
+        self.outcome = None;
+        let body = replace_relation_body(flag_id, detail, target, kind);
+        self.applying_relation.send_with(shell, move |api| async move {
+            (flag_id, track, target, api.send_json::<serde_json::Value>(reqwest::Method::POST, "/api/tracks/edit", Some(body)).await)
+        });
+    }
+}
+
+/// Request body for `POST /api/tracks/edit` that adds `(chosen_kind, target)` to `detail`'s
+/// relations and settles `flag_id` as rejected with the chosen relation as the reason.
+fn replace_relation_body(flag_id: Uuid, detail: &TrackDetail, target: Uuid, chosen_kind: &str) -> serde_json::Value {
+    let albums: Vec<serde_json::Value> = detail
+        .albums
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "album_id": a.album_id,
+                "disc_number": a.disc_number,
+                "track_number": a.track_number,
+            })
+        })
+        .collect();
+    let mut relations: Vec<serde_json::Value> = detail
+        .relations
+        .iter()
+        .map(|r| serde_json::json!({ "kind": r.kind, "track_id": r.track_id }))
+        .collect();
+    if !detail.relations.iter().any(|r| r.kind == chosen_kind && r.track_id == target) {
+        relations.push(serde_json::json!({ "kind": chosen_kind, "track_id": target }));
+    }
+    serde_json::json!({
+        "reason": format!("rejected: {chosen_kind} instead"),
+        "tracks": [{
+            "track_id": detail.id,
+            "facts": {
+                "base_revision_id": detail.external_revision_id,
+                "status": detail.status,
+                "albums": albums,
+                "relations": relations,
+            },
+            "flags": {
+                "settle_ids": [flag_id],
+            },
+        }],
+    })
 }
 
 fn field_name(field: &str) -> &str {
@@ -450,9 +595,9 @@ fn shown(shell: &Shell, value: &serde_json::Value) -> String {
     }
 }
 
-/// Other tracks an `"alternate"` relation in `flag` points to that are still in `catalog`
-/// and not already merged away in this session.
-pub fn alternate_targets(flag: &Flag, catalog: &Catalog, merged_away: &HashSet<Uuid>) -> Vec<Uuid> {
+/// All `(kind, target_id)` relations proposed by `flag` that point to a track still in
+/// `catalog` and not merged away in this session.
+fn proposed_relations(flag: &Flag, catalog: &Catalog, merged_away: &HashSet<Uuid>) -> Vec<(String, Uuid)> {
     if flag.kind != "proposal" {
         return Vec::new();
     }
@@ -461,9 +606,21 @@ pub fn alternate_targets(flag: &Flag, catalog: &Catalog, merged_away: &HashSet<U
         .and_then(|r| r.as_array())
         .into_iter()
         .flatten()
-        .filter(|rel| rel.get("kind").and_then(|k| k.as_str()) == Some("alternate"))
-        .filter_map(|rel| rel.get("track_id").and_then(|t| t.as_str()).and_then(|s| s.parse::<Uuid>().ok()))
-        .filter(|id| *id != flag.track_id && !merged_away.contains(id) && catalog.track_index(*id).is_some())
+        .filter_map(|rel| {
+            let kind = rel.get("kind").and_then(|k| k.as_str())?.to_string();
+            let id = rel.get("track_id").and_then(|t| t.as_str()).and_then(|s| s.parse::<Uuid>().ok())?;
+            Some((kind, id))
+        })
+        .filter(|(_, id)| *id != flag.track_id && !merged_away.contains(id) && catalog.track_index(*id).is_some())
+        .collect()
+}
+
+/// Other tracks an `"alternate"` relation in `flag` points to that are still in `catalog`
+/// and not already merged away in this session.
+pub fn alternate_targets(flag: &Flag, catalog: &Catalog, merged_away: &HashSet<Uuid>) -> Vec<Uuid> {
+    proposed_relations(flag, catalog, merged_away)
+        .into_iter()
+        .filter_map(|(kind, id)| (kind == "alternate").then_some(id))
         .collect()
 }
 
@@ -529,5 +686,46 @@ mod tests {
             ]
         }));
         assert!(!is_relation_only_for(&multi, b));
+    }
+
+    #[test]
+    fn replace_relation_body_adds_new_relation_and_settles_flag() {
+        let (track, other, existing, album, flag_id, rev) = (
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+            Uuid::from_u128(3),
+            Uuid::from_u128(4),
+            Uuid::from_u128(5),
+            Uuid::from_u128(6),
+        );
+        let detail: TrackDetail = serde_json::from_value(json!({
+            "id": track,
+            "title": "Song",
+            "artist_display": "Artist",
+            "status": "released",
+            "external_revision_id": rev,
+            "file": { "id": Uuid::from_u128(7), "sha256": "", "uploaded_filename": "", "size_bytes": 0, "uploaded_at": "" },
+            "albums": [{ "album_id": album, "disc_number": 1, "track_number": 2 }],
+            "relations": [{ "kind": "remix_of", "track_id": existing, "title": "Orig", "artist_display": "A", "template": "%A is a remix of %B" }],
+        }))
+        .unwrap();
+
+        let body = replace_relation_body(flag_id, &detail, other, "instrumental_of");
+        assert_eq!(body["reason"], "rejected: instrumental_of instead");
+        assert_eq!(body["tracks"][0]["track_id"], json!(track));
+        assert_eq!(body["tracks"][0]["flags"]["settle_ids"], json!([flag_id]));
+        assert_eq!(body["tracks"][0]["facts"]["base_revision_id"], json!(rev));
+        assert_eq!(body["tracks"][0]["facts"]["albums"], json!([{ "album_id": album, "disc_number": 1, "track_number": 2 }]));
+        assert_eq!(
+            body["tracks"][0]["facts"]["relations"],
+            json!([
+                { "kind": "remix_of", "track_id": existing },
+                { "kind": "instrumental_of", "track_id": other },
+            ])
+        );
+
+        // Does not duplicate an already-present relation.
+        let dup = replace_relation_body(flag_id, &detail, existing, "remix_of");
+        assert_eq!(dup["tracks"][0]["facts"]["relations"], json!([{ "kind": "remix_of", "track_id": existing }]));
     }
 }
