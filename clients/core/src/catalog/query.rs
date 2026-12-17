@@ -302,6 +302,54 @@ impl Query {
             }
         })
     }
+
+    /// Whether track `i` (with optional `extra` text such as its import path) matches
+    /// when also considering `related` tracks (such as merge targets in Review).
+    ///
+    /// Plain words and positive terms match if `i` or any track in `related` matches.
+    /// Negated terms (`-key:…`, `og:no`, `starred:no`, `rating:none`) must match `i` and
+    /// every track in `related`, so e.g. `og:no` excludes pairs where a merge target is an
+    /// original file. When `related` is empty, behaves identically to `matches_track`.
+    pub fn matches_track_with_related(&self, catalog: &Catalog, i: u32, extra: &str, related: &[u32]) -> bool {
+        if related.is_empty() {
+            return self.matches_track(catalog, i, extra);
+        }
+        let mut cache = EvalCache::default();
+        if !self.words.is_empty() {
+            let extra = extra.to_lowercase();
+            let hit = contains_words(catalog.track_text(i), &extra, &self.words)
+                || related.iter().any(|&r| contains_words(catalog.track_text(r), "", &self.words));
+            if !hit {
+                return false;
+            }
+        }
+        self.fields.iter().filter(|term| !term.value.is_empty() || matches!(term.key, Key::Og | Key::Starred)).all(|term| {
+            if term.key == Key::Sort {
+                return true;
+            }
+            let value = term.value.to_lowercase();
+            let eval = |idx: u32, cache: &mut EvalCache| match track_has(catalog, catalog.track_at(idx), idx, term.key, &value, term.exact, None, cache) {
+                Some(matched) => if term.minus { !matched } else { matched },
+                None => false,
+            };
+            if term_is_negative(term, &value) {
+                eval(i, &mut cache) && related.iter().all(|&r| eval(r, &mut cache))
+            } else {
+                eval(i, &mut cache) || related.iter().any(|&r| eval(r, &mut cache))
+            }
+        })
+    }
+}
+
+/// Whether a query term expresses an absence/exclusion (`-key:…`, `og:no`, `starred:no`,
+/// `rating:none`), where group matching requires every track in the group to satisfy it.
+fn term_is_negative(term: &Term, value_lower: &str) -> bool {
+    let negated_value = match term.key {
+        Key::Og | Key::Starred => matches!(value_lower, "no" | "n" | "false" | "0"),
+        Key::Rating => matches!(value_lower, "none" | "unrated" | "0"),
+        _ => false,
+    };
+    term.minus ^ negated_value
 }
 
 /// Parses a sort expression like `"year desc"`, `"title asc"`, `"random"`, `"starred"`.
@@ -787,5 +835,39 @@ mod tests {
         let a_rules = cat.playlists.iter().find(|p| p.id == pa).unwrap().rules.clone();
         let found = cat.eval_playlist(Some(pa), &[], &a_rules);
         assert_eq!(found, [0]);
+    }
+
+    #[test]
+    fn related_tracks_match_positive_terms_and_require_all_for_negations() {
+        let cat = crate::catalog::fixture::sample();
+        // Track 0: "Second", Ann, og ("second_master.wav"), not starred.
+        // Track 1: "First", Ann feat. Bo, not og, starred, rated 4.
+        // Track 2: "The Third ÄÖ", Bo (prod Cy), not og, not starred, unrated.
+
+        // Positive terms match if either the track or a related target matches.
+        assert!(!Query::parse("og:yes").matches_track_with_related(&cat, 1, "", &[]));
+        assert!(Query::parse("og:yes").matches_track_with_related(&cat, 1, "", &[0]));
+        assert!(Query::parse("og:master").matches_track_with_related(&cat, 1, "", &[0]));
+        assert!(Query::parse("artist:cy").matches_track_with_related(&cat, 0, "", &[2]));
+        assert!(!Query::parse("artist:cy").matches_track_with_related(&cat, 0, "", &[1]));
+        assert!(Query::parse("second").matches_track_with_related(&cat, 1, "", &[0]));
+        // Multi-term positive queries can satisfy different terms across the pair.
+        assert!(Query::parse("artist:bo og:yes").matches_track_with_related(&cat, 2, "", &[0]));
+
+        // Negated terms require every track in the group to satisfy them.
+        assert!(!Query::parse("og:no").matches_track_with_related(&cat, 1, "", &[0]), "target 0 is og");
+        assert!(!Query::parse("-og").matches_track_with_related(&cat, 1, "", &[0]), "target 0 is og");
+        assert!(Query::parse("og:no").matches_track_with_related(&cat, 1, "", &[2]), "neither 1 nor 2 is og");
+        assert!(Query::parse("-og").matches_track_with_related(&cat, 1, "", &[2]));
+        assert!(!Query::parse("-artist:cy").matches_track_with_related(&cat, 0, "", &[2]), "target 2 has Cy");
+        assert!(Query::parse("-artist:cy").matches_track_with_related(&cat, 0, "", &[1]));
+        assert!(!Query::parse("starred:no").matches_track_with_related(&cat, 0, "", &[1]), "target 1 is starred");
+        assert!(Query::parse("starred:no").matches_track_with_related(&cat, 0, "", &[2]));
+        assert!(!Query::parse("rating:none").matches_track_with_related(&cat, 0, "", &[1]), "target 1 is rated");
+        assert!(Query::parse("rating:none").matches_track_with_related(&cat, 0, "", &[2]));
+
+        // Double negation (`-og:no`) is positive (matches if any track is og).
+        assert!(Query::parse("-og:no").matches_track_with_related(&cat, 1, "", &[0]));
+        assert!(!Query::parse("-og:no").matches_track_with_related(&cat, 1, "", &[2]));
     }
 }

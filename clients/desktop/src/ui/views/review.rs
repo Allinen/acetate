@@ -337,13 +337,14 @@ impl Review {
     fn build(&mut self, shell: &Shell, catalog: &Catalog) {
         let flags = shell.flags.list.clone();
         let vocab = shell.account.vocab.clone().unwrap_or_default();
-        let key = format!("{:?}|{:?}|{}", self.group, self.only, self.filter);
+        let key = format!("{:?}|{:?}|{}|{}|{}", self.group, self.only, self.filter, self.merged_away.len(), self.not_same.len());
         let built_for = (shell.generation, shell.flags.version, key);
         if self.built_for.as_ref() == Some(&built_for) {
             return;
         }
-        // Where each flagged track's file came from, and its import note (from the flags'
-        // details: automatic flags don't have them).
+        // Where each flagged track's file came from, its import note, and its merge
+        // targets (from the flags' details: automatic flags don't have them).
+        let done = &shell.flags.done;
         let mut file_of: HashMap<Uuid, &str> = HashMap::new();
         let mut note_of: HashMap<Uuid, &str> = HashMap::new();
         for f in flags.iter() {
@@ -354,8 +355,8 @@ impl Review {
                 note_of.entry(f.track_id).or_insert(f.note());
             }
         }
+        let targets_of = merge_targets_by_track(&flags, catalog, done, &self.merged_away, &self.not_same);
         // Every track with an open flag (not marked done here), newest flag first.
-        let done = &shell.flags.done;
         let mut flagged: Vec<(Uuid, u32, Vec<String>)> = catalog
             .issues
             .iter()
@@ -382,14 +383,16 @@ impl Review {
             self.marking.retain(|id| !ran_on.contains(id) || has_open(&catalog.issues, done, kind, id));
         }
 
-        // Words (in the title, artists, album or the file's path) and `key:value` parts.
+        // Words (in the title, artists, album or the file's path) and `key:value` parts,
+        // also matching merge targets (possible duplicates and alternate-version proposals).
         let query = crate::catalog::query::Query::parse(&self.filter);
         self.counts.clear();
         let mut entries = Vec::new();
         for (_, i, kinds) in flagged {
             let track = catalog.track_at(i);
             let path = file_of.get(&track.id()).copied().unwrap_or("");
-            if !query.matches_track(catalog, i, path) {
+            let targets = targets_of.get(&track.id()).map(Vec::as_slice).unwrap_or(&[]);
+            if !query.matches_track_with_related(catalog, i, path, targets) {
                 continue;
             }
             for kind in &kinds {
@@ -1181,6 +1184,44 @@ fn duplicate_ids(flag: &Flag) -> Vec<Uuid> {
     tracks.iter().filter_map(|t| t.get("id")?.as_str()?.parse().ok()).collect()
 }
 
+/// Catalog indices of active merge targets per flagged track: unjudged `possible_duplicate`
+/// tracks and `proposal` alternate-version targets that are still in `catalog` and not
+/// merged away in this session.
+fn merge_targets_by_track(
+    flags: &[Flag],
+    catalog: &Catalog,
+    done: &std::collections::HashSet<Uuid>,
+    merged_away: &std::collections::HashSet<Uuid>,
+    not_same: &std::collections::HashSet<(Uuid, Uuid)>,
+) -> HashMap<Uuid, Vec<u32>> {
+    let mut map: HashMap<Uuid, Vec<u32>> = HashMap::new();
+    for f in flags {
+        if done.contains(&f.id) {
+            continue;
+        }
+        let targets: Vec<Uuid> = match f.kind.as_str() {
+            "possible_duplicate" => duplicate_ids(f)
+                .into_iter()
+                .filter(|id| *id != f.track_id && !merged_away.contains(id) && !not_same.contains(&(f.track_id, *id)))
+                .collect(),
+            "proposal" => super::review_proposal::alternate_targets(f, catalog, merged_away),
+            _ => continue,
+        };
+        if targets.is_empty() {
+            continue;
+        }
+        let entry = map.entry(f.track_id).or_default();
+        for other in targets {
+            if let Some(idx) = catalog.track_index(other)
+                && !entry.contains(&idx)
+            {
+                entry.push(idx);
+            }
+        }
+    }
+    map
+}
+
 /// A flag's other tracks or artists, as links.
 fn related(ui: &mut egui::Ui, shell: &mut Shell, flag: &Flag) {
     let tracks = flag.related_tracks.as_array().cloned().unwrap_or_default();
@@ -1256,5 +1297,55 @@ mod tests {
         assert_eq!(file_name("/music/a/Song.mp3"), "Song.mp3");
         assert_eq!(folder("/music/a/Song.mp3"), "/music/a");
         assert_eq!(folder("Song.mp3"), "");
+    }
+
+    #[test]
+    fn merge_targets_include_duplicates_and_alternate_proposals() {
+        let (a, b, c, d) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+        let row = |id: Uuid, title: &str| {
+            serde_json::json!([id, title, "Ann", [], [], 1000, id, null, null, null, null, "released", [], "", false, "flac", [], [], null, null, null, null])
+        };
+        let body = serde_json::json!({
+            "format": crate::catalog::model::FORMAT,
+            "tracks": {"columns": ["id", "title", "artist_display", "credits", "albums", "duration_ms", "file_id", "cover_id", "cover_key",
+                                    "release_date", "year", "status", "genres", "created_at", "is_restricted", "codec", "groupings", "platforms", "original_filename", "bitrate", "sample_rate", "sha256"],
+                       "rows": [row(a, "A"), row(b, "B"), row(c, "C"), row(d, "D")]},
+            "albums": {"columns": ["id", "title", "kind", "artist_display", "credits", "release_date", "year", "cover_id", "cover_key", "created_at", "track_count", "duration_ms", "groupings"], "rows": []},
+            "artists": {"columns": ["id", "name", "disambiguation", "aliases", "track_count", "album_count"], "rows": []},
+            "annotations": {"columns": ["kind", "id", "play_count", "last_played_at", "rating", "starred_at"], "rows": []},
+            "issues": {"columns": ["track_id", "flags"], "rows": []},
+            "groupings": {"columns": ["id", "kind", "name", "track_count", "album_count", "artists"], "rows": []},
+            "playlists": []
+        });
+        let catalog = Catalog::build(crate::catalog::model::parse(body.to_string().as_bytes()).unwrap());
+        let mk_flag = |id: u128, kind: &str, track_id: Uuid, related: serde_json::Value, related_tracks: serde_json::Value| Flag {
+            id: Uuid::from_u128(id),
+            kind: kind.into(),
+            track_id,
+            track_title: String::new(),
+            track_artist: String::new(),
+            related,
+            related_tracks,
+            related_artists: serde_json::json!([]),
+            imported_from: None,
+        };
+        let flags = vec![
+            mk_flag(100, "possible_duplicate", a, serde_json::json!({}), serde_json::json!([{"id": b}, {"id": c}])),
+            mk_flag(
+                101,
+                "proposal",
+                a,
+                serde_json::json!({"relations": [{"kind": "alternate", "track_id": d}, {"kind": "remix_of", "track_id": c}]}),
+                serde_json::json!([]),
+            ),
+            mk_flag(102, "possible_duplicate", b, serde_json::json!({}), serde_json::json!([{"id": a}])),
+        ];
+        let done = std::collections::HashSet::from([Uuid::from_u128(102)]);
+        let merged_away = std::collections::HashSet::new();
+        let not_same = std::collections::HashSet::from([(a, c)]);
+        let targets = merge_targets_by_track(&flags, &catalog, &done, &merged_away, &not_same);
+        let idx = |id: Uuid| catalog.track_index(id).unwrap();
+        assert_eq!(targets.get(&a), Some(&vec![idx(b), idx(d)]), "b from duplicate, d from alternate proposal; c skipped (not_same + non-alternate)");
+        assert!(!targets.contains_key(&b), "done flag ignored");
     }
 }
