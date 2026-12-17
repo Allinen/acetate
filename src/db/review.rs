@@ -566,7 +566,7 @@ pub struct Flag {
     /// As stored (see the migration), minus the `tracks` / `artists` id lists: those are
     /// expanded below instead, which leaves out the ones the user can't see.
     pub related: serde_json::Value,
-    /// For possible duplicates: the similar tracks, `[{id, title, artist_display}]`. One
+    /// For possible duplicates: the matching tracks, `[{id, title, artist_display}]`. One
     /// merged since shows as the track it was merged into (not twice, and not if that's
     /// the flagged track itself).
     pub related_tracks: serde_json::Value,

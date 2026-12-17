@@ -580,39 +580,38 @@ async fn merging_settles_only_that_pairs_duplicate_flags(_: PgPoolOptions, conne
 }
 
 #[sqlx::test]
-async fn bulk_merge_takes_only_the_same_title_and_length(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+async fn bulk_merge_takes_only_audio_identical_pairs(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
     let lib = setup(connect).await?;
     let dupe = make_duplicate(&lib).await?;
-    // V and D: the same title but for case, 0.5 s apart. O looks like V too, under another title.
-    sqlx::query("UPDATE tracks SET title = 'song v' WHERE id = $1").bind(dupe.d).execute(&lib.owner).await?;
+    // V and D: audio-verified identical (even with different titles).
+    // O and V: no audio verdict (even with matching title and length) — must not be bulk-merged.
+    sqlx::query("UPDATE tracks SET title = 'other title' WHERE id = $1").bind(dupe.d).execute(&lib.owner).await?;
+    sqlx::query("UPDATE tracks SET title = (SELECT title FROM tracks WHERE id = $1) WHERE id = $2").bind(lib.v).bind(lib.o).execute(&lib.owner).await?;
     for (track, ms) in [(lib.v, 200_000), (dupe.d, 200_500), (lib.o, 200_000)] {
         sqlx::query("UPDATE files SET duration_ms = $2 WHERE id = (SELECT file_id FROM tracks WHERE id = $1)").bind(track).bind(ms).execute(&lib.owner).await?;
     }
+    sqlx::query("UPDATE review_flags SET related = $2 WHERE kind = 'possible_duplicate' AND track_id = $1")
+        .bind(lib.v)
+        .bind(json!({ "tracks": [dupe.d], "audio": { dupe.d.to_string(): { "verdict": "identical", "summary": "identical" } } }))
+        .execute(&lib.owner)
+        .await?;
     sqlx::query("INSERT INTO review_flags (kind, track_id, related) VALUES ('possible_duplicate', $1, $2)")
         .bind(lib.o)
         .bind(json!({ "tracks": [lib.v] }))
         .execute(&lib.owner)
         .await?;
     let flags: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM review_flags WHERE kind = 'possible_duplicate'").fetch_all(&lib.owner).await?;
-    let same = |ms, ignore_case| db::review_bulk::SameTrack { max_length_difference_ms: ms, ignore_case };
-    let run = |same| {
+    let run = || {
         let (app, carol, flags) = (lib.app.clone(), lib.carol, flags.clone());
         async move {
             let mut tx = db::begin(&app, Some(carol)).await?;
-            let done = db::review_bulk::merge_duplicates(&mut tx, Some(&flags), same, "bulk").await?;
+            let done = db::review_bulk::merge_duplicates(&mut tx, Some(&flags), "bulk").await?;
             anyhow::Ok((tx, done))
         }
     };
 
-    // Case matters unless told otherwise; so does the length.
-    let (_, done) = run(same(1_000, false)).await?;
-    assert!(done.merged.is_empty() && done.failed.is_empty());
-    assert_eq!(done.different, 2);
-    let (_, done) = run(same(100, true)).await?;
-    assert!(done.merged.is_empty());
-
-    // A preview, rolled back: V (older) kept, D merged; O left as it is.
-    let (tx, done) = run(same(1_000, true)).await?;
+    // A preview, rolled back: V (older) kept, D merged; unprinted O left as it is.
+    let (tx, done) = run().await?;
     tx.rollback().await?;
     assert_eq!(done.merged.iter().map(|p| (p.kept.id, p.merged.id)).collect::<Vec<_>>(), [(lib.v, dupe.d)]);
     assert_eq!(done.different, 1);
@@ -621,7 +620,7 @@ async fn bulk_merge_takes_only_the_same_title_and_length(_: PgPoolOptions, conne
     drop(tx);
 
     // For real: the same, and V's flag about D settled; O's stays open.
-    let (tx, again) = run(same(1_000, true)).await?;
+    let (tx, again) = run().await?;
     tx.commit().await?;
     assert_eq!(again.merged.iter().map(|p| (p.kept.id, p.merged.id)).collect::<Vec<_>>(), [(lib.v, dupe.d)]);
     let mut tx = db::begin(&lib.owner, None).await?;

@@ -1,7 +1,7 @@
 # Vocabulary
 
 The words Acetate knows are data, kept in one place and changed from the app: **Settings →
-Vocabulary** (admins). There are seven lists:
+Vocabulary** (admins). There are six lists:
 
 | List | What it holds |
 |---|---|
@@ -11,7 +11,6 @@ Vocabulary** (admins). There are seven lists:
 | Relations | how one track relates to another: `remix_of`, `instrumental_of`…; each reads both ways (`remix_of` ↔ `remix_to`), with a sentence for each ("%A is a remix of %B") |
 | Review flags | the kinds of flag in Review. Some are the server's own checks (no cover, no title…); others are raised by hand (`Fix later`) or made by editors in the track editor |
 | Extra kinds | `vocals`, `stems`, `video`… (what an extra is) |
-| Version words | words in a title that make it another version of a song, so "Song" and "Song (Instrumental)" are not taken for duplicates. Each has a *mark* (what versions with it have in common: `remastered` and `remaster` are both "remaster"); a word can be found anywhere in a title, for languages written without spaces |
 
 ## Locked words
 

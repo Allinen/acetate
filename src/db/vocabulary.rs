@@ -18,7 +18,6 @@ pub const LISTS: &[(&str, &str)] = &[
     ("relation_kind", "relation kind"),
     ("review_kind", "kind of review flag"),
     ("extra_kind", "kind of extra"),
-    ("version_word", "version word"),
 ];
 
 fn what(list: &str) -> &'static str {
@@ -71,14 +70,6 @@ pub struct NewWord {
     /// The sentence for the inverse, when it's a new word.
     #[serde(default)]
     pub inverse_template: Option<String>,
-    /// Version words: what two titles with it agree on ("remastered" and "remaster" are both
-    /// "remaster").
-    #[serde(default)]
-    pub mark: Option<String>,
-    /// Version words: found anywhere in a title, not as words (for languages written
-    /// without spaces between words).
-    #[serde(default)]
-    pub substring: bool,
 }
 
 fn invalid(message: impl Into<String>) -> anyhow::Error {
@@ -128,14 +119,6 @@ pub async fn add(conn: &mut PgConnection, new: NewWord) -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    if list == "version_word" {
-        let mark = new.mark.as_deref().map(str::trim).filter(|m| !m.is_empty()).ok_or_else(|| invalid("a version word needs its mark (what versions with it have in common: “remaster”)"))?;
-        if word != word.to_lowercase() {
-            return Err(invalid("a version word is in lowercase"));
-        }
-        let data = if new.substring { json!({ "mark": mark, "substring": true }) } else { json!({ "mark": mark }) };
-        return insert(conn, list, word, (new.label.trim(), new.description.trim(), new.position), None, data).await;
-    }
     if new.inverse.is_some() || new.template.is_some() {
         return Err(invalid("only relation kinds have an inverse and a sentence"));
     }
@@ -174,9 +157,6 @@ pub struct Change {
     /// A relation kind's sentence.
     #[serde(default)]
     pub template: Option<String>,
-    /// A version word's mark.
-    #[serde(default)]
-    pub mark: Option<String>,
 }
 
 async fn find(conn: &mut PgConnection, list: &str, word: &str) -> anyhow::Result<(bool, Option<String>)> {
@@ -204,12 +184,6 @@ pub async fn change(conn: &mut PgConnection, list: &str, word: &str, change: Cha
             return Err(invalid("the sentence needs %A and %B in it"));
         }
         sqlx::query!("UPDATE vocabulary SET data = jsonb_set(data, '{template}', to_jsonb($3::text)) WHERE list = $1 AND word = $2", list, word, template).execute(&mut *conn).await?;
-    }
-    if let Some(mark) = change.mark.as_deref().map(str::trim) {
-        if list != "version_word" || mark.is_empty() {
-            return Err(invalid("only a version word has a mark, and it isn't empty"));
-        }
-        sqlx::query!("UPDATE vocabulary SET data = jsonb_set(data, '{mark}', to_jsonb($3::text)) WHERE list = $1 AND word = $2", list, word, mark).execute(&mut *conn).await?;
     }
     sqlx::query!(
         "UPDATE vocabulary SET label = COALESCE($3, label), description = COALESCE($4, description), position = COALESCE($5, position)

@@ -164,7 +164,7 @@ stale proposal) stays marked.
 - Any kind but proposals: mark the flags done, with one note.
 - Ambiguous artist: credit each name to one of its candidates, on all its tracks at once.
 - No album: give each track a single of its own.
-- Possible duplicate: merge the pairs with the same title and about the same length.
+- Possible duplicate: merge the pairs whose audio is verified identical.
 - Proposal: a row per run of each tool (who proposed them, and the run's id). **Preview**
   says how many would be adopted and how many tracks changed since; **Adopt N** then adopts
   them, each as Adopt does one (those changed since stay open). **Reject N** takes the reason

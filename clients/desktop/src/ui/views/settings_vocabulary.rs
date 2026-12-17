@@ -14,14 +14,13 @@ use crate::ui::task::Task;
 use crate::ui::theme::PALETTE as P;
 use crate::ui::{widgets, Shell};
 
-const LISTS: [(&str, &str, &str); 7] = [
+const LISTS: [(&str, &str, &str); 6] = [
     ("status", "Statuses", "where a track stands: released, demo…"),
     ("credit_role", "Credit roles", "how an artist is on a track or album: primary, featured, producer…"),
     ("album_kind", "Album kinds", "album, single, EP…"),
     ("relation_kind", "Relations", "how one track relates to another: remix, instrumental…; each reads both ways"),
     ("review_kind", "Review flags", "the kinds of flag in Review (the automatic ones are the server's own checks)"),
     ("extra_kind", "Extra kinds", "vocals, stems, a video…"),
-    ("version_word", "Version words", "words in a title that make it another version of a song, so “Song” and “Song (Instrumental)” aren't taken for duplicates; the mark is what versions have in common (remastered, remaster)"),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -42,7 +41,6 @@ struct Draft {
     label: String,
     description: String,
     template: String,
-    mark: String,
 }
 
 #[derive(Default)]
@@ -55,7 +53,6 @@ pub struct VocabularyTab {
     adding: Draft,
     adding_inverse: String,
     adding_inverse_template: String,
-    adding_substring: bool,
     action: Task<Result<String, String>>,
     said: Option<Result<String, String>>,
 }
@@ -75,7 +72,6 @@ impl VocabularyTab {
                 self.adding = Draft::default();
                 self.adding_inverse.clear();
                 self.adding_inverse_template.clear();
-                self.adding_substring = false;
                 self.opened(shell);
                 // The forms everywhere use the new words.
                 shell.account.refresh_vocab(&shell.api, shell.runtime.handle(), &shell.waker);
@@ -128,7 +124,6 @@ impl VocabularyTab {
             label: w.label.clone(),
             description: w.description.clone(),
             template: w.data.get("template").and_then(|t| t.as_str()).unwrap_or("").to_string(),
-            mark: w.data.get("mark").and_then(|t| t.as_str()).unwrap_or("").to_string(),
         });
         let path = format!("/api/vocabulary/{}/{}", w.list, w.word);
         ui.horizontal_wrapped(|ui| {
@@ -150,22 +145,12 @@ impl VocabularyTab {
             })
             .color(P.faint));
         });
-        if w.list == "version_word" {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("mark").color(P.faint));
-                ui.add(egui::TextEdit::singleline(&mut draft.mark).desired_width(180.0));
-                if w.data.get("substring").and_then(|s| s.as_bool()) == Some(true) {
-                    ui.label(RichText::new("found anywhere in a title").color(P.faint));
-                }
-            });
-        }
         if w.list == "relation_kind" {
             ui.add(egui::TextEdit::singleline(&mut draft.template).hint_text("%A is a remix of %B").desired_width(420.0));
         }
         ui.add(egui::TextEdit::singleline(&mut draft.description).hint_text("a note about it").desired_width(420.0));
         let template_was = w.data.get("template").and_then(|t| t.as_str()).unwrap_or("");
-        let mark_was = w.data.get("mark").and_then(|t| t.as_str()).unwrap_or("");
-        let changed = (w.list == "version_word" && draft.mark != mark_was) || draft.rename != w.word || draft.label != w.label || draft.description != w.description || (w.list == "relation_kind" && draft.template != template_was);
+        let changed = draft.rename != w.word || draft.label != w.label || draft.description != w.description || (w.list == "relation_kind" && draft.template != template_was);
         ui.horizontal(|ui| {
             if ui.add_enabled(changed && !busy, egui::Button::new("Save").small()).clicked() {
                 let mut body = serde_json::json!({ "label": draft.label, "description": draft.description });
@@ -174,9 +159,6 @@ impl VocabularyTab {
                 }
                 if w.list == "relation_kind" && draft.template != template_was {
                     body["template"] = serde_json::json!(draft.template);
-                }
-                if w.list == "version_word" && draft.mark != mark_was {
-                    body["mark"] = serde_json::json!(draft.mark.trim());
                 }
                 let path = path.clone();
                 self.action.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::PUT, &path, Some(body)).await.map(|_| "Saved.".to_string()).map_err(|e| e.message) });
@@ -207,20 +189,12 @@ impl VocabularyTab {
                 ui.add(egui::TextEdit::singleline(&mut self.adding_inverse_template).hint_text("its sentence the other way: %B is a cover of %A").desired_width(420.0));
             }
         }
-        if list == "version_word" {
-            ui.add(egui::TextEdit::singleline(&mut self.adding.mark).hint_text("its mark: what versions with it have in common").desired_width(420.0));
-            ui.checkbox(&mut self.adding_substring, "found anywhere in a title (for languages written without spaces)");
-        }
         if !review {
             ui.add(egui::TextEdit::singleline(&mut self.adding.description).hint_text("a note about it").desired_width(420.0));
         }
         let ready = if review { !self.adding.label.trim().is_empty() } else { !self.adding.rename.trim().is_empty() };
         if ui.add_enabled(ready && !busy, egui::Button::new("Add")).clicked() {
             let mut body = serde_json::json!({ "list": list, "word": self.adding.rename.trim(), "label": self.adding.label.trim(), "description": self.adding.description.trim() });
-            if list == "version_word" {
-                body["mark"] = serde_json::json!(self.adding.mark.trim());
-                body["substring"] = serde_json::json!(self.adding_substring);
-            }
             if relation {
                 body["template"] = serde_json::json!(self.adding.template.trim());
                 let inverse = if self.adding_inverse.trim().is_empty() { self.adding.rename.trim() } else { self.adding_inverse.trim() };

@@ -7,11 +7,11 @@ use crate::db;
 use crate::db::vocabulary::{Change, NewWord};
 
 fn new(list: &str, word: &str) -> NewWord {
-    NewWord { list: list.into(), word: word.into(), label: String::new(), description: String::new(), position: 0, inverse: None, template: None, inverse_template: None, mark: None, substring: false }
+    NewWord { list: list.into(), word: word.into(), label: String::new(), description: String::new(), position: 0, inverse: None, template: None, inverse_template: None }
 }
 
 fn change() -> Change {
-    Change { rename_to: None, label: None, description: None, position: None, template: None, mark: None }
+    Change { rename_to: None, label: None, description: None, position: None, template: None }
 }
 
 #[sqlx::test]

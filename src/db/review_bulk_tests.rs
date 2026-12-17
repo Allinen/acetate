@@ -249,9 +249,8 @@ async fn bulk_merge_uses_audio_verdict_regardless_of_title(_: PgPoolOptions, con
     .fetch_one(&lib.owner)
     .await?;
 
-    let same = db::review_bulk::SameTrack { max_length_difference_ms: 2_000, ignore_case: true };
     let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
-    let merged = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag_id]), same, "audio identical").await?;
+    let merged = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag_id]), "audio identical").await?;
     tx.commit().await?;
     assert_eq!(merged.merged.len(), 1);
     assert_eq!(merged.different, 0);
@@ -275,7 +274,7 @@ async fn bulk_merge_uses_audio_verdict_regardless_of_title(_: PgPoolOptions, con
     .await?;
 
     let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
-    let skipped = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag2]), same, "partial").await?;
+    let skipped = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag2]), "partial").await?;
     tx.commit().await?;
     assert_eq!(skipped.merged.len(), 0);
     assert_eq!(skipped.different, 1);
@@ -362,9 +361,8 @@ async fn bulk_merge_picks_smarter_metadata_fields(_: PgPoolOptions, connect: PgC
     .fetch_one(&lib.owner)
     .await?;
 
-    let same = db::review_bulk::SameTrack { max_length_difference_ms: 2_000, ignore_case: true };
     let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
-    let done = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag_id]), same, "smart bulk").await?;
+    let done = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag_id]), "smart bulk").await?;
     tx.commit().await?;
     assert_eq!(done.merged.len(), 1);
     assert!(done.merged[0].merged_file_kept, "OG file wins even over higher-format non-OG file");

@@ -6,8 +6,8 @@
 //! * Ambiguous artist: the flags by the name in the tags, each name credited to one of its
 //!   candidates on all its tracks at once (`POST /api/review/ambiguous`: a revision each).
 //! * No album: each track gets a single of its own (`POST /api/tracks/singles`).
-//! * Possible duplicate: the pairs with the same title and about the same length are
-//!   merged (`POST /api/review/merge-duplicates`), after a preview of exactly which.
+//! * Possible duplicate: the pairs whose audio is verified identical are merged
+//!   (`POST /api/review/merge-duplicates`), after a preview of exactly which.
 //! * Proposal: by the tool and run that made them, each run previewed, then adopted
 //!   (`POST /api/review/adopt`: each as Adopt makes one, a track changed since left open)
 //!   or rejected with why (which the tool reads back).
@@ -82,16 +82,8 @@ struct Merged {
     failed: Vec<Pair>,
 }
 
-/// How the pairs are told the same (what a preview was made with).
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct SameTrack {
-    max_length_difference_ms: i64,
-    ignore_case: bool,
-}
-
-/// A preview or a real run, and what it was made with.
+/// A preview or a real run.
 struct MergeRun {
-    same: SameTrack,
     dry_run: bool,
     result: Result<Merged, String>,
 }
@@ -161,8 +153,7 @@ pub struct ReviewBulk {
     progress: Arc<AtomicUsize>,
     answer: Arc<Mutex<Vec<Answer>>>,
     singles: Option<Result<String, String>>,
-    /// Possible duplicates: how to tell the same track, and the last preview or run.
-    same: SameTrack,
+    /// Possible duplicates: the last preview or run.
     merge: Option<MergeRun>,
 }
 
@@ -199,7 +190,6 @@ impl ReviewBulk {
             progress: Arc::default(),
             answer: Arc::default(),
             singles: None,
-            same: SameTrack { max_length_difference_ms: 1_000, ignore_case: false },
             merge: None,
         }
     }
@@ -472,24 +462,16 @@ impl ReviewBulk {
         });
     }
 
-    /// Possible duplicates: the options, a preview of the pairs, and the button. `merge`:
+    /// Possible duplicates: a preview of the pairs and the merge button. `merge`:
     /// Some(dry run?) when one is asked for.
     fn duplicates(&mut self, ui: &mut egui::Ui, merge: &mut Option<bool>) {
         ui.label(RichText::new("Merge the exact duplicates").font(font(14.0, semibold())));
-        ui.label("Of the pairs these flags name, audio-printed pairs whose verdict is “identical” are merged (regardless of title or length); non-identical printed pairs stay flagged. Unprinted pairs fall back to the title and length options below. The older track is kept with the better file (original/OG file first, then WAV over FLAC over MP3, then the bigger) and smarter metadata picks (longer title/genres/comment, more artists, older/more specific date, non-default status). Each merge can be undone on the kept track's page.");
+        ui.label("Of the pairs these flags name, those whose audio verdict is “identical” are merged; non-identical and unprinted pairs stay flagged. The older track is kept with the better file (original/OG file first, then WAV over FLAC over MP3, then the bigger) and smarter metadata picks (longer title/genres/comment, more artists, older/more specific date, non-default status). Each merge can be undone on the kept track's page.");
         if self.flags.len() > MERGE_LIMIT {
             ui.label(RichText::new(format!("More than {} flags shown: filter to fewer.", thousands(MERGE_LIMIT))).color(P.danger));
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label("Lengths at most");
-            ui.add(egui::DragValue::new(&mut self.same.max_length_difference_ms).range(0..=10_000).speed(50).suffix(" ms"));
-            ui.label("apart");
-            ui.add_space(12.0);
-            ui.checkbox(&mut self.same.ignore_case, "Titles may differ in case (“Intro”, “INTRO”)");
-        });
-        // A preview stands for these options only, and a real run is done.
-        let previewed = self.merge.as_ref().is_some_and(|m| m.dry_run && m.same == self.same && m.result.is_ok());
+        let previewed = self.merge.as_ref().is_some_and(|m| m.dry_run && m.result.is_ok());
         let ran = self.merge.as_ref().is_some_and(|m| !m.dry_run && m.result.is_ok());
         let count = self.merge.as_ref().and_then(|m| m.result.as_ref().ok()).map(|m| m.merged.len()).unwrap_or(0);
         ui.horizontal(|ui| {
@@ -514,12 +496,9 @@ impl ReviewBulk {
             }
         };
         let (merged, failed) = if run.dry_run { ("would be merged", "would fail") } else { ("merged", "failed") };
-        let mut text = format!("{} pairs {merged}, {} left as they are (audio, title, or length differs)", thousands(done.merged.len()), thousands(done.different));
+        let mut text = format!("{} pairs {merged}, {} left as they are (audio differs or unprinted)", thousands(done.merged.len()), thousands(done.different));
         if !done.failed.is_empty() {
             text.push_str(&format!(", {} {failed}", thousands(done.failed.len())));
-        }
-        if run.dry_run && run.same != self.same {
-            text.push_str(" — options changed since: preview again");
         }
         ui.label(RichText::new(text).color(if run.dry_run { P.muted } else { P.accent }));
         egui::ScrollArea::vertical().id_salt("review-bulk-pairs").max_height(240.0).show(ui, |ui| {
@@ -534,18 +513,15 @@ impl ReviewBulk {
 
     fn merge_duplicates(&mut self, shell: &Shell, dry_run: bool) {
         self.sending = true;
-        let same = self.same;
         let (api, answer, ctx, flags, reason) = (shell.api.clone(), self.answer.clone(), shell.ctx.clone(), self.flags.clone(), self.reason.trim().to_string());
         shell.runtime.spawn(async move {
             let body = serde_json::json!({
                 "flag_ids": flags,
-                "max_length_difference_ms": same.max_length_difference_ms,
-                "ignore_case": same.ignore_case,
                 "reason": reason,
                 "dry_run": dry_run,
             });
             let result = api.send_json::<Merged>(reqwest::Method::POST, "/api/review/merge-duplicates", Some(body)).await.map_err(|err| err.message);
-            answer.lock().unwrap().push(Answer::Merge(MergeRun { same, dry_run, result }));
+            answer.lock().unwrap().push(Answer::Merge(MergeRun { dry_run, result }));
             ctx.request_repaint();
         });
     }

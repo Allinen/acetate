@@ -38,6 +38,6 @@ possible yet, so be careful!
 
 ## In bulk
 
-Review's bulk tools merge every "possible duplicate" pair with exactly the same title and
-about the same length, after showing exactly which pairs, and can be filtered. They keep the
-better file (WAV over FLAC over MP3, then the bigger).
+Review's bulk tools merge every "possible duplicate" pair whose audio is verified identical,
+after showing exactly which pairs, and can be filtered. They keep the better file (original
+files first, then WAV over FLAC over MP3, then the bigger) and pick the richer metadata fields.

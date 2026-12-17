@@ -723,8 +723,8 @@ async fn new_track(
 
     // 4. Creating a track only adds rows, but it looks across the whole library: for
     //    artists, albums and platform ids that already exist (also ones only on tracks the
-    //    uploader can't see), and for similar titles to flag. So it runs as the system
-    //    (see `db::as_system`); what the uploader gets back is filtered afterwards.
+    //    uploader can't see). So it runs as the system (see `db::as_system`); what the
+    //    uploader gets back is filtered afterwards.
     let system = db::as_system(conn).await?;
     // The first revision says where its values came from.
     let variant_label = if described_metadata.is_some() { "From the description" } else { "File tags" }.to_string();
@@ -1599,8 +1599,8 @@ async fn create_track_rows(
     // is now.
     db::problems::resolve_imported(conn, file.sha256, track_id, "imported").await?;
 
-    // Things a person should look at: an artist name that matched several artists, the
-    // same song id as another track, and tracks by the same artists with a similar title.
+    // Things a person should look at: an artist name that matched several artists, and the
+    // same song id as another track. Audio duplicate flagging runs after commit.
     // Nothing is merged automatically. (Not for a track playing a stored file: it's about
     // to be merged into the track that has it, see `merge_duplicate`.)
     if file.shared_file.is_some() {

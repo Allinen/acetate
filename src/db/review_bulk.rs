@@ -5,8 +5,8 @@
 //! * `make_singles`: tracks on no album each get a single of their own (named after the
 //!   track, credited to its primary artists, with its release date and covers; the track
 //!   as disc 1, track 1), so the "missing album" flag settles itself;
-//! * `merge_duplicates`: possible duplicates with the same title and about the same
-//!   length are merged (the `merge-duplicates` command too);
+//! * `merge_duplicates`: possible duplicates whose audio is verified identical are
+//!   merged;
 //! * `adopt_proposals`: proposals adopted, each as one adopted by itself (a tool's batch
 //!   of date fixes, say);
 //! * resolving many flags at once is `review::resolve_many`.
@@ -166,16 +166,6 @@ pub async fn make_single(conn: &mut PgConnection, track: Uuid, variant: Option<U
     Ok(Some(album))
 }
 
-/// How `merge_duplicates` tells the same track.
-#[derive(Debug, Clone, Copy)]
-pub struct SameTrack {
-    /// How far apart the two lengths may be, in milliseconds. An unknown length is never
-    /// close enough: not clear enough to merge without a look.
-    pub max_length_difference_ms: i64,
-    /// Titles that differ only in case ("Intro" and "INTRO") count as the same.
-    pub ignore_case: bool,
-}
-
 /// One side of a pair `merge_duplicates` looked at.
 #[derive(Debug, Clone, Serialize)]
 pub struct PairTrack {
@@ -209,7 +199,8 @@ pub struct MergedPair {
 #[derive(Debug, Default, Serialize)]
 pub struct MergedDuplicates {
     pub merged: Vec<MergedPair>,
-    /// Pairs whose titles or lengths differ: left as they are, flagged.
+    /// Pairs whose audio is not verified identical (non-identical or unprinted): left as
+    /// they are, flagged.
     pub different: usize,
     /// Pairs whose merge failed (e.g. one can't be seen): their flags stay open.
     pub failed: Vec<FailedPair>,
@@ -222,8 +213,8 @@ pub struct FailedPair {
     pub error: String,
 }
 
-/// Merges the pairs the open "possible duplicate" `flags` name (`None`: all of them) that
-/// are clearly the same track: the same title and about the same length (`same`). Each
+/// Merges the pairs the open "possible duplicate" `flags` name (`None`: all of them) whose
+/// audio is verified identical (`verdict == "identical"`). Each
 /// is an ordinary merge (`revisions::merge_tracks`: revisioned, settles the pair's flags,
 /// can be undone on the kept track's page), each in a savepoint: one that fails is left
 /// out and the rest go on. The older track is kept; fields and file are chosen by
@@ -232,7 +223,7 @@ pub struct FailedPair {
 ///
 /// A track merged by an earlier pair is looked at as the track it went into (A looks like
 /// B, B like C: C is compared with A, once B is A). Rolled back, it's an exact preview.
-pub async fn merge_duplicates(conn: &mut PgConnection, flags: Option<&[Uuid]>, same: SameTrack, reason: &str) -> anyhow::Result<MergedDuplicates> {
+pub async fn merge_duplicates(conn: &mut PgConnection, flags: Option<&[Uuid]>, reason: &str) -> anyhow::Result<MergedDuplicates> {
     // Every pair a flag names: (flagged track, one of the tracks it looks like, optional audio verdict).
     let pairs = sqlx::query!(
         r#"
@@ -264,22 +255,9 @@ pub async fn merge_duplicates(conn: &mut PgConnection, flags: Option<&[Uuid]>, s
         if !seen.insert((a.id.min(b.id), a.id.max(b.id))) {
             continue;
         }
-        let eligible = match pair.audio_verdict.as_deref() {
-            // Audio-verified identical master: merge regardless of title/length differences.
-            Some("identical") => true,
-            // Audio-verified non-identical (different ending, different master, different audio): never bulk-merge.
-            Some(_) => false,
-            // Legacy/unprinted flag without an audio verdict: fall back to title + length check.
-            None => {
-                let length_ok = match (a.duration_ms, b.duration_ms) {
-                    (Some(x), Some(y)) => (x - y).abs() <= same.max_length_difference_ms,
-                    _ => false,
-                };
-                let same_title = if same.ignore_case { a.title.to_lowercase() == b.title.to_lowercase() } else { a.title == b.title };
-                same_title && length_ok
-            }
-        };
-        if !eligible {
+        // Only audio-verified identical pairs are bulk-merged; non-identical and unprinted
+        // pairs stay flagged for manual review.
+        if pair.audio_verdict.as_deref() != Some("identical") {
             done.different += 1;
             continue;
         }
