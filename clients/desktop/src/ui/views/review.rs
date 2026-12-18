@@ -219,7 +219,13 @@ impl Review {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Review").font(font(28.0, bold())));
             ui.add_space(12.0);
-            let hint = if self.showing_not_imported { "/  filter: words in the name, folder, reason or tags" } else { "/  filter: words, or artist:… album:… year:… status:… flag:…" };
+            let hint = if self.showing_not_imported {
+                "/  filter: words in the name, folder, reason or tags"
+            } else if self.showing_duplicate_covers {
+                "/  filter: artist, title, or artist:…"
+            } else {
+                "/  filter: words, or artist:… album:… year:… status:… flag:…"
+            };
             ui.add(egui::TextEdit::singleline(&mut self.filter).id(egui::Id::unique(super::FILTER_ID)).hint_text(hint).desired_width(260.0));
             egui::ComboBox::from_id_salt("review-group").selected_text(format!("group by {}", self.group.name())).show_ui(ui, |ui| {
                 for group in Group::ALL {
@@ -315,7 +321,11 @@ impl Review {
         self.tool_proposals.show(ui, shell);
         if self.showing_duplicate_covers {
             ui.add_space(6.0);
-            self.duplicate_covers.show(ui, shell);
+            let mut by_artist = self.group == Group::Artist;
+            self.duplicate_covers.show(ui, shell, &self.filter, &mut by_artist);
+            if by_artist != (self.group == Group::Artist) {
+                self.group = if by_artist { Group::Artist } else { Group::None };
+            }
             return;
         }
         if self.showing_unlinked {

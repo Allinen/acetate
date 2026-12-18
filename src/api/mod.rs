@@ -347,6 +347,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tracks/{id}/covers/order", require(&[EditMetadata], put(covers::order_track)))
         .route("/api/albums/{id}/covers/order", require(&[EditMetadata], put(covers::order_album)))
         .route("/api/covers/duplicates", require(&[EditMetadata], get(covers::list_duplicates)))
+        .route("/api/covers/duplicates/bulk-merge", require(&[EditMetadata], post(covers::bulk_merge_duplicates)))
+        .route("/api/covers/duplicates/bulk-dismiss", require(&[EditMetadata], post(covers::bulk_dismiss_duplicates)))
         .route("/api/covers/duplicates/{id}/merge", require(&[EditMetadata], post(covers::merge_duplicate)))
         .route("/api/covers/duplicates/{id}/dismiss", require(&[EditMetadata], post(covers::dismiss_duplicate)))
         // Trash. Restoring checks per kind (covers: edit_metadata, sources: edit_sources,

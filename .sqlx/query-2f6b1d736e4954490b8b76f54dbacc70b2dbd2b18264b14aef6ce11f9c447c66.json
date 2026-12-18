@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE cover_duplicates\n        SET resolved_at = now(), resolved_by = current_app_user(), resolution = 'dismissed'\n        WHERE id = ANY($1) AND resolved_at IS NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f6b1d736e4954490b8b76f54dbacc70b2dbd2b18264b14aef6ce11f9c447c66"
+}

@@ -1,0 +1,118 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at\n        FROM cover_duplicates cd\n        LEFT JOIN LATERAL (\n            SELECT ar.name\n            FROM covers c\n            LEFT JOIN track_credits tc ON tc.track_id = c.track_id\n            LEFT JOIN album_credits ac ON ac.album_id = c.album_id\n            JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)\n            WHERE $5::bool\n              AND c.trashed_at IS NULL\n              AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)\n            ORDER BY (COALESCE(tc.role, ac.role) = 'primary') DESC,\n                     COALESCE(tc.position, ac.position) ASC,\n                     lower(ar.name) ASC\n            LIMIT 1\n        ) primary_artist ON true\n        WHERE cd.resolved_at IS NULL\n          AND ($1::text IS NULL OR cd.match_kind = $1)\n          AND ($2::uuid IS NULL OR EXISTS (\n              SELECT 1\n              FROM covers c\n              LEFT JOIN track_credits tc ON tc.track_id = c.track_id\n              LEFT JOIN album_credits ac ON ac.album_id = c.album_id\n              WHERE c.trashed_at IS NULL\n                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)\n                AND (tc.artist_id = $2 OR ac.artist_id = $2)\n          ))\n          AND ($3::text IS NULL OR EXISTS (\n              SELECT 1\n              FROM covers c\n              LEFT JOIN track_credits tc ON tc.track_id = c.track_id\n              LEFT JOIN album_credits ac ON ac.album_id = c.album_id\n              JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)\n              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id\n              WHERE c.trashed_at IS NULL\n                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)\n                AND (strpos(lower(ar.name), $3) > 0 OR strpos(lower(COALESCE(aa.alias, '')), $3) > 0)\n          ))\n          AND ($4::text IS NULL OR EXISTS (\n              SELECT 1\n              FROM covers c\n              LEFT JOIN tracks t ON t.id = c.track_id\n              LEFT JOIN albums al ON al.id = c.album_id\n              LEFT JOIN track_credits tc ON tc.track_id = c.track_id\n              LEFT JOIN album_credits ac ON ac.album_id = c.album_id\n              LEFT JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)\n              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id\n              WHERE c.trashed_at IS NULL\n                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)\n                AND (\n                    strpos(lower(COALESCE(t.title, '')), $4) > 0\n                    OR strpos(lower(COALESCE(al.title, '')), $4) > 0\n                    OR strpos(lower(COALESCE(ar.name, '')), $4) > 0\n                    OR strpos(lower(COALESCE(aa.alias, '')), $4) > 0\n                )\n          ))\n        ORDER BY\n            CASE WHEN $5::bool THEN (primary_artist.name IS NULL) ELSE false END ASC,\n            CASE WHEN $5::bool THEN lower(COALESCE(primary_artist.name, '')) ELSE '' END ASC,\n            cd.match_kind = 'visual_duplicate' DESC,\n            cd.phash_dist ASC,\n            cd.created_at DESC,\n            cd.id ASC\n        LIMIT $6 OFFSET $7\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "blob_a",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_a"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "blob_b",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_b"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "match_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "match_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "phash_dist",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "phash_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "dhash_dist",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "dhash_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "color_dist",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "color_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8beed0087870c292a846d238f588af1bc72064d90dfcd0d4b1d375ea178b64d9"
+}

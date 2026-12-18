@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    SELECT DISTINCT c.blob_sha256\n                    FROM covers c\n                    JOIN sources s ON s.cover_id = c.id\n                    WHERE c.trashed_at IS NULL AND c.blob_sha256 IN ($1, $2)\n                    ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blob_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "covers",
+            "name": "blob_sha256"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "9a7e2c705edc2e06e385b681b040989c5f63ebcd690175593d4c343b3a531bfc"
+}

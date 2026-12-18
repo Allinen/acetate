@@ -163,11 +163,17 @@ pub async fn record_duplicate(
     Ok(res.rows_affected() > 0)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CoverOwnerSummary {
     pub kind: String,
     pub id: Uuid,
     pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CoverArtistSummary {
+    pub id: Uuid,
+    pub name: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -188,6 +194,7 @@ pub struct CoverBlobInfo {
     pub track_count: i64,
     pub album_count: i64,
     pub sample_owners: Vec<CoverOwnerSummary>,
+    pub artists: Vec<CoverArtistSummary>,
     pub descriptions: Vec<String>,
     pub sources: Vec<Source>,
 }
@@ -203,6 +210,7 @@ pub struct DuplicateCoverItem {
     /// `"a"`, `"b"`, or `"tie"`.
     pub recommended: String,
     pub created_at: DateTime<Utc>,
+    pub artists: Vec<CoverArtistSummary>,
     pub a: CoverBlobInfo,
     pub b: CoverBlobInfo,
 }
@@ -213,22 +221,87 @@ pub struct DuplicateCoversPage {
     pub items: Vec<DuplicateCoverItem>,
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct ListOpenFilter<'a> {
+    pub match_kind: Option<&'a str>,
+    pub artist_id: Option<Uuid>,
+    pub artist: Option<&'a str>,
+    pub q: Option<&'a str>,
+    pub sort_by_artist: bool,
+}
+
+fn recommend_side(pa: &ImagePrint, a_has_sources: bool, pb: &ImagePrint, b_has_sources: bool) -> &'static str {
+    let score_a = quality_score(pa, a_has_sources);
+    let score_b = quality_score(pb, b_has_sources);
+    if (score_a - score_b).abs() < 2.0 {
+        "tie"
+    } else if score_a > score_b {
+        "a"
+    } else {
+        "b"
+    }
+}
+
 /// Lists open duplicate cover pairs visible to the current user, with full quality
-/// telemetry, usage counts, comments, and sources for both sides, plus the total open count.
+/// telemetry, usage counts, artists, comments, and sources for both sides, plus the total open count.
 pub async fn list_open(
     conn: &mut PgConnection,
     limit: i64,
     offset: i64,
-    match_kind: Option<&str>,
+    filter: &ListOpenFilter<'_>,
 ) -> sqlx::Result<DuplicateCoversPage> {
+    let artist_q = filter.artist.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+    let text_q = filter.q.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
+
     let total = sqlx::query_scalar!(
         r#"
         SELECT COUNT(*) AS "count!"
-        FROM cover_duplicates
-        WHERE resolved_at IS NULL
-          AND ($1::text IS NULL OR match_kind = $1)
+        FROM cover_duplicates cd
+        WHERE cd.resolved_at IS NULL
+          AND ($1::text IS NULL OR cd.match_kind = $1)
+          AND ($2::uuid IS NULL OR EXISTS (
+              SELECT 1
+              FROM covers c
+              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
+              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
+              WHERE c.trashed_at IS NULL
+                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
+                AND (tc.artist_id = $2 OR ac.artist_id = $2)
+          ))
+          AND ($3::text IS NULL OR EXISTS (
+              SELECT 1
+              FROM covers c
+              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
+              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
+              JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
+              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id
+              WHERE c.trashed_at IS NULL
+                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
+                AND (strpos(lower(ar.name), $3) > 0 OR strpos(lower(COALESCE(aa.alias, '')), $3) > 0)
+          ))
+          AND ($4::text IS NULL OR EXISTS (
+              SELECT 1
+              FROM covers c
+              LEFT JOIN tracks t ON t.id = c.track_id
+              LEFT JOIN albums al ON al.id = c.album_id
+              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
+              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
+              LEFT JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
+              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id
+              WHERE c.trashed_at IS NULL
+                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
+                AND (
+                    strpos(lower(COALESCE(t.title, '')), $4) > 0
+                    OR strpos(lower(COALESCE(al.title, '')), $4) > 0
+                    OR strpos(lower(COALESCE(ar.name, '')), $4) > 0
+                    OR strpos(lower(COALESCE(aa.alias, '')), $4) > 0
+                )
+          ))
         "#,
-        match_kind
+        filter.match_kind,
+        filter.artist_id,
+        artist_q,
+        text_q,
     )
     .fetch_one(&mut *conn)
     .await?;
@@ -239,16 +312,78 @@ pub async fn list_open(
 
     let pairs = sqlx::query!(
         r#"
-        SELECT id, blob_a, blob_b, match_kind, phash_dist, dhash_dist, color_dist, created_at
-        FROM cover_duplicates
-        WHERE resolved_at IS NULL
-          AND ($1::text IS NULL OR match_kind = $1)
-        ORDER BY match_kind = 'visual_duplicate' DESC, phash_dist ASC, created_at DESC, id ASC
-        LIMIT $2 OFFSET $3
+        SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at
+        FROM cover_duplicates cd
+        LEFT JOIN LATERAL (
+            SELECT ar.name
+            FROM covers c
+            LEFT JOIN track_credits tc ON tc.track_id = c.track_id
+            LEFT JOIN album_credits ac ON ac.album_id = c.album_id
+            JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
+            WHERE $5::bool
+              AND c.trashed_at IS NULL
+              AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
+            ORDER BY (COALESCE(tc.role, ac.role) = 'primary') DESC,
+                     COALESCE(tc.position, ac.position) ASC,
+                     lower(ar.name) ASC
+            LIMIT 1
+        ) primary_artist ON true
+        WHERE cd.resolved_at IS NULL
+          AND ($1::text IS NULL OR cd.match_kind = $1)
+          AND ($2::uuid IS NULL OR EXISTS (
+              SELECT 1
+              FROM covers c
+              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
+              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
+              WHERE c.trashed_at IS NULL
+                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
+                AND (tc.artist_id = $2 OR ac.artist_id = $2)
+          ))
+          AND ($3::text IS NULL OR EXISTS (
+              SELECT 1
+              FROM covers c
+              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
+              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
+              JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
+              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id
+              WHERE c.trashed_at IS NULL
+                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
+                AND (strpos(lower(ar.name), $3) > 0 OR strpos(lower(COALESCE(aa.alias, '')), $3) > 0)
+          ))
+          AND ($4::text IS NULL OR EXISTS (
+              SELECT 1
+              FROM covers c
+              LEFT JOIN tracks t ON t.id = c.track_id
+              LEFT JOIN albums al ON al.id = c.album_id
+              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
+              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
+              LEFT JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
+              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id
+              WHERE c.trashed_at IS NULL
+                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
+                AND (
+                    strpos(lower(COALESCE(t.title, '')), $4) > 0
+                    OR strpos(lower(COALESCE(al.title, '')), $4) > 0
+                    OR strpos(lower(COALESCE(ar.name, '')), $4) > 0
+                    OR strpos(lower(COALESCE(aa.alias, '')), $4) > 0
+                )
+          ))
+        ORDER BY
+            CASE WHEN $5::bool THEN (primary_artist.name IS NULL) ELSE false END ASC,
+            CASE WHEN $5::bool THEN lower(COALESCE(primary_artist.name, '')) ELSE '' END ASC,
+            cd.match_kind = 'visual_duplicate' DESC,
+            cd.phash_dist ASC,
+            cd.created_at DESC,
+            cd.id ASC
+        LIMIT $6 OFFSET $7
         "#,
-        match_kind,
+        filter.match_kind,
+        filter.artist_id,
+        artist_q,
+        text_q,
+        filter.sort_by_artist,
         limit,
-        offset
+        offset,
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -318,11 +453,49 @@ pub async fn list_open(
     let cover_ids: Vec<Uuid> = covers.iter().map(|c| c.id).collect();
     let mut sources_by_cover = super::sources::list_for_covers(conn, &cover_ids).await?;
 
+    // Load artists credited on all involved tracks and albums (primary artists first).
+    let mut track_ids: Vec<Uuid> = covers.iter().filter_map(|c| c.track_id).collect();
+    track_ids.sort();
+    track_ids.dedup();
+    let mut album_ids: Vec<Uuid> = covers.iter().filter_map(|c| c.album_id).collect();
+    album_ids.sort();
+    album_ids.dedup();
+
+    let credit_rows = sqlx::query!(
+        r#"
+        SELECT tc.track_id AS "owner_id!", ar.id AS "artist_id!", ar.name AS "name!",
+               (tc.role = 'primary') AS "is_primary!", tc.position AS "position!"
+        FROM track_credits tc
+        JOIN artists ar ON ar.id = tc.artist_id
+        WHERE tc.track_id = ANY($1)
+        UNION ALL
+        SELECT ac.album_id AS "owner_id!", ar.id AS "artist_id!", ar.name AS "name!",
+               (ac.role = 'primary') AS "is_primary!", ac.position AS "position!"
+        FROM album_credits ac
+        JOIN artists ar ON ar.id = ac.artist_id
+        WHERE ac.album_id = ANY($2)
+        ORDER BY 4 DESC, 5 ASC, 3 ASC
+        "#,
+        &track_ids,
+        &album_ids,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut artists_by_owner: HashMap<Uuid, Vec<CoverArtistSummary>> = HashMap::new();
+    for r in credit_rows {
+        let entry = artists_by_owner.entry(r.owner_id).or_default();
+        if !entry.iter().any(|a| a.id == r.artist_id) {
+            entry.push(CoverArtistSummary { id: r.artist_id, name: r.name });
+        }
+    }
+
     struct BlobAgg {
         track_count: i64,
         album_count: i64,
         owners: HashSet<Uuid>,
         sample_owners: Vec<CoverOwnerSummary>,
+        artists: Vec<CoverArtistSummary>,
         descriptions: Vec<String>,
         sources: Vec<Source>,
     }
@@ -333,10 +506,11 @@ pub async fn list_open(
             album_count: 0,
             owners: HashSet::new(),
             sample_owners: Vec::new(),
+            artists: Vec::new(),
             descriptions: Vec::new(),
             sources: Vec::new(),
         });
-        if let Some(tid) = c.track_id {
+        let owner_id = if let Some(tid) = c.track_id {
             agg.track_count += 1;
             agg.owners.insert(tid);
             if agg.sample_owners.len() < 5 {
@@ -346,6 +520,7 @@ pub async fn list_open(
                     title: c.track_title.unwrap_or_default(),
                 });
             }
+            Some(tid)
         } else if let Some(aid) = c.album_id {
             agg.album_count += 1;
             agg.owners.insert(aid);
@@ -355,6 +530,18 @@ pub async fn list_open(
                     id: aid,
                     title: c.album_title.unwrap_or_default(),
                 });
+            }
+            Some(aid)
+        } else {
+            None
+        };
+        if let Some(oid) = owner_id
+            && let Some(owner_artists) = artists_by_owner.get(&oid)
+        {
+            for ar in owner_artists {
+                if !agg.artists.iter().any(|e| e.id == ar.id) {
+                    agg.artists.push(ar.clone());
+                }
             }
         }
         if let Some(desc) = c.description
@@ -390,16 +577,8 @@ pub async fn list_open(
         has_jpeg_artifacts: p.has_jpeg_artifacts,
         track_count: agg.map_or(0, |a| a.track_count),
         album_count: agg.map_or(0, |a| a.album_count),
-        sample_owners: agg.map_or_else(Vec::new, |a| {
-            a.sample_owners
-                .iter()
-                .map(|o| CoverOwnerSummary {
-                    kind: o.kind.clone(),
-                    id: o.id,
-                    title: o.title.clone(),
-                })
-                .collect()
-        }),
+        sample_owners: agg.map_or_else(Vec::new, |a| a.sample_owners.clone()),
+        artists: agg.map_or_else(Vec::new, |a| a.artists.clone()),
         descriptions: agg.map_or_else(Vec::new, |a| a.descriptions.clone()),
         sources: agg.map_or_else(Vec::new, |a| a.sources.clone()),
     };
@@ -415,16 +594,22 @@ pub async fn list_open(
             (Some(aa), Some(ab)) => aa.owners.iter().any(|id| ab.owners.contains(id)),
             _ => false,
         };
-        let score_a = quality_score(pa, agg_a.is_some_and(|a| !a.sources.is_empty()));
-        let score_b = quality_score(pb, agg_b.is_some_and(|b| !b.sources.is_empty()));
-        let recommended = if (score_a - score_b).abs() < 2.0 {
-            "tie"
-        } else if score_a > score_b {
-            "a"
-        } else {
-            "b"
-        }
+        let recommended = recommend_side(
+            pa,
+            agg_a.is_some_and(|a| !a.sources.is_empty()),
+            pb,
+            agg_b.is_some_and(|b| !b.sources.is_empty()),
+        )
         .to_string();
+
+        let mut pair_artists = Vec::new();
+        for agg in [agg_a, agg_b].into_iter().flatten() {
+            for ar in &agg.artists {
+                if !pair_artists.iter().any(|e: &CoverArtistSummary| e.id == ar.id) {
+                    pair_artists.push(ar.clone());
+                }
+            }
+        }
 
         out.push(DuplicateCoverItem {
             id: pair.id,
@@ -435,6 +620,7 @@ pub async fn list_open(
             same_owner,
             recommended,
             created_at: pair.created_at,
+            artists: pair_artists,
             a: build_info(&pair.blob_a, pa, agg_a),
             b: build_info(&pair.blob_b, pb, agg_b),
         });
@@ -455,6 +641,156 @@ pub async fn dismiss(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
     .execute(conn)
     .await?;
     Ok(res.rows_affected() > 0)
+}
+
+/// Marks multiple open duplicate cover pairs as not duplicates in one query.
+pub async fn bulk_dismiss(conn: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let res = sqlx::query!(
+        r#"
+        UPDATE cover_duplicates
+        SET resolved_at = now(), resolved_by = current_app_user(), resolution = 'dismissed'
+        WHERE id = ANY($1) AND resolved_at IS NULL
+        "#,
+        ids
+    )
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected() as usize)
+}
+
+#[derive(Debug)]
+pub struct BulkMergeSpec {
+    pub id: Uuid,
+    /// Explicit winner blob SHA-256. When `None`, the server computes the recommended side
+    /// and skips ties.
+    pub winner_sha256: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BulkMergeFailure {
+    pub id: Uuid,
+    pub error: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BulkMergeCoverOutcome {
+    pub merged: Vec<MergeCoverOutcome>,
+    pub skipped: usize,
+    pub failed: Vec<BulkMergeFailure>,
+}
+
+/// Merges a batch of open duplicate cover pairs in order.
+///
+/// Pairs that are already resolved (including those auto-resolved by an earlier merge in
+/// the same batch) or have a tie recommendation when no explicit winner was provided are
+/// counted as `skipped` rather than failing the batch.
+pub async fn bulk_merge(
+    conn: &mut PgConnection,
+    items: &[BulkMergeSpec],
+) -> anyhow::Result<BulkMergeCoverOutcome> {
+    let mut merged = Vec::new();
+    let mut skipped = 0usize;
+    let mut failed = Vec::new();
+
+    for item in items {
+        let Some(pair) = sqlx::query!(
+            "SELECT id, blob_a, blob_b FROM cover_duplicates WHERE id = $1 AND resolved_at IS NULL FOR UPDATE",
+            item.id
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        else {
+            skipped += 1;
+            continue;
+        };
+
+        let winner_sha256 = match item.winner_sha256.as_deref() {
+            Some(sha) => {
+                if sha != pair.blob_a && sha != pair.blob_b {
+                    failed.push(BulkMergeFailure {
+                        id: item.id,
+                        error: "winner_sha256 must be one of the pair's two blobs".to_string(),
+                    });
+                    continue;
+                }
+                sha.to_string()
+            }
+            None => {
+                let prints = sqlx::query!(
+                    r#"
+                    SELECT blob_sha256, width, height, size_bytes, mime, phash, dhash, crop_phash,
+                           color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, effective_side,
+                           blockiness, likely_upscaled, has_jpeg_artifacts
+                    FROM cover_prints
+                    WHERE blob_sha256 IN ($1, $2)
+                    "#,
+                    pair.blob_a,
+                    pair.blob_b,
+                )
+                .fetch_all(&mut *conn)
+                .await?;
+                let mut by_sha: HashMap<String, ImagePrint> = HashMap::new();
+                for r in prints {
+                    by_sha.insert(
+                        r.blob_sha256,
+                        ImagePrint {
+                            width: r.width as u32,
+                            height: r.height as u32,
+                            size_bytes: r.size_bytes as u64,
+                            mime: r.mime,
+                            phash: r.phash as u64,
+                            dhash: r.dhash as u64,
+                            crop_phash: r.crop_phash.map(|v| v as u64),
+                            color_sig: r.color_sig,
+                            bpp: r.bpp,
+                            jpeg_quality: r.jpeg_quality.map(|q| q as u8),
+                            chroma_subsampling: r.chroma_subsampling,
+                            hf_ratio: r.hf_ratio,
+                            effective_side: r.effective_side.map(|s| s as u32),
+                            blockiness: r.blockiness,
+                            likely_upscaled: r.likely_upscaled,
+                            has_jpeg_artifacts: r.has_jpeg_artifacts,
+                        },
+                    );
+                }
+                let (Some(pa), Some(pb)) = (by_sha.get(&pair.blob_a), by_sha.get(&pair.blob_b)) else {
+                    skipped += 1;
+                    continue;
+                };
+                let sourced = sqlx::query_scalar!(
+                    r#"
+                    SELECT DISTINCT c.blob_sha256
+                    FROM covers c
+                    JOIN sources s ON s.cover_id = c.id
+                    WHERE c.trashed_at IS NULL AND c.blob_sha256 IN ($1, $2)
+                    "#,
+                    pair.blob_a,
+                    pair.blob_b,
+                )
+                .fetch_all(&mut *conn)
+                .await?;
+                let a_has_sources = sourced.iter().any(|s| s == &pair.blob_a);
+                let b_has_sources = sourced.iter().any(|s| s == &pair.blob_b);
+                match recommend_side(pa, a_has_sources, pb, b_has_sources) {
+                    "a" => pair.blob_a.clone(),
+                    "b" => pair.blob_b.clone(),
+                    _ => {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
+        };
+
+        let outcome = merge(&mut *conn, item.id, &winner_sha256, item.description.as_deref()).await?;
+        merged.push(outcome);
+    }
+
+    Ok(BulkMergeCoverOutcome { merged, skipped, failed })
 }
 
 #[derive(Debug, Serialize)]
@@ -595,7 +931,16 @@ pub async fn merge(
         }
     }
 
-    // Resolve this pair and any other open pairs referencing the loser blob.
+    let details = json!({
+        "duplicate_id": id,
+        "updated_cover_ids": updated_ids,
+        "trashed_cover_ids": trashed_ids,
+    });
+
+    // Resolve this pair and any other open pairs referencing the loser blob. Run under
+    // `as_system` because trashing/updating the loser cover above removes it from the
+    // `cover_duplicates` RLS policy's live-cover check.
+    let system = super::as_system(conn).await?;
     sqlx::query!(
         r#"
         UPDATE cover_duplicates
@@ -608,13 +953,6 @@ pub async fn merge(
     .execute(&mut *conn)
     .await?;
 
-    let details = json!({
-        "duplicate_id": id,
-        "updated_cover_ids": updated_ids,
-        "trashed_cover_ids": trashed_ids,
-    });
-
-    let system = super::as_system(conn).await?;
     let auto_res = sqlx::query!(
         r#"
         UPDATE cover_duplicates
@@ -650,4 +988,194 @@ pub async fn merge(
         trashed_covers: trashed_ids.len(),
         auto_resolved,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use acetate_imageprint::{ImageMatch, ImagePrint, MatchKind};
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    use super::*;
+    use crate::db;
+    use crate::db::covers::{CoverOwner, NewCover};
+    use crate::db::rls_tests::setup;
+
+    fn make_print(width: u32, size_bytes: u64, likely_upscaled: bool) -> ImagePrint {
+        ImagePrint {
+            width,
+            height: width,
+            size_bytes,
+            mime: "image/jpeg".to_string(),
+            phash: 12345,
+            dhash: 67890,
+            crop_phash: None,
+            color_sig: vec![0u8; 24],
+            bpp: 1.5,
+            jpeg_quality: Some(92),
+            chroma_subsampling: Some("4:4:4".to_string()),
+            hf_ratio: 0.4,
+            effective_side: Some(width),
+            blockiness: 0.05,
+            likely_upscaled,
+            has_jpeg_artifacts: false,
+        }
+    }
+
+    fn make_sha(tag: u8) -> String {
+        format!("{:064x}", tag)
+    }
+
+    #[sqlx::test]
+    async fn list_open_filters_and_sorts_by_artist(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+        let lib = setup(connect).await?;
+        // lib.v has artist `Both`, lib.h has artists `X` and `Both`.
+        // Give lib.v a pair (sha 1, 2) and give a new track by `X` only a pair (sha 3, 4).
+        let (s1, s2, s3, s4) = (make_sha(1), make_sha(2), make_sha(3), make_sha(4));
+
+        let mut tx = db::begin(&lib.owner, None).await?;
+        let x_album = db::revisions::create_album(
+            &mut tx,
+            &crate::model::AlbumData {
+                title: "Solo X Album".into(),
+                credits: vec![crate::model::Credit { artist_id: lib.x, role: "primary".into(), alias_id: None }],
+                ..Default::default()
+            },
+            db::revisions::Source::Import,
+            "test",
+        )
+        .await?;
+
+        for (owner, sha) in [
+            (CoverOwner::Track(lib.v), &s1),
+            (CoverOwner::Track(lib.v), &s2),
+            (CoverOwner::Album(x_album), &s3),
+            (CoverOwner::Album(x_album), &s4),
+        ] {
+            db::covers::add(
+                &mut tx,
+                owner,
+                &NewCover {
+                    blob_sha256: sha,
+                    mime: Some("image/jpeg"),
+                    width: Some(1000),
+                    height: Some(1000),
+                    source: "upload",
+                    description: None,
+                },
+            )
+            .await?;
+        }
+        upsert_print(&mut tx, &s1, &make_print(1500, 400_000, false)).await?;
+        upsert_print(&mut tx, &s2, &make_print(600, 80_000, false)).await?;
+        upsert_print(&mut tx, &s3, &make_print(1200, 300_000, false)).await?;
+        upsert_print(&mut tx, &s4, &make_print(500, 50_000, false)).await?;
+
+        let m = ImageMatch { kind: MatchKind::VisualDuplicate, phash_dist: 1, dhash_dist: 1, color_dist: 0.5 };
+        record_duplicate(&mut tx, &s1, &s2, &m).await?;
+        record_duplicate(&mut tx, &s3, &s4, &m).await?;
+        tx.commit().await?;
+
+        let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+        // Unfiltered returns both pairs, with artists populated.
+        let all = list_open(&mut tx, 50, 0, &ListOpenFilter::default()).await?;
+        assert_eq!(all.total, 2);
+        assert_eq!(all.items.len(), 2);
+
+        // Filter by artist_id = lib.x returns only the X pair.
+        let by_id = list_open(&mut tx, 50, 0, &ListOpenFilter { artist_id: Some(lib.x), ..Default::default() }).await?;
+        assert_eq!(by_id.total, 1);
+        assert_eq!(by_id.items[0].artists.len(), 1);
+        assert_eq!(by_id.items[0].artists[0].id, lib.x);
+
+        // Filter by artist name substring ("both").
+        let by_name = list_open(&mut tx, 50, 0, &ListOpenFilter { artist: Some("both"), ..Default::default() }).await?;
+        assert_eq!(by_name.total, 1);
+        assert_eq!(by_name.items[0].artists[0].id, lib.both);
+
+        // Filter by general q matching track title ("solo x").
+        let by_q = list_open(&mut tx, 50, 0, &ListOpenFilter { q: Some("solo x"), ..Default::default() }).await?;
+        assert_eq!(by_q.total, 1);
+        assert_eq!(by_q.items[0].artists[0].id, lib.x);
+
+        // Sort by artist puts "Both" before "X".
+        let sorted = list_open(&mut tx, 50, 0, &ListOpenFilter { sort_by_artist: true, ..Default::default() }).await?;
+        assert_eq!(sorted.items.len(), 2);
+        assert_eq!(sorted.items[0].artists[0].id, lib.both);
+        assert_eq!(sorted.items[1].artists[0].id, lib.x);
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn bulk_merge_and_dismiss_handle_recommendations_ties_and_auto_resolved(
+        _: PgPoolOptions,
+        connect: PgConnectOptions,
+    ) -> anyhow::Result<()> {
+        let lib = setup(connect).await?;
+        let (s1, s2, s3, s4, s5) = (make_sha(10), make_sha(11), make_sha(12), make_sha(13), make_sha(14));
+
+        let mut tx = db::begin(&lib.owner, None).await?;
+        for sha in [&s1, &s2, &s3, &s4, &s5] {
+            db::covers::add(
+                &mut tx,
+                CoverOwner::Track(lib.v),
+                &NewCover {
+                    blob_sha256: sha,
+                    mime: Some("image/jpeg"),
+                    width: Some(1000),
+                    height: Some(1000),
+                    source: "upload",
+                    description: None,
+                },
+            )
+            .await?;
+        }
+        // s1 (high res) clearly beats s2 (low res); s3 and s4 are identical quality (tie); s5 pairs with s2 (will auto-resolve).
+        upsert_print(&mut tx, &s1, &make_print(1600, 500_000, false)).await?;
+        upsert_print(&mut tx, &s2, &make_print(500, 40_000, false)).await?;
+        upsert_print(&mut tx, &s3, &make_print(1000, 200_000, false)).await?;
+        upsert_print(&mut tx, &s4, &make_print(1000, 200_000, false)).await?;
+        upsert_print(&mut tx, &s5, &make_print(400, 30_000, false)).await?;
+
+        let m = ImageMatch { kind: MatchKind::VisualDuplicate, phash_dist: 1, dhash_dist: 1, color_dist: 0.5 };
+        record_duplicate(&mut tx, &s1, &s2, &m).await?;
+        record_duplicate(&mut tx, &s2, &s5, &m).await?;
+        record_duplicate(&mut tx, &s3, &s4, &m).await?;
+        tx.commit().await?;
+
+        let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+        let page = list_open(&mut tx, 50, 0, &ListOpenFilter::default()).await?;
+        assert_eq!(page.total, 3);
+        let id_12 = page.items.iter().find(|i| i.a.blob_sha256 == s1 && i.b.blob_sha256 == s2).unwrap().id;
+        let id_25 = page.items.iter().find(|i| i.a.blob_sha256 == s2 && i.b.blob_sha256 == s5).unwrap().id;
+        let id_34 = page.items.iter().find(|i| i.a.blob_sha256 == s3 && i.b.blob_sha256 == s4).unwrap().id;
+
+        let out = bulk_merge(
+            &mut tx,
+            &[
+                // Recommended winner (s1 beats s2), which also auto-resolves id_25.
+                BulkMergeSpec { id: id_12, winner_sha256: None, description: None },
+                // Already auto-resolved by id_12 -> skipped.
+                BulkMergeSpec { id: id_25, winner_sha256: None, description: None },
+                // Tie with no explicit winner -> skipped.
+                BulkMergeSpec { id: id_34, winner_sha256: None, description: None },
+            ],
+        )
+        .await?;
+        assert_eq!(out.merged.len(), 1);
+        assert_eq!(out.merged[0].winner_sha256, s1);
+        assert_eq!(out.merged[0].loser_sha256, s2);
+        assert_eq!(out.merged[0].auto_resolved, 1);
+        assert_eq!(out.skipped, 2);
+        assert!(out.failed.is_empty());
+
+        // Bulk dismiss the remaining tie pair (and an already-resolved id).
+        let dismissed = bulk_dismiss(&mut tx, &[id_34, id_12]).await?;
+        assert_eq!(dismissed, 1);
+        tx.commit().await?;
+
+        let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+        let after = list_open(&mut tx, 50, 0, &ListOpenFilter::default()).await?;
+        assert_eq!(after.total, 0);
+        Ok(())
+    }
 }

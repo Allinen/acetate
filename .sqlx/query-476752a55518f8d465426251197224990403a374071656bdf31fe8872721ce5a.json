@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT tc.track_id AS \"owner_id!\", ar.id AS \"artist_id!\", ar.name AS \"name!\",\n               (tc.role = 'primary') AS \"is_primary!\", tc.position AS \"position!\"\n        FROM track_credits tc\n        JOIN artists ar ON ar.id = tc.artist_id\n        WHERE tc.track_id = ANY($1)\n        UNION ALL\n        SELECT ac.album_id AS \"owner_id!\", ar.id AS \"artist_id!\", ar.name AS \"name!\",\n               (ac.role = 'primary') AS \"is_primary!\", ac.position AS \"position!\"\n        FROM album_credits ac\n        JOIN artists ar ON ar.id = ac.artist_id\n        WHERE ac.album_id = ANY($2)\n        ORDER BY 4 DESC, 5 ASC, 3 ASC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "artist_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "is_primary!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "position!",
+        "type_info": "Int2",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "476752a55518f8d465426251197224990403a374071656bdf31fe8872721ce5a"
+}

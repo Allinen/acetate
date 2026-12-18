@@ -259,10 +259,18 @@ pub struct DuplicatesQuery {
     offset: Option<i64>,
     #[serde(default)]
     match_kind: Option<String>,
+    #[serde(default)]
+    artist_id: Option<Uuid>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    sort: Option<String>,
 }
 
 /// `GET /api/covers/duplicates`: paginated open duplicate cover pairs visible to the user,
-/// with image quality telemetry, usage counts, comments, sources, and total open count.
+/// with image quality telemetry, usage counts, artists, comments, sources, and total open count.
 pub async fn list_duplicates(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -275,8 +283,15 @@ pub async fn list_duplicates(
         Some("variant") => Some("variant"),
         _ => None,
     };
+    let filter = db::cover_duplicates::ListOpenFilter {
+        match_kind,
+        artist_id: query.artist_id,
+        artist: query.artist.as_deref(),
+        q: query.q.as_deref(),
+        sort_by_artist: query.sort.as_deref() == Some("artist"),
+    };
     let mut tx = state.db(&user).await?;
-    let page = db::cover_duplicates::list_open(&mut tx, limit, offset, match_kind).await?;
+    let page = db::cover_duplicates::list_open(&mut tx, limit, offset, &filter).await?;
     Ok(Json(page))
 }
 
@@ -313,4 +328,76 @@ pub async fn dismiss_duplicate(
     }
     tx.commit().await?;
     Ok(Json(serde_json::json!({ "dismissed": id })))
+}
+
+const MAX_BULK_DUPLICATES: usize = 500;
+
+#[derive(Debug, Deserialize)]
+pub struct BulkMergeDuplicateItem {
+    id: Uuid,
+    #[serde(default)]
+    winner_sha256: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkMergeDuplicates {
+    items: Vec<BulkMergeDuplicateItem>,
+}
+
+/// `POST /api/covers/duplicates/bulk-merge`, JSON `{"items": [{"id": "...", "winner_sha256"?: "...", "description"?: "..."}]}`:
+/// merges multiple open duplicate cover pairs in a single transaction.
+pub async fn bulk_merge_duplicates(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<BulkMergeDuplicates>,
+) -> Result<Json<db::cover_duplicates::BulkMergeCoverOutcome>, AppError> {
+    if body.items.is_empty() {
+        return Err(AppError::BadRequest("items must not be empty".to_string()));
+    }
+    if body.items.len() > MAX_BULK_DUPLICATES {
+        return Err(AppError::BadRequest(format!(
+            "at most {MAX_BULK_DUPLICATES} pairs can be merged in one request"
+        )));
+    }
+    let specs: Vec<db::cover_duplicates::BulkMergeSpec> = body
+        .items
+        .into_iter()
+        .map(|i| db::cover_duplicates::BulkMergeSpec {
+            id: i.id,
+            winner_sha256: i.winner_sha256,
+            description: i.description,
+        })
+        .collect();
+    let mut tx = state.db(&user).await?;
+    let outcome = db::cover_duplicates::bulk_merge(&mut tx, &specs).await?;
+    tx.commit().await?;
+    Ok(Json(outcome))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BulkDismissDuplicates {
+    ids: Vec<Uuid>,
+}
+
+/// `POST /api/covers/duplicates/bulk-dismiss`, JSON `{"ids": ["..."]}`:
+/// marks multiple open duplicate cover pairs as not duplicates.
+pub async fn bulk_dismiss_duplicates(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<BulkDismissDuplicates>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    if body.ids.is_empty() {
+        return Err(AppError::BadRequest("ids must not be empty".to_string()));
+    }
+    if body.ids.len() > MAX_BULK_DUPLICATES {
+        return Err(AppError::BadRequest(format!(
+            "at most {MAX_BULK_DUPLICATES} pairs can be dismissed in one request"
+        )));
+    }
+    let mut tx = state.db(&user).await?;
+    let dismissed = db::cover_duplicates::bulk_dismiss(&mut tx, &body.ids).await?;
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "dismissed": dismissed })))
 }

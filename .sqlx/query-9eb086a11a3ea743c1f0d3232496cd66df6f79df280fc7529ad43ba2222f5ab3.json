@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT COUNT(*) AS \"count!\"\n        FROM cover_duplicates cd\n        WHERE cd.resolved_at IS NULL\n          AND ($1::text IS NULL OR cd.match_kind = $1)\n          AND ($2::uuid IS NULL OR EXISTS (\n              SELECT 1\n              FROM covers c\n              LEFT JOIN track_credits tc ON tc.track_id = c.track_id\n              LEFT JOIN album_credits ac ON ac.album_id = c.album_id\n              WHERE c.trashed_at IS NULL\n                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)\n                AND (tc.artist_id = $2 OR ac.artist_id = $2)\n          ))\n          AND ($3::text IS NULL OR EXISTS (\n              SELECT 1\n              FROM covers c\n              LEFT JOIN track_credits tc ON tc.track_id = c.track_id\n              LEFT JOIN album_credits ac ON ac.album_id = c.album_id\n              JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)\n              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id\n              WHERE c.trashed_at IS NULL\n                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)\n                AND (strpos(lower(ar.name), $3) > 0 OR strpos(lower(COALESCE(aa.alias, '')), $3) > 0)\n          ))\n          AND ($4::text IS NULL OR EXISTS (\n              SELECT 1\n              FROM covers c\n              LEFT JOIN tracks t ON t.id = c.track_id\n              LEFT JOIN albums al ON al.id = c.album_id\n              LEFT JOIN track_credits tc ON tc.track_id = c.track_id\n              LEFT JOIN album_credits ac ON ac.album_id = c.album_id\n              LEFT JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)\n              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id\n              WHERE c.trashed_at IS NULL\n                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)\n                AND (\n                    strpos(lower(COALESCE(t.title, '')), $4) > 0\n                    OR strpos(lower(COALESCE(al.title, '')), $4) > 0\n                    OR strpos(lower(COALESCE(ar.name, '')), $4) > 0\n                    OR strpos(lower(COALESCE(aa.alias, '')), $4) > 0\n                )\n          ))\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9eb086a11a3ea743c1f0d3232496cd66df6f79df280fc7529ad43ba2222f5ab3"
+}
