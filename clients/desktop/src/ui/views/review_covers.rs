@@ -15,6 +15,7 @@ use super::marking::paint_box;
 use crate::catalog::model::{Cover, CoverKey};
 use crate::catalog::query::{Key as QueryKey, Query};
 use crate::details::Source;
+use crate::ui::covers::Original;
 use crate::ui::selection::Selection;
 use crate::ui::theme::{font, semibold, PALETTE as P};
 use crate::ui::{Action, Page, Shell};
@@ -229,6 +230,27 @@ pub struct DuplicateCovers {
     flicker_b: bool,
     /// Optional comment override applied on merge.
     comment: String,
+    /// Full-resolution original textures for the currently selected pair (left, right).
+    orig_a: Option<Original>,
+    orig_b: Option<Original>,
+}
+
+fn fit_rect(bounds: egui::Rect, tex_size: Vec2) -> egui::Rect {
+    if tex_size.x <= 0.0 || tex_size.y <= 0.0 {
+        return bounds;
+    }
+    let scale = (bounds.width() / tex_size.x).min(bounds.height() / tex_size.y);
+    egui::Rect::from_center_size(bounds.center(), tex_size * scale)
+}
+
+fn paint_original(ui: &egui::Ui, orig: Option<&Original>, rect: egui::Rect, radius: u8) -> bool {
+    if let Some(Ok((tex, _, _))) = orig.and_then(|o| o.loaded.as_ref()) {
+        let fitted = fit_rect(rect, tex.size_vec2());
+        egui::Image::from_texture(tex).corner_radius(radius).paint_at(ui, fitted);
+        true
+    } else {
+        false
+    }
 }
 
 impl DuplicateCovers {
@@ -280,6 +302,12 @@ impl DuplicateCovers {
     }
 
     pub fn poll(&mut self, shell: &mut Shell) {
+        if let Some(o) = &mut self.orig_a {
+            o.poll(&shell.ctx);
+        }
+        if let Some(o) = &mut self.orig_b {
+            o.poll(&shell.ctx);
+        }
         let load = self.loaded.lock().unwrap().take();
         if let Some(load) = load {
             self.loading = false;
@@ -563,7 +591,7 @@ impl DuplicateCovers {
         }
 
         let rest = ui.available_rect_before_wrap();
-        let list_w = 340.0f32.min(rest.width() * 0.34);
+        let list_w = 300.0f32.min(rest.width() * 0.26);
         let list_rect = egui::Rect::from_min_size(rest.min, Vec2::new(list_w, rest.height()));
         let detail_rect = egui::Rect::from_min_max(egui::pos2(list_rect.right() + 16.0, rest.top()), rest.max);
 
@@ -694,6 +722,22 @@ impl DuplicateCovers {
             return;
         };
 
+        // Keep full-resolution originals loaded for the selected pair so differences in
+        // sharpness, upscaling, and JPEG artifacts are visible without 640px downscaling.
+        if let Some(ka) = CoverKey::from_hex(&current.a.blob_sha256)
+            && self.orig_a.as_ref().map(|o| o.key) != Some(ka)
+        {
+            self.orig_a = Some(Original::open(&shell.api, shell.runtime.handle(), ui.ctx(), ka, shell.covers.here()));
+        }
+        if let Some(kb) = CoverKey::from_hex(&current.b.blob_sha256)
+            && self.orig_b.as_ref().map(|o| o.key) != Some(kb)
+        {
+            self.orig_b = Some(Original::open(&shell.api, shell.runtime.handle(), ui.ctx(), kb, shell.covers.here()));
+        }
+
+        let detail_w = detail_rect.width();
+        let detail_h = detail_rect.height();
+
         let mut detail_ui = ui.new_child(egui::UiBuilder::new().max_rect(detail_rect));
         egui::ScrollArea::vertical().id_salt("dup-covers-detail").show(&mut detail_ui, |ui| {
             let match_note = if current.match_kind == "variant" {
@@ -708,10 +752,11 @@ impl DuplicateCovers {
                 )
             };
             ui.label(RichText::new(match_note).color(P.muted).small());
-            ui.add_space(8.0);
+            ui.add_space(6.0);
 
             if self.flicker {
                 let side = if self.flicker_b { &current.b } else { &current.a };
+                let orig = if self.flicker_b { self.orig_b.as_ref() } else { self.orig_a.as_ref() };
                 let label = if self.flicker_b {
                     "Showing Right (B) — Space or click to flip"
                 } else {
@@ -724,9 +769,11 @@ impl DuplicateCovers {
                     }
                 });
                 ui.add_space(4.0);
-                let img_side = 360.0f32.min(ui.available_width() - 16.0);
+                let img_side = (detail_w - 24.0).min((detail_h - 230.0).max(320.0)).max(280.0);
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(img_side), Sense::click());
-                shell.cover(ui, side.cover(), current.id, rect, 8, 0.2);
+                if !paint_original(ui, orig, rect, 8) {
+                    shell.cover(ui, side.cover(), current.id, rect, 8, 0.2);
+                }
                 if resp.clicked() {
                     self.flicker_b = !self.flicker_b;
                 }
@@ -736,14 +783,26 @@ impl DuplicateCovers {
                     self.show_meta(&mut cols[1], shell, "Right (B)", &current.b, current.recommended == "b");
                 });
             } else {
-                let img_side = ((ui.available_width() - 32.0) * 0.5).clamp(180.0, 340.0);
+                let max_w = (detail_w - 36.0) * 0.5;
+                let max_h = (detail_h - 210.0).max(300.0);
+                let img_side = max_w.min(max_h).max(240.0);
                 ui.columns(2, |cols| {
-                    self.show_card(&mut cols[0], shell, "Left (A)", &current.a, current.recommended == "a", img_side, current.id);
+                    self.show_card(
+                        &mut cols[0],
+                        shell,
+                        "Left (A)",
+                        &current.a,
+                        self.orig_a.as_ref(),
+                        current.recommended == "a",
+                        img_side,
+                        current.id,
+                    );
                     self.show_card(
                         &mut cols[1],
                         shell,
                         "Right (B)",
                         &current.b,
+                        self.orig_b.as_ref(),
                         current.recommended == "b",
                         img_side,
                         Uuid::from_u128(current.id.as_u128().wrapping_add(1)),
@@ -845,18 +904,22 @@ impl DuplicateCovers {
             });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn show_card(
         &self,
         ui: &mut egui::Ui,
         shell: &mut Shell,
         title: &str,
         info: &CoverBlobInfo,
+        orig: Option<&Original>,
         recommended: bool,
         img_side: f32,
         slot_id: Uuid,
     ) {
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(img_side), Sense::click());
-        shell.cover(ui, info.cover(), slot_id, rect, 8, 0.2);
+        if !paint_original(ui, orig, rect, 8) {
+            shell.cover(ui, info.cover(), slot_id, rect, 8, 0.2);
+        }
         if resp
             .on_hover_cursor(egui::CursorIcon::ZoomIn)
             .on_hover_text("Click to open full-resolution original")
