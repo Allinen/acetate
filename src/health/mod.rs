@@ -164,14 +164,18 @@ impl Context {
 }
 
 pub async fn run_check(id: &str, ctx: &Context) -> anyhow::Result<Vec<Finding>> {
+    Ok(run_check_with_summary(id, ctx).await?.0)
+}
+
+async fn run_check_with_summary(id: &str, ctx: &Context) -> anyhow::Result<(Vec<Finding>, Option<String>)> {
     match id {
-        "blobs-present" => blobs::present(ctx).await,
-        "blobs-unused" => blobs::unused(ctx).await,
-        "staged-covers" => blobs::staged_covers(ctx).await,
-        "blobs-intact" => blobs::intact(ctx).await,
-        "video-tracks" => video_tracks::check(ctx).await,
-        "possible-duplicates" => duplicates::check(ctx).await,
-        "duplicate-covers" => cover_duplicates::check(ctx).await,
+        "blobs-present" => Ok((blobs::present(ctx).await?, None)),
+        "blobs-unused" => Ok((blobs::unused(ctx).await?, None)),
+        "staged-covers" => Ok((blobs::staged_covers(ctx).await?, None)),
+        "blobs-intact" => Ok((blobs::intact(ctx).await?, None)),
+        "video-tracks" => Ok((video_tracks::check(ctx).await?, None)),
+        "possible-duplicates" => Ok((duplicates::check(ctx).await?, None)),
+        "duplicate-covers" => cover_duplicates::check_with_summary(ctx).await,
         _ => anyhow::bail!("no check called {id}"),
     }
 }
@@ -185,6 +189,9 @@ pub struct CheckResult {
     pub title: &'static str,
     /// How many there were; `findings` has the first `MAX_SHOWN`.
     pub total: usize,
+    /// Optional human-readable summary for checks that emit summary notes rather than one finding per item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub findings: Vec<Finding>,
     /// Why the check couldn't run, if it couldn't.
     pub error: Option<String>,
@@ -309,11 +316,11 @@ impl Health {
             }
             ctx.progress.step(info.title, 0);
             let started = Instant::now();
-            let (findings, error) = match run_check(id, &ctx).await {
-                Ok(findings) => (findings, None),
+            let (findings, summary, error) = match run_check_with_summary(id, &ctx).await {
+                Ok((findings, summary)) => (findings, summary, None),
                 Err(err) => {
                     tracing::warn!("health check {id}: {err:#}");
-                    (Vec::new(), Some(format!("{err:#}")))
+                    (Vec::new(), None, Some(format!("{err:#}")))
                 }
             };
             let total = findings.len();
@@ -321,6 +328,7 @@ impl Health {
                 id: info.id,
                 title: info.title,
                 total,
+                summary,
                 findings: findings.into_iter().take(MAX_SHOWN).collect(),
                 error,
                 seconds: started.elapsed().as_secs_f64(),

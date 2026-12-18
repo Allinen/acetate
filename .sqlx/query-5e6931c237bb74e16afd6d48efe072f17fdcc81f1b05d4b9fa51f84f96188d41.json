@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT DISTINCT c.blob_sha256, b.volume AS \"volume?\"\n        FROM covers c\n        LEFT JOIN blobs b ON b.sha256 = c.blob_sha256\n        LEFT JOIN cover_prints cp ON cp.blob_sha256 = c.blob_sha256\n        WHERE c.trashed_at IS NULL AND cp.blob_sha256 IS NULL\n        ORDER BY c.blob_sha256\n        ",
+  "query": "\n        SELECT DISTINCT c.blob_sha256, b.volume AS \"volume?\"\n        FROM covers c\n        LEFT JOIN blobs b ON b.sha256 = c.blob_sha256\n        LEFT JOIN cover_prints cp ON cp.blob_sha256 = c.blob_sha256\n        WHERE c.trashed_at IS NULL AND (cp.blob_sha256 IS NULL OR cp.effective_side IS NULL)\n        ORDER BY c.blob_sha256\n        ",
   "describe": {
     "columns": [
       {
@@ -34,5 +34,5 @@
       false
     ]
   },
-  "hash": "4f4e7256d8b525d667696f0db54431aa4e05fad1414cdc8ba4e92cc9428c946c"
+  "hash": "5e6931c237bb74e16afd6d48efe072f17fdcc81f1b05d4b9fa51f84f96188d41"
 }

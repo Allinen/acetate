@@ -35,6 +35,10 @@ pub struct ImagePrint {
     /// High-frequency energy ratio (native Laplacian vs 2× downsampled Laplacian).
     /// Low values on large images indicate upscaling.
     pub hf_ratio: f32,
+    /// Estimated effective shorter-side resolution in pixels from multi-scale sharpness rolloff.
+    /// `None` for legacy prints computed before multi-scale analysis.
+    #[serde(default)]
+    pub effective_side: Option<u32>,
     /// 8×8 block boundary discontinuity ratio (~1.0 = clean, >1.20 = noticeable JPEG blocking).
     pub blockiness: f32,
     pub likely_upscaled: bool,
@@ -116,21 +120,20 @@ pub fn analyze_bytes(bytes: &[u8]) -> Result<ImagePrint> {
         None
     };
 
-    // Only convert the centered <=512×512 window to luma (avoids converting full 3000×3000 images).
-    let cw = (width.min(512) / 8) * 8;
-    let ch = (height.min(512) / 8) * 8;
-    let (hf_ratio, blockiness) = if cw >= 32 && ch >= 32 {
-        let x0 = ((width - cw) / 2 / 8) * 8;
-        let y0 = ((height - ch) / 2 / 8) * 8;
-        let window_luma = img.crop_imm(x0, y0, cw, ch).to_luma8();
-        (compute_hf_ratio(&window_luma), compute_blockiness(&window_luma))
+    let min_side = width.min(height);
+    let patches = sample_luma_patches(&img, width, height);
+    let (hf_ratio, effective_side, blockiness) = if !patches.is_empty() {
+        let (hf, eff) = estimate_sharpness_and_effective_side(&patches, min_side);
+        let blk = compute_blockiness_patches(&patches);
+        (hf, Some(eff), blk)
     } else {
-        (1.0, 1.0)
+        (1.0, Some(min_side), 1.0)
     };
 
-    // Flag likely upscaled when an image is large (>= 800px) yet lacks fine native detail
-    // compared to its 2× downsampled self (true native detail has hf_ratio >= ~0.8).
-    let likely_upscaled = width.min(height) >= 800 && hf_ratio < 0.62;
+    // Flag likely upscaled when a large image (>= 800px) has an estimated effective resolution
+    // substantially below its nominal dimensions (>= 1.45× upscale).
+    let upscale_ratio = effective_side.map_or(1.0, |eff| (min_side as f32) / (eff.max(1) as f32));
+    let likely_upscaled = min_side >= 800 && upscale_ratio >= 1.45;
     let has_jpeg_artifacts = blockiness >= 1.22 || jpeg_quality.is_some_and(|q| q < 72);
 
     Ok(ImagePrint {
@@ -146,6 +149,7 @@ pub fn analyze_bytes(bytes: &[u8]) -> Result<ImagePrint> {
         jpeg_quality,
         chroma_subsampling,
         hf_ratio,
+        effective_side,
         blockiness,
         likely_upscaled,
         has_jpeg_artifacts,
@@ -192,10 +196,39 @@ impl FastKey {
     }
 }
 
+/// Median-thresholded 63-bit DCT pHash has ~31 bits set on any non-flat image.
+/// Very low popcount indicates a solid or nearly flat image that would spuriously collide.
+#[inline(always)]
+fn is_degenerate_phash(h: u64) -> bool {
+    h.count_ones() < 12
+}
+
 /// Compares two prints and returns a match if they are visually duplicate or variants.
 pub fn compare(a: &ImagePrint, b: &ImagePrint) -> Option<ImageMatch> {
     let phash_dist = (a.phash ^ b.phash).count_ones() as u8;
     let dhash_dist = (a.dhash ^ b.dhash).count_ones() as u8;
+
+    let deg_a = is_degenerate_phash(a.phash);
+    let deg_b = is_degenerate_phash(b.phash);
+
+    if deg_a || deg_b {
+        // Solid / near-flat covers only match if both are flat with virtually identical color.
+        if deg_a && deg_b && phash_dist == 0 && dhash_dist == 0 {
+            let color_dist = color_distance(&a.color_sig, &b.color_sig);
+            let ar_a = (a.width as f32) / (a.height.max(1) as f32);
+            let ar_b = (b.width as f32) / (b.height.max(1) as f32);
+            let ar_ratio = ar_a.max(ar_b) / ar_a.min(ar_b).max(0.01);
+            if color_dist <= 8.0 && ar_ratio <= 1.08 {
+                return Some(ImageMatch {
+                    kind: MatchKind::VisualDuplicate,
+                    phash_dist,
+                    dhash_dist,
+                    color_dist,
+                });
+            }
+        }
+        return None;
+    }
 
     if phash_dist <= 10 && dhash_dist <= 14 {
         let color_dist = color_distance(&a.color_sig, &b.color_sig);
@@ -222,16 +255,19 @@ pub fn compare(a: &ImagePrint, b: &ImagePrint) -> Option<ImageMatch> {
     }
 
     // Center-square crop match (e.g. 16:9 YouTube thumbnail vs 1:1 square album cover).
+    let crop_a = a.crop_phash.filter(|&c| !is_degenerate_phash(c));
+    let crop_b = b.crop_phash.filter(|&c| !is_degenerate_phash(c));
     let crop_dists = [
-        a.crop_phash.map(|c| (c ^ b.phash).count_ones() as u8),
-        b.crop_phash.map(|c| (c ^ a.phash).count_ones() as u8),
-        match (a.crop_phash, b.crop_phash) {
+        crop_a.map(|c| (c ^ b.phash).count_ones() as u8),
+        crop_b.map(|c| (c ^ a.phash).count_ones() as u8),
+        match (crop_a, crop_b) {
             (Some(ca), Some(cb)) => Some((ca ^ cb).count_ones() as u8),
             _ => None,
         },
     ];
     if let Some(best_crop) = crop_dists.into_iter().flatten().min()
         && best_crop <= 6
+        && center_color_distance(&a.color_sig, &b.color_sig) <= 36.0
     {
         let color_dist = color_distance(&a.color_sig, &b.color_sig);
         return Some(ImageMatch {
@@ -249,17 +285,21 @@ pub fn compare(a: &ImagePrint, b: &ImagePrint) -> Option<ImageMatch> {
 /// Used only as a UI recommendation; never auto-merges.
 pub fn quality_score(p: &ImagePrint, has_sources: bool) -> f32 {
     let min_side = p.width.min(p.height) as f32;
-    // Cap raw resolution contribution so a blurry 4000px upscale doesn't beat a crisp 1400px master.
-    let eff_side = if p.likely_upscaled {
-        (min_side * 0.45).min(600.0)
-    } else {
-        min_side.min(3000.0)
-    };
-    let mut score = (eff_side / 100.0).ln_1p() * 25.0;
+    let eff_side = p.effective_side.map(|s| s as f32).unwrap_or_else(|| {
+        if p.likely_upscaled {
+            min_side * p.hf_ratio.clamp(0.25, 0.85)
+        } else {
+            min_side
+        }
+    });
+    let mut score = (eff_side.min(3000.0) / 100.0).ln_1p() * 25.0;
 
-    // Penalize upscaling and JPEG blocking artifacts.
+    // Penalize upscaling proportionally to the upscale factor so a native image beats an
+    // upscaled copy of the same effective resolution, without ranking a high-res upscale
+    // (e.g. 3000px from 1500px) below a tiny 300px thumbnail.
     if p.likely_upscaled {
-        score -= 22.0;
+        let ratio = (min_side / eff_side.max(1.0)).max(1.0);
+        score -= (ratio.log2() * 4.5).clamp(3.0, 12.0);
     }
     if p.blockiness > 1.15 {
         score -= (p.blockiness - 1.15) * 80.0;
@@ -448,45 +488,150 @@ pub fn color_distance(a: &[u8], b: &[u8]) -> f32 {
     sum / 16.0
 }
 
-/// Ratio of native-resolution Laplacian energy to 2× box-downsampled Laplacian energy.
-/// True native-resolution images retain substantial 1px detail; upscaled images collapse.
-fn compute_hf_ratio(luma: &GrayImage) -> f32 {
-    let (w, h) = luma.dimensions();
-    if w < 16 || h < 16 {
-        return 1.0;
+/// Mean per-cell RGB Euclidean distance between the central 2×2 cells of two 4×4 color signatures.
+/// Used to verify color consistency on center-crop matches (ignoring letterboxed/pillarboxed borders).
+fn center_color_distance(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != 48 || b.len() != 48 {
+        return 0.0;
     }
-    // Sample a centered window up to 512×512 for speed.
-    let cw = w.min(512) & !1;
-    let ch = h.min(512) & !1;
-    let x0 = (w - cw) / 2;
-    let y0 = (h - ch) / 2;
+    // Center 2×2 cells in row-major 4×4 grid: (1,1)=5, (2,1)=6, (1,2)=9, (2,2)=10.
+    const CENTER_CELLS: [usize; 4] = [5, 6, 9, 10];
+    let mut sum = 0.0f32;
+    for &i in &CENTER_CELLS {
+        let dr = a[i * 3] as f32 - b[i * 3] as f32;
+        let dg = a[i * 3 + 1] as f32 - b[i * 3 + 1] as f32;
+        let db = a[i * 3 + 2] as f32 - b[i * 3 + 2] as f32;
+        sum += (dr * dr + dg * dg + db * db).sqrt();
+    }
+    sum / 4.0
+}
 
-    let lap_native = mean_laplacian(luma, x0, y0, cw, ch);
+/// Samples up to 5 8px-aligned luma patches (center + 4 quadrants for large images, or a
+/// single centered window up to 512×512 for smaller images). Avoids decoding the full
+/// image to luma while ensuring a flat center doesn't hide real detail in the artwork.
+fn sample_luma_patches(img: &DynamicImage, width: u32, height: u32) -> Vec<GrayImage> {
+    if width >= 768 && height >= 768 {
+        let ps = 256u32;
+        let centers = [
+            (width / 2, height / 2),
+            (width / 4, height / 4),
+            ((width * 3) / 4, height / 4),
+            (width / 4, (height * 3) / 4),
+            ((width * 3) / 4, (height * 3) / 4),
+        ];
+        centers
+            .into_iter()
+            .map(|(cx, cy)| {
+                let x0 = ((cx.saturating_sub(ps / 2)).min(width - ps) / 8) * 8;
+                let y0 = ((cy.saturating_sub(ps / 2)).min(height - ps) / 8) * 8;
+                img.crop_imm(x0, y0, ps, ps).to_luma8()
+            })
+            .collect()
+    } else {
+        let cw = (width.min(512) / 8) * 8;
+        let ch = (height.min(512) / 8) * 8;
+        if cw >= 32 && ch >= 32 {
+            let x0 = ((width - cw) / 2 / 8) * 8;
+            let y0 = ((height - ch) / 2 / 8) * 8;
+            vec![img.crop_imm(x0, y0, cw, ch).to_luma8()]
+        } else {
+            Vec::new()
+        }
+    }
+}
 
-    // 2× box downsample of the same window.
-    let hw = cw / 2;
-    let hh = ch / 2;
+fn downsample_2x_luma(img: &GrayImage) -> GrayImage {
+    let (w, h) = img.dimensions();
+    let hw = w / 2;
+    let hh = h / 2;
     let mut half = GrayImage::new(hw, hh);
     for y in 0..hh {
         for x in 0..hw {
-            let p00 = luma.get_pixel(x0 + x * 2, y0 + y * 2)[0] as u32;
-            let p10 = luma.get_pixel(x0 + x * 2 + 1, y0 + y * 2)[0] as u32;
-            let p01 = luma.get_pixel(x0 + x * 2, y0 + y * 2 + 1)[0] as u32;
-            let p11 = luma.get_pixel(x0 + x * 2 + 1, y0 + y * 2 + 1)[0] as u32;
+            let p00 = img.get_pixel(x * 2, y * 2)[0] as u32;
+            let p10 = img.get_pixel(x * 2 + 1, y * 2)[0] as u32;
+            let p01 = img.get_pixel(x * 2, y * 2 + 1)[0] as u32;
+            let p11 = img.get_pixel(x * 2 + 1, y * 2 + 1)[0] as u32;
             half.put_pixel(x, y, image::Luma([((p00 + p10 + p01 + p11) / 4) as u8]));
         }
     }
-    let lap_half = mean_laplacian(&half, 0, 0, hw, hh);
-    if lap_half < 0.5 {
-        // Nearly flat / solid color image: cannot conclude upscaled.
-        return 1.0;
-    }
-    lap_native / lap_half
+    half
 }
 
-fn mean_laplacian(img: &GrayImage, x0: u32, y0: u32, w: u32, h: u32) -> f32 {
+/// Estimates both the native 1×/2× `hf_ratio` and the effective shorter-side resolution
+/// by walking a multi-scale 2× box-downsample pyramid across the sampled patches.
+fn estimate_sharpness_and_effective_side(patches: &[GrayImage], min_side: u32) -> (f32, u32) {
+    let mut current: Vec<GrayImage> = patches.to_vec();
+    let mut level_laps: Vec<f32> = Vec::with_capacity(6);
+
+    for _ in 0..6 {
+        let mut sum = 0.0f64;
+        let mut cnt = 0u64;
+        for p in &current {
+            let (w, h) = p.dimensions();
+            if w < 16 || h < 16 {
+                continue;
+            }
+            let (s, c) = laplacian_sum_and_count(p, 0, 0, w, h);
+            sum += s;
+            cnt += c;
+        }
+        if cnt == 0 {
+            break;
+        }
+        level_laps.push((sum / cnt as f64) as f32);
+
+        if current.iter().all(|p| p.width() < 32 || p.height() < 32) {
+            break;
+        }
+        current = current
+            .into_iter()
+            .filter(|p| p.width() >= 32 && p.height() >= 32)
+            .map(|p| downsample_2x_luma(&p))
+            .collect();
+    }
+
+    if level_laps.len() < 2 {
+        return (1.0, min_side);
+    }
+
+    let hf_ratio = if level_laps[1] < 0.5 { 1.0 } else { level_laps[0] / level_laps[1] };
+
+    // Estimate effective resolution via the MTF cutoff across the dyadic pyramid:
+    // find the finest scale where bandpass Laplacian energy reaches >= 22% of peak energy.
+    // This is immune to u8 quantization noise on extreme upscales and self-normalizes for contrast.
+    let max_lap = level_laps.iter().copied().fold(0.0f32, f32::max);
+    if max_lap < 1.0 {
+        // Nearly flat / solid color image: cannot conclude upscaled.
+        return (1.0, min_side);
+    }
+
+    const MTF_THRESHOLD: f32 = 0.22;
+    let norm: Vec<f32> = level_laps.iter().map(|&l| l / max_lap).collect();
+    let mut octaves_lost = 0.0f32;
+    if norm[0] < MTF_THRESHOLD {
+        // Find the first level that reaches MTF_THRESHOLD and interpolate between (k-1) and k.
+        if let Some(k) = norm.iter().position(|&v| v >= MTF_THRESHOLD) {
+            let prev = norm[k - 1];
+            let curr = norm[k];
+            let t = if curr > prev {
+                ((MTF_THRESHOLD - prev) / (curr - prev)).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            octaves_lost = (k - 1) as f32 + t;
+        } else {
+            octaves_lost = (norm.len() - 1) as f32;
+        }
+    }
+
+    let eff = (min_side as f32) / 2.0f32.powf(octaves_lost);
+    let effective_side = (eff.round() as u32).clamp(1, min_side);
+    (hf_ratio, effective_side)
+}
+
+fn laplacian_sum_and_count(img: &GrayImage, x0: u32, y0: u32, w: u32, h: u32) -> (f64, u64) {
     if w < 3 || h < 3 {
-        return 0.0;
+        return (0.0, 0);
     }
     let mut sum = 0.0f64;
     let mut count = 0u64;
@@ -501,46 +646,45 @@ fn mean_laplacian(img: &GrayImage, x0: u32, y0: u32, w: u32, h: u32) -> f32 {
             count += 1;
         }
     }
-    if count == 0 { 0.0 } else { (sum / count as f64) as f32 }
+    (sum, count)
 }
 
-/// 8×8 blockiness ratio: mean gradient across 8-pixel grid boundaries divided by mean
-/// interior pixel gradient. Values near 1.0 are clean; >1.20 indicates JPEG blockiness.
-fn compute_blockiness(luma: &GrayImage) -> f32 {
-    let (w, h) = luma.dimensions();
-    if w < 32 || h < 32 {
-        return 1.0;
-    }
-    // Sample up to 512×512 aligned to 8-pixel boundaries.
-    let cw = (w.min(512) / 8) * 8;
-    let ch = (h.min(512) / 8) * 8;
-    let x0 = ((w - cw) / 2 / 8) * 8;
-    let y0 = ((h - ch) / 2 / 8) * 8;
-
+/// 8×8 blockiness ratio pooled across sampled 8px-aligned patches: mean gradient across
+/// 8-pixel grid boundaries divided by mean interior pixel gradient.
+/// Values near 1.0 are clean; >1.20 indicates JPEG blockiness.
+fn compute_blockiness_patches(patches: &[GrayImage]) -> f32 {
     let mut b_sum = 0.0f64;
     let mut b_cnt = 0u64;
     let mut i_sum = 0.0f64;
     let mut i_cnt = 0u64;
 
-    for y in y0..(y0 + ch - 1) {
-        for x in x0..(x0 + cw - 1) {
-            let p = luma.get_pixel(x, y)[0] as i32;
-            let dx = (p - luma.get_pixel(x + 1, y)[0] as i32).abs() as f64;
-            let dy = (p - luma.get_pixel(x, y + 1)[0] as i32).abs() as f64;
+    for luma in patches {
+        let (w, h) = luma.dimensions();
+        if w < 32 || h < 32 {
+            continue;
+        }
+        let cw = (w / 8) * 8;
+        let ch = (h / 8) * 8;
+        for y in 0..(ch - 1) {
+            for x in 0..(cw - 1) {
+                let p = luma.get_pixel(x, y)[0] as i32;
+                let dx = (p - luma.get_pixel(x + 1, y)[0] as i32).abs() as f64;
+                let dy = (p - luma.get_pixel(x, y + 1)[0] as i32).abs() as f64;
 
-            if (x + 1) % 8 == 0 {
-                b_sum += dx;
-                b_cnt += 1;
-            } else {
-                i_sum += dx;
-                i_cnt += 1;
-            }
-            if (y + 1) % 8 == 0 {
-                b_sum += dy;
-                b_cnt += 1;
-            } else {
-                i_sum += dy;
-                i_cnt += 1;
+                if (x + 1) % 8 == 0 {
+                    b_sum += dx;
+                    b_cnt += 1;
+                } else {
+                    i_sum += dx;
+                    i_cnt += 1;
+                }
+                if (y + 1) % 8 == 0 {
+                    b_sum += dy;
+                    b_cnt += 1;
+                } else {
+                    i_sum += dy;
+                    i_cnt += 1;
+                }
             }
         }
     }
@@ -718,9 +862,89 @@ mod tests {
         let p_clean = analyze_bytes(&encode_png(&small)).unwrap();
         let p_up = analyze_bytes(&encode_png(&upscaled)).unwrap();
 
-        assert!(p_up.likely_upscaled, "expected hf_ratio={} to flag upscale", p_up.hf_ratio);
+        assert!(p_up.likely_upscaled, "expected eff_side={:?} hf_ratio={} to flag upscale", p_up.effective_side, p_up.hf_ratio);
         assert!(!p_clean.likely_upscaled);
         assert!(compare(&p_clean, &p_up).is_some());
+        assert!(
+            quality_score(&p_clean, false) > quality_score(&p_up, false),
+            "clean 300px ({}) should beat 1200px upscaled from 300px ({})",
+            quality_score(&p_clean, false),
+            quality_score(&p_up, false)
+        );
+    }
+
+    #[test]
+    fn high_res_upscale_still_beats_tiny_thumbnail() {
+        // Simulates a 3000x3000 cover upscaled from a 1500x1500 master vs a 300x300 thumbnail,
+        // and also verifies that a 3000x3000 upscaled from 300x300 still loses to the native 300x300.
+        let master = make_pattern(1500, 1500);
+        let upscaled_3k = master.resize_exact(3000, 3000, FilterType::Triangle);
+        let thumb_300 = master.resize_exact(300, 300, FilterType::Lanczos3);
+        let upscaled_3k_from_300 = thumb_300.resize_exact(3000, 3000, FilterType::Triangle);
+
+        let p_master = analyze_bytes(&encode_jpeg(&master, 92)).unwrap();
+        let p_3k = analyze_bytes(&encode_jpeg(&upscaled_3k, 92)).unwrap();
+        let p_300 = analyze_bytes(&encode_jpeg(&thumb_300, 92)).unwrap();
+        let p_3k_bad = analyze_bytes(&encode_jpeg(&upscaled_3k_from_300, 92)).unwrap();
+
+        let eff_3k = p_3k.effective_side.unwrap();
+        assert!(
+            eff_3k >= 1000 && eff_3k <= 2200,
+            "expected 3000px upscaled from 1500px to estimate ~1500px effective, got {eff_3k}"
+        );
+        assert!(
+            quality_score(&p_3k, false) > quality_score(&p_300, false) + 5.0,
+            "3000px upscaled from 1500px ({}) must beat 300px thumbnail ({})",
+            quality_score(&p_3k, false),
+            quality_score(&p_300, false)
+        );
+        assert!(
+            quality_score(&p_master, false) > quality_score(&p_3k, false),
+            "native 1500px ({}) should beat 3000px upscaled from 1500px ({})",
+            quality_score(&p_master, false),
+            quality_score(&p_3k, false)
+        );
+        assert!(
+            p_3k_bad.likely_upscaled,
+            "3000px upscaled from 300px should be flagged upscaled (eff_side={:?})",
+            p_3k_bad.effective_side
+        );
+        assert!(
+            quality_score(&p_300, false) > quality_score(&p_3k_bad, false),
+            "native 300px ({}) should beat 3000px upscaled from 300px ({})",
+            quality_score(&p_300, false),
+            quality_score(&p_3k_bad, false)
+        );
+    }
+
+    #[test]
+    fn legacy_print_without_effective_side_still_ranks_3k_above_300() {
+        let master = make_pattern(600, 600);
+        let mut p_3k = analyze_bytes(&encode_jpeg(&master, 90)).unwrap();
+        p_3k.width = 3000;
+        p_3k.height = 3000;
+        p_3k.effective_side = None;
+        p_3k.likely_upscaled = true;
+        p_3k.hf_ratio = 0.45;
+
+        let thumb = master.resize_exact(300, 300, FilterType::Lanczos3);
+        let p_300 = analyze_bytes(&encode_jpeg(&thumb, 90)).unwrap();
+
+        assert!(
+            quality_score(&p_3k, false) > quality_score(&p_300, false),
+            "legacy 3000px print ({}) should still beat 300px ({})",
+            quality_score(&p_3k, false),
+            quality_score(&p_300, false)
+        );
+    }
+
+    #[test]
+    fn solid_color_covers_of_different_colors_do_not_match() {
+        let black = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(500, 500, Rgb([5, 5, 5])));
+        let dark_red = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(500, 500, Rgb([40, 5, 5])));
+        let p_black = analyze_bytes(&encode_png(&black)).unwrap();
+        let p_red = analyze_bytes(&encode_png(&dark_red)).unwrap();
+        assert!(compare(&p_black, &p_red).is_none());
     }
 
     #[test]

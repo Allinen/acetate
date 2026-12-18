@@ -255,19 +255,29 @@ pub async fn apply_to_album_tracks(
 pub struct DuplicatesQuery {
     #[serde(default)]
     limit: Option<i64>,
+    #[serde(default)]
+    offset: Option<i64>,
+    #[serde(default)]
+    match_kind: Option<String>,
 }
 
-/// `GET /api/covers/duplicates`: open duplicate cover pairs visible to the user, with
-/// image quality telemetry, usage counts, comments, and sources for both blobs.
+/// `GET /api/covers/duplicates`: paginated open duplicate cover pairs visible to the user,
+/// with image quality telemetry, usage counts, comments, sources, and total open count.
 pub async fn list_duplicates(
     State(state): State<AppState>,
     user: CurrentUser,
     axum::extract::Query(query): axum::extract::Query<DuplicatesQuery>,
-) -> Result<Json<Vec<db::cover_duplicates::DuplicateCoverItem>>, AppError> {
+) -> Result<Json<db::cover_duplicates::DuplicateCoversPage>, AppError> {
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let offset = query.offset.unwrap_or(0).max(0);
+    let match_kind = match query.match_kind.as_deref() {
+        Some("visual_duplicate") => Some("visual_duplicate"),
+        Some("variant") => Some("variant"),
+        _ => None,
+    };
     let mut tx = state.db(&user).await?;
-    let items = db::cover_duplicates::list_open(&mut tx, limit).await?;
-    Ok(Json(items))
+    let page = db::cover_duplicates::list_open(&mut tx, limit, offset, match_kind).await?;
+    Ok(Json(page))
 }
 
 #[derive(Debug, Deserialize)]

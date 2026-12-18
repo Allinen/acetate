@@ -32,6 +32,8 @@ pub struct CoverBlobInfo {
     pub jpeg_quality: Option<i16>,
     pub chroma_subsampling: Option<String>,
     pub hf_ratio: f32,
+    #[serde(default)]
+    pub effective_side: Option<i32>,
     pub blockiness: f32,
     pub likely_upscaled: bool,
     pub has_jpeg_artifacts: bool,
@@ -86,14 +88,41 @@ pub struct DuplicateCoverItem {
     pub b: CoverBlobInfo,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct DuplicateCoversPage {
+    total: i64,
+    items: Vec<DuplicateCoverItem>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct MergeCoverOutcome {
+    loser_sha256: String,
+    #[serde(default)]
+    auto_resolved: usize,
+}
+
+enum ActionDone {
+    Merged { id: Uuid, loser_sha256: String, auto_resolved: usize, msg: String },
+    Dismissed { id: Uuid, msg: String },
+}
+
+struct PageLoad {
+    append: bool,
+    result: Result<DuplicateCoversPage, String>,
+}
+
+const PAGE_SIZE: usize = 200;
+
 #[derive(Default)]
 pub struct DuplicateCovers {
     items: Vec<DuplicateCoverItem>,
+    total: i64,
+    filter_kind: Option<&'static str>,
     selected: Option<Uuid>,
     loading: bool,
-    loaded: Arc<Mutex<Option<Result<Vec<DuplicateCoverItem>, String>>>>,
+    loaded: Arc<Mutex<Option<PageLoad>>>,
     busy: bool,
-    action_result: Arc<Mutex<Option<Result<(Uuid, String), String>>>>,
+    action_result: Arc<Mutex<Option<Result<ActionDone, String>>>>,
     status: Option<Result<String, String>>,
     /// True: single-frame A/B flicker compare; false: side-by-side.
     flicker: bool,
@@ -105,31 +134,53 @@ pub struct DuplicateCovers {
 
 impl DuplicateCovers {
     pub fn count(&self) -> usize {
-        self.items.len()
+        self.total.max(0) as usize
     }
 
     pub fn refresh(&mut self, shell: &Shell) {
+        self.fetch_page(shell, 0, false);
+    }
+
+    fn load_more(&mut self, shell: &Shell) {
+        let offset = self.items.len();
+        self.fetch_page(shell, offset, true);
+    }
+
+    fn fetch_page(&mut self, shell: &Shell, offset: usize, append: bool) {
         if self.loading {
             return;
         }
         self.loading = true;
+        let mut path = format!("/api/covers/duplicates?limit={PAGE_SIZE}&offset={offset}");
+        if let Some(kind) = self.filter_kind {
+            path.push_str(&format!("&match_kind={kind}"));
+        }
         let (api, out, ctx) = (shell.api.clone(), self.loaded.clone(), shell.ctx.clone());
         shell.runtime.spawn(async move {
-            let res = api
-                .send_json::<Vec<DuplicateCoverItem>>(reqwest::Method::GET, "/api/covers/duplicates?limit=200", None)
+            let result = api
+                .send_json::<DuplicateCoversPage>(reqwest::Method::GET, &path, None)
                 .await
                 .map_err(|e| e.message);
-            *out.lock().unwrap() = Some(res);
+            *out.lock().unwrap() = Some(PageLoad { append, result });
             ctx.request_repaint();
         });
     }
 
     pub fn poll(&mut self, shell: &mut Shell) {
-        if let Some(res) = self.loaded.lock().unwrap().take() {
+        if let Some(load) = self.loaded.lock().unwrap().take() {
             self.loading = false;
-            match res {
-                Ok(items) => {
-                    self.items = items;
+            match load.result {
+                Ok(page) => {
+                    self.total = page.total;
+                    if load.append {
+                        for item in page.items {
+                            if !self.items.iter().any(|existing| existing.id == item.id) {
+                                self.items.push(item);
+                            }
+                        }
+                    } else {
+                        self.items = page.items;
+                    }
                     if !self.selected.is_some_and(|id| self.items.iter().any(|i| i.id == id)) {
                         self.selected = self.items.first().map(|i| i.id);
                     }
@@ -139,16 +190,32 @@ impl DuplicateCovers {
                 }
             }
         }
-        if let Some(res) = self.action_result.lock().unwrap().take() {
+        let action = self.action_result.lock().unwrap().take();
+        if let Some(res) = action {
             self.busy = false;
             match res {
-                Ok((done_id, msg)) => {
-                    let pos = self.items.iter().position(|i| i.id == done_id).unwrap_or(0);
-                    self.items.retain(|i| i.id != done_id);
+                Ok(ActionDone::Merged { id, loser_sha256, auto_resolved, msg }) => {
+                    let pos = self.items.iter().position(|i| i.id == id).unwrap_or(0);
+                    self.items.retain(|i| i.id != id && i.a.blob_sha256 != loser_sha256 && i.b.blob_sha256 != loser_sha256);
+                    self.total = (self.total - 1 - auto_resolved as i64).max(self.items.len() as i64);
                     self.selected = self.items.get(pos).or_else(|| self.items.last()).map(|i| i.id);
                     self.comment.clear();
                     self.status = Some(Ok(msg));
                     shell.act(Action::RefreshLibrary);
+                    if self.items.len() < 20 && (self.items.len() as i64) < self.total {
+                        self.load_more(shell);
+                    }
+                }
+                Ok(ActionDone::Dismissed { id, msg }) => {
+                    let pos = self.items.iter().position(|i| i.id == id).unwrap_or(0);
+                    self.items.retain(|i| i.id != id);
+                    self.total = (self.total - 1).max(self.items.len() as i64);
+                    self.selected = self.items.get(pos).or_else(|| self.items.last()).map(|i| i.id);
+                    self.comment.clear();
+                    self.status = Some(Ok(msg));
+                    if self.items.len() < 20 && (self.items.len() as i64) < self.total {
+                        self.load_more(shell);
+                    }
                 }
                 Err(err) => {
                     self.status = Some(Err(err));
@@ -158,16 +225,52 @@ impl DuplicateCovers {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let label = if self.loading { "Refreshing…" } else { "Refresh" };
             if ui.add_enabled(!self.loading, egui::Button::new(label).small()).clicked() {
                 self.refresh(shell);
             }
+            ui.separator();
+            let mut filter_changed = false;
+            if ui.selectable_label(self.filter_kind.is_none(), "All").clicked() && self.filter_kind.is_some() {
+                self.filter_kind = None;
+                filter_changed = true;
+            }
+            if ui.selectable_label(self.filter_kind == Some("visual_duplicate"), "Duplicates").clicked()
+                && self.filter_kind != Some("visual_duplicate")
+            {
+                self.filter_kind = Some("visual_duplicate");
+                filter_changed = true;
+            }
+            if ui.selectable_label(self.filter_kind == Some("variant"), "Variants").clicked()
+                && self.filter_kind != Some("variant")
+            {
+                self.filter_kind = Some("variant");
+                filter_changed = true;
+            }
+            if filter_changed {
+                self.items.clear();
+                self.selected = None;
+                self.refresh(shell);
+            }
+            ui.separator();
             if ui.selectable_label(!self.flicker, "Side-by-side").clicked() {
                 self.flicker = false;
             }
             if ui.selectable_label(self.flicker, "A/B Flicker (Space)").clicked() {
                 self.flicker = true;
+            }
+            if self.total > 0 {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Showing {} of {}",
+                        crate::ui::thousands(self.items.len()),
+                        crate::ui::thousands(self.total as usize)
+                    ))
+                    .color(P.muted)
+                    .small(),
+                );
             }
             if let Some(status) = &self.status {
                 ui.add_space(8.0);
@@ -238,6 +341,18 @@ impl DuplicateCovers {
                 if resp.clicked() {
                     self.selected = Some(item.id);
                     self.comment.clear();
+                }
+            }
+            if (self.items.len() as i64) < self.total {
+                ui.add_space(8.0);
+                let remaining = (self.total - self.items.len() as i64).max(0) as usize;
+                let btn = if self.loading {
+                    "Loading more…".to_string()
+                } else {
+                    format!("Load more ({} remaining)", crate::ui::thousands(remaining))
+                };
+                if ui.add_enabled(!self.loading, egui::Button::new(btn).small()).clicked() {
+                    self.load_more(shell);
                 }
             }
         });
@@ -365,7 +480,12 @@ impl DuplicateCovers {
         ui.label(RichText::new(specs).color(P.text).small());
 
         if info.likely_upscaled {
-            ui.label(RichText::new(format!("⚠ Likely upscaled (HF ratio {:.2})", info.hf_ratio)).color(P.danger).small());
+            let msg = if let Some(eff) = info.effective_side {
+                format!("⚠ Likely upscaled (~{eff}px effective)")
+            } else {
+                format!("⚠ Likely upscaled (HF ratio {:.2})", info.hf_ratio)
+            };
+            ui.label(RichText::new(msg).color(P.danger).small());
         }
         if info.has_jpeg_artifacts {
             let msg = if info.mime == "image/png" {
@@ -413,9 +533,18 @@ impl DuplicateCovers {
                 json!({ "winner_sha256": winner, "description": desc })
             };
             let res = api
-                .send(reqwest::Method::POST, &format!("/api/covers/duplicates/{id}/merge"), Some(body))
+                .send_json::<MergeCoverOutcome>(reqwest::Method::POST, &format!("/api/covers/duplicates/{id}/merge"), Some(body))
                 .await
-                .map(|_| (id, "Merged duplicate covers.".to_string()))
+                .map(|outcome| ActionDone::Merged {
+                    id,
+                    loser_sha256: outcome.loser_sha256,
+                    auto_resolved: outcome.auto_resolved,
+                    msg: if outcome.auto_resolved > 0 {
+                        format!("Merged duplicate covers (auto-resolved {} other pair(s)).", outcome.auto_resolved)
+                    } else {
+                        "Merged duplicate covers.".to_string()
+                    },
+                })
                 .map_err(|e| e.message);
             *out.lock().unwrap() = Some(res);
             ctx.request_repaint();
@@ -430,7 +559,7 @@ impl DuplicateCovers {
             let res = api
                 .send(reqwest::Method::POST, &format!("/api/covers/duplicates/{id}/dismiss"), None)
                 .await
-                .map(|_| (id, "Dismissed pair.".to_string()))
+                .map(|_| ActionDone::Dismissed { id, msg: "Dismissed pair.".to_string() })
                 .map_err(|e| e.message);
             *out.lock().unwrap() = Some(res);
             ctx.request_repaint();

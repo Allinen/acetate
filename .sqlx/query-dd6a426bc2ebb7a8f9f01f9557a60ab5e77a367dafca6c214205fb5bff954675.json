@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT blob_sha256, width, height, size_bytes, mime, phash, dhash, crop_phash,\n               color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, blockiness,\n               likely_upscaled, has_jpeg_artifacts\n        FROM cover_prints\n        WHERE blob_sha256 = ANY($1)\n        ",
+  "query": "\n        SELECT blob_sha256, width, height, size_bytes, mime, phash, dhash, crop_phash,\n               color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, effective_side,\n               blockiness, likely_upscaled, has_jpeg_artifacts\n        FROM cover_prints\n        WHERE blob_sha256 = ANY($1)\n        ",
   "describe": {
     "columns": [
       {
@@ -148,6 +148,17 @@
       },
       {
         "ordinal": 13,
+        "name": "effective_side",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "effective_side"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
         "name": "blockiness",
         "type_info": "Float4",
         "origin": {
@@ -158,7 +169,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "likely_upscaled",
         "type_info": "Bool",
         "origin": {
@@ -169,7 +180,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "has_jpeg_artifacts",
         "type_info": "Bool",
         "origin": {
@@ -199,10 +210,11 @@
       true,
       true,
       false,
+      true,
       false,
       false,
       false
     ]
   },
-  "hash": "997e3856e4a263385f20f2fced901b2c9957b4c2b067301615949520e3e3b3be"
+  "hash": "dd6a426bc2ebb7a8f9f01f9557a60ab5e77a367dafca6c214205fb5bff954675"
 }

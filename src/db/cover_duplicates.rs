@@ -21,10 +21,10 @@ pub async fn upsert_print(conn: &mut PgConnection, blob_sha256: &str, p: &ImageP
         r#"
         INSERT INTO cover_prints (
             blob_sha256, width, height, size_bytes, mime, phash, dhash, crop_phash,
-            color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, blockiness,
-            likely_upscaled, has_jpeg_artifacts
+            color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, effective_side,
+            blockiness, likely_upscaled, has_jpeg_artifacts
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
         ON CONFLICT (blob_sha256) DO UPDATE SET
             width = EXCLUDED.width,
             height = EXCLUDED.height,
@@ -38,6 +38,7 @@ pub async fn upsert_print(conn: &mut PgConnection, blob_sha256: &str, p: &ImageP
             jpeg_quality = EXCLUDED.jpeg_quality,
             chroma_subsampling = EXCLUDED.chroma_subsampling,
             hf_ratio = EXCLUDED.hf_ratio,
+            effective_side = EXCLUDED.effective_side,
             blockiness = EXCLUDED.blockiness,
             likely_upscaled = EXCLUDED.likely_upscaled,
             has_jpeg_artifacts = EXCLUDED.has_jpeg_artifacts,
@@ -56,6 +57,7 @@ pub async fn upsert_print(conn: &mut PgConnection, blob_sha256: &str, p: &ImageP
         p.jpeg_quality.map(|q| q as i16),
         p.chroma_subsampling,
         p.hf_ratio,
+        p.effective_side.map(|s| s as i32),
         p.blockiness,
         p.likely_upscaled,
         p.has_jpeg_artifacts,
@@ -65,7 +67,8 @@ pub async fn upsert_print(conn: &mut PgConnection, blob_sha256: &str, p: &ImageP
     Ok(())
 }
 
-/// Distinct live cover blobs that do not yet have a row in `cover_prints`, with their
+/// Distinct live cover blobs that do not yet have a current row in `cover_prints`
+/// (either missing or predating multi-scale `effective_side` analysis), with their
 /// blob store volume (if registered).
 pub async fn unprinted_live_blobs(conn: &mut PgConnection) -> sqlx::Result<Vec<(String, Option<String>)>> {
     let rows = sqlx::query!(
@@ -74,7 +77,7 @@ pub async fn unprinted_live_blobs(conn: &mut PgConnection) -> sqlx::Result<Vec<(
         FROM covers c
         LEFT JOIN blobs b ON b.sha256 = c.blob_sha256
         LEFT JOIN cover_prints cp ON cp.blob_sha256 = c.blob_sha256
-        WHERE c.trashed_at IS NULL AND cp.blob_sha256 IS NULL
+        WHERE c.trashed_at IS NULL AND (cp.blob_sha256 IS NULL OR cp.effective_side IS NULL)
         ORDER BY c.blob_sha256
         "#
     )
@@ -89,8 +92,8 @@ pub async fn load_live_prints(conn: &mut PgConnection) -> sqlx::Result<Vec<(Stri
         r#"
         SELECT DISTINCT cp.blob_sha256, cp.width, cp.height, cp.size_bytes, cp.mime,
                cp.phash, cp.dhash, cp.crop_phash, cp.color_sig, cp.bpp,
-               cp.jpeg_quality, cp.chroma_subsampling, cp.hf_ratio, cp.blockiness,
-               cp.likely_upscaled, cp.has_jpeg_artifacts
+               cp.jpeg_quality, cp.chroma_subsampling, cp.hf_ratio, cp.effective_side,
+               cp.blockiness, cp.likely_upscaled, cp.has_jpeg_artifacts
         FROM cover_prints cp
         JOIN covers c ON c.blob_sha256 = cp.blob_sha256 AND c.trashed_at IS NULL
         ORDER BY cp.blob_sha256
@@ -116,6 +119,7 @@ pub async fn load_live_prints(conn: &mut PgConnection) -> sqlx::Result<Vec<(Stri
                     jpeg_quality: r.jpeg_quality.map(|q| q as u8),
                     chroma_subsampling: r.chroma_subsampling,
                     hf_ratio: r.hf_ratio,
+                    effective_side: r.effective_side.map(|s| s as u32),
                     blockiness: r.blockiness,
                     likely_upscaled: r.likely_upscaled,
                     has_jpeg_artifacts: r.has_jpeg_artifacts,
@@ -177,6 +181,7 @@ pub struct CoverBlobInfo {
     pub jpeg_quality: Option<i16>,
     pub chroma_subsampling: Option<String>,
     pub hf_ratio: f32,
+    pub effective_side: Option<i32>,
     pub blockiness: f32,
     pub likely_upscaled: bool,
     pub has_jpeg_artifacts: bool,
@@ -202,24 +207,54 @@ pub struct DuplicateCoverItem {
     pub b: CoverBlobInfo,
 }
 
+#[derive(Debug, Serialize)]
+pub struct DuplicateCoversPage {
+    pub total: i64,
+    pub items: Vec<DuplicateCoverItem>,
+}
+
 /// Lists open duplicate cover pairs visible to the current user, with full quality
-/// telemetry, usage counts, comments, and sources for both sides.
-pub async fn list_open(conn: &mut PgConnection, limit: i64) -> sqlx::Result<Vec<DuplicateCoverItem>> {
+/// telemetry, usage counts, comments, and sources for both sides, plus the total open count.
+pub async fn list_open(
+    conn: &mut PgConnection,
+    limit: i64,
+    offset: i64,
+    match_kind: Option<&str>,
+) -> sqlx::Result<DuplicateCoversPage> {
+    let total = sqlx::query_scalar!(
+        r#"
+        SELECT COUNT(*) AS "count!"
+        FROM cover_duplicates
+        WHERE resolved_at IS NULL
+          AND ($1::text IS NULL OR match_kind = $1)
+        "#,
+        match_kind
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
+    if total == 0 {
+        return Ok(DuplicateCoversPage { total: 0, items: Vec::new() });
+    }
+
     let pairs = sqlx::query!(
         r#"
         SELECT id, blob_a, blob_b, match_kind, phash_dist, dhash_dist, color_dist, created_at
         FROM cover_duplicates
         WHERE resolved_at IS NULL
-        ORDER BY match_kind = 'visual_duplicate' DESC, phash_dist ASC, created_at DESC
-        LIMIT $1
+          AND ($1::text IS NULL OR match_kind = $1)
+        ORDER BY match_kind = 'visual_duplicate' DESC, phash_dist ASC, created_at DESC, id ASC
+        LIMIT $2 OFFSET $3
         "#,
-        limit
+        match_kind,
+        limit,
+        offset
     )
     .fetch_all(&mut *conn)
     .await?;
 
     if pairs.is_empty() {
-        return Ok(Vec::new());
+        return Ok(DuplicateCoversPage { total, items: Vec::new() });
     }
 
     let mut shas: Vec<String> = pairs.iter().flat_map(|p| [p.blob_a.clone(), p.blob_b.clone()]).collect();
@@ -230,8 +265,8 @@ pub async fn list_open(conn: &mut PgConnection, limit: i64) -> sqlx::Result<Vec<
     let prints = sqlx::query!(
         r#"
         SELECT blob_sha256, width, height, size_bytes, mime, phash, dhash, crop_phash,
-               color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, blockiness,
-               likely_upscaled, has_jpeg_artifacts
+               color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, effective_side,
+               blockiness, likely_upscaled, has_jpeg_artifacts
         FROM cover_prints
         WHERE blob_sha256 = ANY($1)
         "#,
@@ -256,6 +291,7 @@ pub async fn list_open(conn: &mut PgConnection, limit: i64) -> sqlx::Result<Vec<
                 jpeg_quality: r.jpeg_quality.map(|q| q as u8),
                 chroma_subsampling: r.chroma_subsampling,
                 hf_ratio: r.hf_ratio,
+                effective_side: r.effective_side.map(|s| s as u32),
                 blockiness: r.blockiness,
                 likely_upscaled: r.likely_upscaled,
                 has_jpeg_artifacts: r.has_jpeg_artifacts,
@@ -348,6 +384,7 @@ pub async fn list_open(conn: &mut PgConnection, limit: i64) -> sqlx::Result<Vec<
         jpeg_quality: p.jpeg_quality.map(|q| q as i16),
         chroma_subsampling: p.chroma_subsampling.clone(),
         hf_ratio: p.hf_ratio,
+        effective_side: p.effective_side.map(|s| s as i32),
         blockiness: p.blockiness,
         likely_upscaled: p.likely_upscaled,
         has_jpeg_artifacts: p.has_jpeg_artifacts,
@@ -402,7 +439,7 @@ pub async fn list_open(conn: &mut PgConnection, limit: i64) -> sqlx::Result<Vec<
             b: build_info(&pair.blob_b, pb, agg_b),
         });
     }
-    Ok(out)
+    Ok(DuplicateCoversPage { total, items: out })
 }
 
 /// Marks a duplicate cover pair as not duplicates so future sweeps skip it.
@@ -427,6 +464,7 @@ pub struct MergeCoverOutcome {
     pub loser_sha256: String,
     pub updated_covers: usize,
     pub trashed_covers: usize,
+    pub auto_resolved: usize,
 }
 
 /// Merges `loser_sha256` into `winner_sha256` for an open duplicate cover pair.
@@ -577,7 +615,7 @@ pub async fn merge(
     });
 
     let system = super::as_system(conn).await?;
-    sqlx::query!(
+    let auto_res = sqlx::query!(
         r#"
         UPDATE cover_duplicates
         SET resolved_at = now(), resolution = 'auto_resolved', winner_sha256 = $2
@@ -588,6 +626,7 @@ pub async fn merge(
     )
     .execute(&mut *conn)
     .await?;
+    let auto_resolved = auto_res.rows_affected() as usize;
 
     let merge_id = sqlx::query_scalar!(
         r#"
@@ -609,5 +648,6 @@ pub async fn merge(
         loser_sha256,
         updated_covers: updated_ids.len(),
         trashed_covers: trashed_ids.len(),
+        auto_resolved,
     })
 }

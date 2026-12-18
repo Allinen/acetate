@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO cover_prints (\n            blob_sha256, width, height, size_bytes, mime, phash, dhash, crop_phash,\n            color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, effective_side,\n            blockiness, likely_upscaled, has_jpeg_artifacts\n        )\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)\n        ON CONFLICT (blob_sha256) DO UPDATE SET\n            width = EXCLUDED.width,\n            height = EXCLUDED.height,\n            size_bytes = EXCLUDED.size_bytes,\n            mime = EXCLUDED.mime,\n            phash = EXCLUDED.phash,\n            dhash = EXCLUDED.dhash,\n            crop_phash = EXCLUDED.crop_phash,\n            color_sig = EXCLUDED.color_sig,\n            bpp = EXCLUDED.bpp,\n            jpeg_quality = EXCLUDED.jpeg_quality,\n            chroma_subsampling = EXCLUDED.chroma_subsampling,\n            hf_ratio = EXCLUDED.hf_ratio,\n            effective_side = EXCLUDED.effective_side,\n            blockiness = EXCLUDED.blockiness,\n            likely_upscaled = EXCLUDED.likely_upscaled,\n            has_jpeg_artifacts = EXCLUDED.has_jpeg_artifacts,\n            computed_at = now()\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Int4",
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Bytea",
+        "Float4",
+        "Int2",
+        "Text",
+        "Float4",
+        "Int4",
+        "Float4",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bc5bd8d335c7f595016a723838450decf3114ec11dc04f2af0c49325e63107c5"
+}

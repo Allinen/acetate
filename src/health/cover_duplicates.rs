@@ -17,8 +17,9 @@ fn sweep_workers() -> usize {
     std::thread::available_parallelism().map(|p| p.get()).unwrap_or(2).clamp(2, 8)
 }
 
-pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
+pub(super) async fn check_with_summary(ctx: &Context) -> anyhow::Result<(Vec<Finding>, Option<String>)> {
     let mut findings = Vec::new();
+    let mut err_count = 0usize;
 
     // 1. Print any live cover blobs missing from `cover_prints`.
     let unprinted = {
@@ -32,7 +33,6 @@ pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
     if !unprinted.is_empty() {
         ctx.progress.step("analyzing cover images", unprinted.len() as u64);
         let workers = sweep_workers();
-        let mut err_count = 0usize;
 
         // Process and persist in chunks of 500 so progress is saved incrementally and memory stays bounded.
         for chunk in unprinted.chunks(500) {
@@ -110,7 +110,12 @@ pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
 
     let n = prints.len();
     if n < 2 {
-        return Ok(findings);
+        let summary = if err_count > 0 {
+            Some(format!("no new pairs ({err_count} unreadable)"))
+        } else {
+            None
+        };
+        return Ok((findings, summary));
     }
 
     ctx.progress.step("comparing cover prints", n as u64);
@@ -182,5 +187,14 @@ pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
         )));
     }
 
-    Ok(findings)
+    let summary = match (inserted, err_count) {
+        (0, 0) => None,
+        (0, e) => Some(format!("no new pairs ({e} unreadable)")),
+        (1, 0) => Some("1 new pair".to_string()),
+        (n, 0) => Some(format!("{n} new pairs")),
+        (1, e) => Some(format!("1 new pair ({e} unreadable)")),
+        (n, e) => Some(format!("{n} new pairs ({e} unreadable)")),
+    };
+
+    Ok((findings, summary))
 }

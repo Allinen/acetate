@@ -34,6 +34,8 @@ struct CheckResult {
     id: String,
     title: String,
     total: usize,
+    #[serde(default)]
+    summary: Option<String>,
     findings: Vec<Finding>,
     error: Option<String>,
     seconds: f64,
@@ -238,12 +240,22 @@ fn show_result(ui: &mut egui::Ui, result: &CheckResult) {
         ui.label(RichText::new(format!("{}: couldn't run: {err}", result.title)).color(P.danger));
         return;
     }
-    if result.total == 0 {
+    if result.total == 0 && result.summary.is_none() {
         ui.label(RichText::new(format!("{}: nothing found ({:.1} s)", result.title, result.seconds)).color(P.muted));
         return;
     }
     let problems = result.findings.iter().filter(|f| f.severity == "problem").count();
-    let title = format!("{}: {} found{}", result.title, result.total, if problems > 0 { format!(", {problems} problems") } else { String::new() });
+    let title = if let Some(summary) = &result.summary {
+        format!(
+            "{}: {}{} ({:.1} s)",
+            result.title,
+            summary,
+            if problems > 0 { format!(", {problems} problems") } else { String::new() },
+            result.seconds
+        )
+    } else {
+        format!("{}: {} found{}", result.title, result.total, if problems > 0 { format!(", {problems} problems") } else { String::new() })
+    };
     egui::CollapsingHeader::new(RichText::new(title).strong().color(if problems > 0 { P.danger } else { P.text })).id_salt(&result.id).default_open(problems > 0).show(ui, |ui| {
         for finding in &result.findings {
             let color = if finding.severity == "problem" { P.danger } else { P.muted };
