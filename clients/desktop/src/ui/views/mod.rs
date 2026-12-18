@@ -27,6 +27,7 @@ pub mod merge;
 pub mod queue;
 pub mod review;
 pub mod review_bulk;
+pub mod review_covers;
 pub mod review_proposal;
 pub mod review_lost;
 pub mod review_proposals;

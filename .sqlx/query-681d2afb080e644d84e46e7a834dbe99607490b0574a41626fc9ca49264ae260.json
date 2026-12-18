@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO sources (id, track_id, album_id, artist_id, grouping_id, extra_id, cover_id, platform, external_id,\n                                 created_at, created_by, trashed_at, trashed_by)\n            VALUES ($1, $2, $3, $4, $11, $12, $13, $5, $6, $7, $8, $9, $10)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "681d2afb080e644d84e46e7a834dbe99607490b0574a41626fc9ca49264ae260"
+}

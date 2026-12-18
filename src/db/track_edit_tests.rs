@@ -382,13 +382,13 @@ async fn covers_are_staged_copied_ordered_and_trashed_with_the_track(_: PgPoolOp
     assert_eq!(title(&lib, "tracks", lib.o).await?, "Other");
 
     // The copy made the main one, the pasted one to the trash.
-    let reorder = covers_edit(lib.o, covers.iter().map(|c| c.0).collect(), vec![CoverItem::Kept { id: covers[1].0 }]);
+    let reorder = covers_edit(lib.o, covers.iter().map(|c| c.0).collect(), vec![CoverItem::Kept { id: covers[1].0, description: None }]);
     run(&lib, lib.bob, &edit(vec![reorder]), true).await?;
     assert_eq!(covers_of(&lib, lib.o).await?, [covers[1].clone()]);
     let trashed: bool = sqlx::query_scalar("SELECT trashed_at IS NOT NULL FROM covers WHERE id = $1").bind(covers[0].0).fetch_one(&lib.owner).await?;
     assert!(trashed);
     // Another track's cover can't be kept as if it were its own.
-    let theirs = covers_edit(lib.o, vec![covers[1].0], vec![CoverItem::Kept { id: v_cover }]);
+    let theirs = covers_edit(lib.o, vec![covers[1].0], vec![CoverItem::Kept { id: v_cover, description: None }]);
     assert_eq!(run(&lib, lib.bob, &edit(vec![theirs]), false).await?.tracks[0].error.as_ref().map(|e| e.code.as_str()), Some("invalid"));
     Ok(())
 }

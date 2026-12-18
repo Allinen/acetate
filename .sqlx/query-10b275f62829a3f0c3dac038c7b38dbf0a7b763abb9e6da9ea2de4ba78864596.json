@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO playlists (name, description, public) VALUES ($1, $2, $3) RETURNING id",
+  "query": "\n        INSERT INTO cover_merges (winner_sha256, loser_sha256, details, merged_by)\n        VALUES ($1, $2, $3, current_app_user())\n        RETURNING id\n        ",
   "describe": {
     "columns": [
       {
@@ -9,7 +9,7 @@
         "type_info": "Uuid",
         "origin": {
           "Table": {
-            "table": "playlists",
+            "table": "cover_merges",
             "name": "id"
           }
         }
@@ -19,12 +19,12 @@
       "Left": [
         "Text",
         "Text",
-        "Bool"
+        "Jsonb"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "50c51506ea2c8ece811cb5276c65f8a3fcbe8c6119f8ca7484e1bd47a3d00ce6"
+  "hash": "10b275f62829a3f0c3dac038c7b38dbf0a7b763abb9e6da9ea2de4ba78864596"
 }

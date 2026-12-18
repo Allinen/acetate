@@ -1,0 +1,28 @@
+[extension]
+name = "unknown"
+title = "Unknown"
+api = 3
+
+[[shape]]
+kind = "track"
+fields = [
+  { name = "description", type = "str" },
+]
+
+[[shape]]
+kind = "album"
+fields = [
+  { name = "description", type = "str" },
+]
+
+[[shape]]
+kind = "artist"
+fields = [
+  { name = "description", type = "str" },
+]
+
+[[shape]]
+kind = "cover"
+fields = [
+  { name = "description", type = "str" },
+]

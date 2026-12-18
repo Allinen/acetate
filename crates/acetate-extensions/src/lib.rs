@@ -20,7 +20,7 @@ use serde_json::Value;
 pub use link::LinkMatch;
 
 /// The kinds of thing a source can be of.
-pub const KINDS: [&str; 3] = ["track", "album", "artist"];
+pub const KINDS: [&str; 4] = ["track", "album", "artist", "cover"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -267,6 +267,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("vk", include_str!("../../../extensions/vk/extension.toml")),
     ("bandcamp", include_str!("../../../extensions/bandcamp/extension.toml")),
     ("custom", include_str!("../../../extensions/custom/extension.toml")),
+    ("unknown", include_str!("../../../extensions/unknown/extension.toml")),
     ("stores", include_str!("../../../extensions/stores/extension.toml")),
 ];
 

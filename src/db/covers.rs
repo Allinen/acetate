@@ -139,7 +139,9 @@ pub async fn copy_with_description(
         source: "copied",
         description: description.or(from.description.as_deref()),
     };
-    add(conn, owner, &cover).await
+    let id = add(conn, owner, &cover).await?;
+    super::sources::copy_for_cover(conn, cover_id, id).await?;
+    Ok(id)
 }
 
 /// Puts the owner's covers in this order (the first is the main cover). `cover_ids` must

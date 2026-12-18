@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT blob_a, blob_b FROM cover_duplicates",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blob_a",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_a"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "blob_b",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_b"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "b9b9cd32e6eddd8b1990939d490646127c7bd19a7bcffa22ebafa89f57738866"
+}

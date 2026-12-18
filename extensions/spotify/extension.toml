@@ -27,6 +27,20 @@ fields = [
   { name = "artist_id", type = "str", required = true },
 ]
 
+[[shape]]
+kind = "cover"
+id = "image_id"
+fields = [
+  { name = "image_id", type = "str", required = true },
+  { name = "url", type = "str" },
+]
+
+[[link]]
+kind = "cover"
+open = "https://i.scdn.co/image/{image_id}"
+match = ["https://i.scdn.co/image/{image_id}"]
+set = { image_id = "{image_id}" }
+
 # Shared links carry a country prefix (/intl-fi/) and a ?si= share token at times; neither is kept.
 [[link]]
 kind = "track"

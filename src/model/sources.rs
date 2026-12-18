@@ -29,6 +29,8 @@ pub enum SourceOwner {
     /// A lost song (an extra of kind `lost_song`, migration 0072). Its sources have the
     /// shapes of a track's: they're where the song was.
     Extra(Uuid),
+    /// A cover of a track or album.
+    Cover(Uuid),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,12 +38,18 @@ pub enum Kind {
     Track,
     Album,
     Artist,
+    Cover,
 }
 
 impl SourceOwner {
     pub fn id(&self) -> Uuid {
         match self {
-            SourceOwner::Track(id) | SourceOwner::Album(id) | SourceOwner::Artist(id) | SourceOwner::Grouping(id) | SourceOwner::Extra(id) => *id,
+            SourceOwner::Track(id)
+            | SourceOwner::Album(id)
+            | SourceOwner::Artist(id)
+            | SourceOwner::Grouping(id)
+            | SourceOwner::Extra(id)
+            | SourceOwner::Cover(id) => *id,
         }
     }
 
@@ -50,6 +58,7 @@ impl SourceOwner {
             SourceOwner::Track(_) | SourceOwner::Extra(_) => Kind::Track,
             SourceOwner::Album(_) => Kind::Album,
             SourceOwner::Artist(_) | SourceOwner::Grouping(_) => Kind::Artist,
+            SourceOwner::Cover(_) => Kind::Cover,
         }
     }
 }
@@ -60,6 +69,7 @@ impl Kind {
             Kind::Track => "track",
             Kind::Album => "album",
             Kind::Artist => "artist",
+            Kind::Cover => "cover",
         }
     }
 }

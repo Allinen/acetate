@@ -35,6 +35,18 @@ fields = [
   { name = "subdomain", type = "str" },
 ]
 
+[[shape]]
+kind = "cover"
+id = "art_id"
+fields = [
+  { name = "art_id", type = "int" },
+  { name = "url", type = "str" },
+]
+
+[[link]]
+kind = "cover"
+open = "{url}"
+
 [[link]]
 kind = "track"
 open = "{url}"

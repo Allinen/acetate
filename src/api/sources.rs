@@ -71,6 +71,16 @@ pub async fn add_extra_source(
     add(&state, &user, SourceOwner::Extra(id), source).await
 }
 
+/// `POST /api/covers/{id}/sources`, JSON body with cover source shape.
+pub async fn add_cover_source(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(source): Json<NewSource>,
+) -> Result<Json<AddedSnapshot>, AppError> {
+    add(&state, &user, SourceOwner::Cover(id), source).await
+}
+
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Accounts {

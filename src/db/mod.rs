@@ -11,6 +11,7 @@ pub mod annotations;
 pub mod blobs;
 pub mod changes;
 pub mod catalog;
+pub mod cover_duplicates;
 pub mod covers;
 pub mod groupings;
 pub mod groups;

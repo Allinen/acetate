@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/acetate-extensions", "crates/acetate-audioprint"]
+members = [".", "crates/acetate-extensions", "crates/acetate-audioprint", "crates/acetate-imageprint"]
 
 [package]
 name = "acetate"
@@ -9,6 +9,7 @@ edition = "2024"
 [dependencies]
 acetate-audioprint = { path = "crates/acetate-audioprint" }
 acetate-extensions = { path = "crates/acetate-extensions" }
+acetate-imageprint = { path = "crates/acetate-imageprint" }
 aes-gcm = "0.11.1"
 anyhow = "1.0.104"
 argon2 = "0.6.0"
@@ -56,6 +57,9 @@ debug = false
 # still, making logins sluggish during development. Optimize just those crates.
 # Audio prints run FFTs over whole songs; unoptimized, a comparison takes minutes.
 [profile.dev.package.acetate-audioprint]
+opt-level = 3
+
+[profile.dev.package.acetate-imageprint]
 opt-level = 3
 
 [profile.dev.package.rustfft]

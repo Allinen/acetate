@@ -37,6 +37,8 @@ pub enum Owner {
     Grouping(Uuid),
     /// A lost song (an extra): where the song was, shaped like a track's.
     Extra(Uuid),
+    /// A cover of a track or album.
+    Cover(Uuid),
 }
 
 impl Owner {
@@ -45,6 +47,7 @@ impl Owner {
             Owner::Album(_) => "album",
             Owner::Artist(_) | Owner::Grouping(_) => "artist",
             Owner::Extra(_) => "track",
+            Owner::Cover(_) => "cover",
         }
     }
 
@@ -54,6 +57,7 @@ impl Owner {
             Owner::Artist(id) => format!("/api/artists/{id}/sources"),
             Owner::Grouping(id) => format!("/api/groupings/{id}/sources"),
             Owner::Extra(id) => format!("/api/extras/{id}/sources"),
+            Owner::Cover(id) => format!("/api/covers/{id}/sources"),
         }
     }
 
@@ -64,7 +68,7 @@ impl Owner {
             Owner::Artist(id) => shell.artist_details.refresh(id),
             Owner::Grouping(id) => shell.grouping_details.refresh(id),
             // Its page loads it itself: see `SourcesEditor::take_changed`.
-            Owner::Extra(_) => {}
+            Owner::Extra(_) | Owner::Cover(_) => {}
         }
     }
 }

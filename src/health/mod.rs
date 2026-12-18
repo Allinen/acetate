@@ -12,6 +12,7 @@
 //! finished run's report is kept in memory until the server restarts.
 
 pub mod blobs;
+pub mod cover_duplicates;
 pub mod duplicates;
 pub mod video_tracks;
 #[cfg(test)]
@@ -73,6 +74,12 @@ pub const CHECKS: &[CheckInfo] = &[
         id: "possible-duplicates",
         title: "Audio duplicates and relations",
         description: "Compares audio prints across the library to flag identical duplicates, propose track relations (instrumentals, shared beats, alternate versions, mixes), and annotate open duplicate flags.",
+        heavy: true,
+    },
+    CheckInfo {
+        id: "duplicate-covers",
+        title: "Duplicate covers",
+        description: "Analyzes cover images for perceptual similarity and quality signals (upscaling, JPEG blockiness, compression) to flag visually duplicate covers for review and merging.",
         heavy: true,
     },
 ];
@@ -164,6 +171,7 @@ pub async fn run_check(id: &str, ctx: &Context) -> anyhow::Result<Vec<Finding>> 
         "blobs-intact" => blobs::intact(ctx).await,
         "video-tracks" => video_tracks::check(ctx).await,
         "possible-duplicates" => duplicates::check(ctx).await,
+        "duplicate-covers" => cover_duplicates::check(ctx).await,
         _ => anyhow::bail!("no check called {id}"),
     }
 }

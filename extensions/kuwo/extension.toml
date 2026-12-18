@@ -42,3 +42,15 @@ kind = "artist"
 open = "https://www.kuwo.cn/singer_detail/{artist_id}"
 match = ["https://kuwo.cn/singer_detail/{artist_id}"]
 captures = { artist_id = { class = "digits" } }
+
+[[shape]]
+kind = "cover"
+id = "pic_id"
+fields = [
+  { name = "pic_id", type = "str" },
+  { name = "url", type = "str" },
+]
+
+[[link]]
+kind = "cover"
+open = "{url}"

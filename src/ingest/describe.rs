@@ -641,6 +641,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Track => "track",
         Kind::Album => "album",
         Kind::Artist => "artist",
+        Kind::Cover => "cover",
     }
 }
 

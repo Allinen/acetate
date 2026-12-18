@@ -26,3 +26,11 @@ fields = [
   { name = "description", type = "str" },
   { name = "url", type = "str" },
 ]
+
+[[shape]]
+kind = "cover"
+fields = [
+  { name = "label", type = "str", required = true },
+  { name = "description", type = "str" },
+  { name = "url", type = "str" },
+]

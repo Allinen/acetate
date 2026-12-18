@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT id FROM sources\n            WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1)\n              AND platform = $2 AND external_id = $3\n            ",
+  "query": "\n                INSERT INTO sources (track_id, album_id, artist_id, grouping_id, extra_id, cover_id, platform, external_id)\n                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)\n                RETURNING id\n                ",
   "describe": {
     "columns": [
       {
@@ -18,6 +18,11 @@
     "parameters": {
       "Left": [
         "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
         "Text",
         "Text"
       ]
@@ -26,5 +31,5 @@
       false
     ]
   },
-  "hash": "d14a2a59f929f876b164dfa6c2c4035632605d5cca76edb6f756c1da6c44c764"
+  "hash": "0fa4c4bc43e750c4c6adfbbbf37306ae4b73cc04ac8e389a5d831b4e3e707948"
 }

@@ -1593,7 +1593,7 @@ pub async fn adoption(conn: &mut PgConnection, flag_id: Uuid) -> anyhow::Result<
                 back.push(item);
             }
         }
-        let kept: Vec<CoverItem> = base.iter().copied().map(|id| CoverItem::Kept { id }).collect();
+        let kept: Vec<CoverItem> = base.iter().copied().map(|id| CoverItem::Kept { id, description: None }).collect();
         Some(CoversEdit { base, covers: front.into_iter().chain(kept).chain(back).collect() })
     } else {
         None

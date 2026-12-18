@@ -8,6 +8,7 @@ version = "0.4.9"
 dependencies = [
  "acetate-audioprint",
  "acetate-extensions",
+ "acetate-imageprint",
  "aes-gcm",
  "anyhow",
  "argon2",
@@ -61,6 +62,15 @@ dependencies = [
  "serde",
  "serde_json",
  "toml",
+]
+
+[[package]]
+name = "acetate-imageprint"
+version = "0.4.9"
+dependencies = [
+ "anyhow",
+ "image",
+ "serde",
 ]
 
 [[package]]

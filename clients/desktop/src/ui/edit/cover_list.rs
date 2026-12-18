@@ -25,6 +25,7 @@ use crate::ui::{Action, Shell};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
     Album(Uuid),
+    Track(Uuid),
 }
 
 impl Owner {
@@ -32,12 +33,14 @@ impl Owner {
     pub fn path(self) -> String {
         match self {
             Owner::Album(id) => format!("/api/albums/{id}/covers"),
+            Owner::Track(id) => format!("/api/tracks/{id}/covers"),
         }
     }
 
     fn refresh(self, shell: &mut Shell) {
         match self {
             Owner::Album(id) => shell.album_details.refresh(id),
+            Owner::Track(id) => shell.track_details.refresh(id),
         }
         // What a track or album shows comes from its covers: the lists catch up.
         shell.act(Action::RefreshLibrary);
@@ -54,6 +57,8 @@ enum From {
 /// One cover in the list being edited.
 struct Item {
     what: What,
+    /// Optional comment on the cover (trimmed; empty clears it).
+    description: String,
     /// To the trash when saved.
     trash: bool,
     /// Put on all the album's tracks when saved.
@@ -85,6 +90,9 @@ pub struct CoverList {
     copy_from: Option<From>,
     /// An image chosen in the system's file dialog ("Choose an image…").
     chosen: std::sync::Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
+    /// Existing cover whose sources are currently open for editing.
+    editing_sources: Option<Uuid>,
+    sources_editor: crate::ui::edit::sources::SourcesEditor,
 }
 
 impl CoverList {
@@ -103,13 +111,27 @@ impl CoverList {
         };
     }
 
-    /// The draft, started from the album's covers if there is none yet.
+    /// The draft, started from the owner's covers if there is none yet.
     fn draft<'a>(draft: &'a mut Option<Vec<Item>>, covers: &[Cover]) -> &'a mut Vec<Item> {
-        draft.get_or_insert_with(|| covers.iter().map(|c| Item { what: What::Existing(c.clone()), trash: false, on_tracks: false }).collect())
+        draft.get_or_insert_with(|| {
+            covers
+                .iter()
+                .map(|c| Item {
+                    description: c.description.clone().unwrap_or_default(),
+                    what: What::Existing(c.clone()),
+                    trash: false,
+                    on_tracks: false,
+                })
+                .collect()
+        })
     }
 
     fn add(&mut self, covers: &[Cover], what: What) {
-        Self::draft(&mut self.draft, covers).push(Item { what, trash: false, on_tracks: false });
+        let description = match &what {
+            What::Copy(c) => c.description.clone().unwrap_or_default(),
+            _ => String::new(),
+        };
+        Self::draft(&mut self.draft, covers).push(Item { what, description, trash: false, on_tracks: false });
     }
 
     /// `paste`: a pasted or dropped image is added as a new cover (where only one cover
@@ -154,8 +176,10 @@ impl CoverList {
             Move(usize, usize),
             Trash(usize),
             OnTracks(usize),
+            Description(usize, String),
         }
         let mut ask = None;
+        let is_album = matches!(owner, Owner::Album(_));
         ui.horizontal_wrapped(|ui| {
             for n in 0..n_shown {
                 // (Drawn from the draft, else from the album's own covers.)
@@ -172,8 +196,8 @@ impl CoverList {
                         (Some(c), _) | (None, Some(What::Existing(c))) => {
                             shell.cover(ui, c.cover(), c.id, rect, 8, 0.1);
                             note = match (c.width, c.height) {
-                                (Some(w), Some(h)) => format!("{w}×{h} · {}", c.source),
-                                _ => c.source.clone(),
+                                (Some(w), Some(h)) => format!("{w}×{h}"),
+                                _ => String::new(),
                             };
                         }
                         (None, Some(What::Copy(c))) => {
@@ -227,13 +251,39 @@ impl CoverList {
                             ask = Some(Ask::Trash(n));
                         }
                     });
-                    let on = on_tracks && !trash;
-                    if ui
-                        .add_enabled(can && !trash, egui::Button::new(if on { "On all its tracks ✓" } else { "On all its tracks" }).small().selected(on))
-                        .on_hover_text("When saved, adds this image to each of the album's tracks that hasn't got it (as main where a track has no cover)")
-                        .clicked()
-                    {
-                        ask = Some(Ask::OnTracks(n));
+                    if is_album {
+                        let on = on_tracks && !trash;
+                        if ui
+                            .add_enabled(can && !trash, egui::Button::new(if on { "On all its tracks ✓" } else { "On all its tracks" }).small().selected(on))
+                            .on_hover_text("When saved, adds this image to each of the album's tracks that hasn't got it (as main where a track has no cover)")
+                            .clicked()
+                        {
+                            ask = Some(Ask::OnTracks(n));
+                        }
+                    }
+                    let mut desc = match (existing, item) {
+                        (Some(c), _) => c.description.clone().unwrap_or_default(),
+                        (None, Some(i)) => i.description.clone(),
+                        (None, None) => String::new(),
+                    };
+                    let before_desc = desc.clone();
+                    let edit = egui::TextEdit::singleline(&mut desc).hint_text("Comment…").desired_width(132.0);
+                    if ui.add_enabled(can && !trash, edit).changed() && desc != before_desc {
+                        ask = Some(Ask::Description(n, desc));
+                    }
+                    if let Some(c) = match (existing, item.map(|i| &i.what)) {
+                        (Some(c), _) | (None, Some(What::Existing(c))) => Some(c),
+                        _ => None,
+                    } {
+                        let open = self.editing_sources == Some(c.id);
+                        let label = if c.sources.is_empty() {
+                            "Sources".to_string()
+                        } else {
+                            format!("Sources ({})", c.sources.len())
+                        };
+                        if ui.add_enabled(!trash, egui::Button::new(label).small().selected(open)).clicked() {
+                            self.editing_sources = if open { None } else { Some(c.id) };
+                        }
                     }
                 });
             }
@@ -259,22 +309,24 @@ impl CoverList {
                     }
                 }
                 Ask::OnTracks(n) => items[n].on_tracks = !items[n].on_tracks,
+                Ask::Description(n, desc) => items[n].description = desc,
             }
         }
 
         // ---- Adding ----
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            let except = match owner {
-                Owner::Album(id) => Some(id),
+            let (except_track, except_album) = match owner {
+                Owner::Album(id) => (None, Some(id)),
+                Owner::Track(id) => (Some(id), None),
             };
             if ui.add_enabled(can, egui::Button::new("Copy from a track…")).clicked() {
                 self.picking = true;
-                shell.act(Action::Pick { kind: PickKind::Track, except });
+                shell.act(Action::Pick { kind: PickKind::Track, except: except_track });
             }
             if ui.add_enabled(can, egui::Button::new("Copy from an album…")).clicked() {
                 self.picking = true;
-                shell.act(Action::Pick { kind: PickKind::Album, except });
+                shell.act(Action::Pick { kind: PickKind::Album, except: except_album });
             }
             if ui.add_enabled(can, egui::Button::new("Choose an image…")).clicked() {
                 crate::ui::files::choose(shell, "A cover", ("Images", crate::ui::files::IMAGES), false, &self.chosen);
@@ -285,6 +337,25 @@ impl CoverList {
         });
         if let Some(from) = self.copy_from {
             self.choose_copy(ui, shell, covers, from, can);
+        }
+        if let Some(cover_id) = self.editing_sources {
+            if let Some(c) = covers.iter().find(|c| c.id == cover_id) {
+                ui.add_space(6.0);
+                egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Cover sources").font(font(13.5, semibold())));
+                        if ui.small_button("Close").clicked() {
+                            self.editing_sources = None;
+                        }
+                    });
+                    self.sources_editor.show(ui, shell, crate::ui::edit::sources::Owner::Cover(c.id), &c.sources);
+                    if self.sources_editor.take_changed() {
+                        owner.refresh(shell);
+                    }
+                });
+            } else {
+                self.editing_sources = None;
+            }
         }
 
         // ---- Save, or not ----
@@ -372,21 +443,31 @@ impl CoverList {
         self.busy = true;
         self.result = None;
         let (api, answer, ctx, path) = (shell.api.clone(), self.answer.clone(), shell.ctx.clone(), owner.path());
-        let Owner::Album(album) = owner;
         shell.runtime.spawn(async move {
             let result = async {
                 let mut ids: Vec<(Uuid, bool)> = Vec::new(); // (cover, on all its tracks)
                 let mut trashed = Vec::new();
                 for item in items {
+                    let trimmed = item.description.trim().to_string();
                     match item.what {
                         What::Existing(c) if item.trash => trashed.push(c.id),
-                        What::Existing(c) => ids.push((c.id, item.on_tracks)),
+                        What::Existing(c) => {
+                            let before = c.description.as_deref().unwrap_or("").trim();
+                            if trimmed != before {
+                                api.send(reqwest::Method::PATCH, &format!("/api/covers/{}", c.id), Some(json!({ "description": trimmed }))).await.map_err(|e| e.message)?;
+                            }
+                            ids.push((c.id, item.on_tracks));
+                        }
                         What::Image { bytes, name, .. } => {
                             let added: Added = api.upload(&path, bytes, &name).await.map_err(|e| e.message)?;
+                            if !trimmed.is_empty() {
+                                api.send(reqwest::Method::PATCH, &format!("/api/covers/{}", added.id), Some(json!({ "description": trimmed }))).await.map_err(|e| e.message)?;
+                            }
                             ids.push((added.id, item.on_tracks));
                         }
                         What::Copy(c) => {
-                            let added: Added = api.send_json(reqwest::Method::POST, &format!("{path}/copy"), Some(json!({ "cover_id": c.id }))).await.map_err(|e| e.message)?;
+                            let body = json!({ "cover_id": c.id, "description": trimmed });
+                            let added: Added = api.send_json(reqwest::Method::POST, &format!("{path}/copy"), Some(body)).await.map_err(|e| e.message)?;
                             ids.push((added.id, item.on_tracks));
                         }
                     }
@@ -396,8 +477,10 @@ impl CoverList {
                 }
                 let order: Vec<Uuid> = ids.iter().map(|i| i.0).collect();
                 api.send(reqwest::Method::PUT, &format!("{path}/order"), Some(json!({ "cover_ids": order }))).await.map_err(|e| e.message)?;
-                for (id, _) in ids.iter().filter(|i| i.1) {
-                    api.send(reqwest::Method::POST, &format!("/api/albums/{album}/covers/apply-to-tracks"), Some(json!({ "cover_id": id }))).await.map_err(|e| e.message)?;
+                if let Owner::Album(album) = owner {
+                    for (id, _) in ids.iter().filter(|i| i.1) {
+                        api.send(reqwest::Method::POST, &format!("/api/albums/{album}/covers/apply-to-tracks"), Some(json!({ "cover_id": id }))).await.map_err(|e| e.message)?;
+                    }
                 }
                 Ok::<String, String>("Saved.".to_string())
             }
@@ -413,15 +496,20 @@ struct Added {
     id: Uuid,
 }
 
-/// How many things Save would do: covers added, trashed, put on the tracks, and the order
-/// if it isn't the album's.
+/// How many things Save would do: covers added, trashed, edited descriptions, put on the
+/// tracks, and the order if it isn't the owner's.
 fn changes(items: &[Item], covers: &[Cover]) -> usize {
     let added = items.iter().filter(|i| !matches!(i.what, What::Existing(_))).count();
     let trashed = items.iter().filter(|i| i.trash).count();
     let on_tracks = items.iter().filter(|i| i.on_tracks && !i.trash).count();
+    let edited_desc = items
+        .iter()
+        .filter(|i| !i.trash)
+        .filter(|i| matches!(&i.what, What::Existing(c) if i.description.trim() != c.description.as_deref().unwrap_or("").trim()))
+        .count();
     let kept: Vec<Uuid> = items.iter().filter(|i| !i.trash).filter_map(|i| if let What::Existing(c) = &i.what { Some(c.id) } else { None }).collect();
     let before: Vec<Uuid> = covers.iter().map(|c| c.id).filter(|id| !items.iter().any(|i| i.trash && matches!(&i.what, What::Existing(c) if c.id == *id))).collect();
-    added + trashed + on_tracks + usize::from(kept != before)
+    added + trashed + on_tracks + edited_desc + usize::from(kept != before)
 }
 
 /// A small copy of an image to look at in the list (none: it can't be read).

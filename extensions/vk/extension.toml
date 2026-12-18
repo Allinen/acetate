@@ -18,3 +18,15 @@ kind = "track"
 open = "https://vk.com/audio{song_id}"
 match = ["https://vk.com/audio{song_id}", "https://vk.ru/audio{song_id}"]
 captures = { song_id = { class = "id" } }
+
+[[shape]]
+kind = "cover"
+id = "photo_id"
+fields = [
+  { name = "photo_id", type = "str" },
+  { name = "url", type = "str" },
+]
+
+[[link]]
+kind = "cover"
+open = "{url}"

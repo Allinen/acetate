@@ -1,0 +1,206 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT cp.blob_sha256, cp.width, cp.height, cp.size_bytes, cp.mime,\n               cp.phash, cp.dhash, cp.crop_phash, cp.color_sig, cp.bpp,\n               cp.jpeg_quality, cp.chroma_subsampling, cp.hf_ratio, cp.blockiness,\n               cp.likely_upscaled, cp.has_jpeg_artifacts\n        FROM cover_prints cp\n        JOIN covers c ON c.blob_sha256 = cp.blob_sha256 AND c.trashed_at IS NULL\n        ORDER BY cp.blob_sha256\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blob_sha256",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "blob_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "width",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "width"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "height",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "height"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "size_bytes",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "size_bytes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "mime",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "mime"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "phash",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "phash"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "dhash",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "dhash"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "crop_phash",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "crop_phash"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "color_sig",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "color_sig"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "bpp",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "bpp"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "jpeg_quality",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "jpeg_quality"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "chroma_subsampling",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "chroma_subsampling"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "hf_ratio",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "hf_ratio"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "blockiness",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "blockiness"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "likely_upscaled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "likely_upscaled"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "has_jpeg_artifacts",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "cover_prints",
+            "name": "has_jpeg_artifacts"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "bb9f1a3145c2961023fdea3c95132259700dde841ab10482da2136c720559869"
+}

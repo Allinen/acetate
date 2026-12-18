@@ -435,9 +435,12 @@ pub struct Cover {
     pub blob_sha256: String,
     pub width: Option<i32>,
     pub height: Option<i32>,
+    #[serde(default)]
     pub source: String,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<Source>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

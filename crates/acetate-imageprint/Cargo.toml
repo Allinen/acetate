@@ -1,0 +1,9 @@
+[package]
+name = "acetate-imageprint"
+version = "0.4.9"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.104"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+serde = { version = "1.0.229", features = ["derive"] }

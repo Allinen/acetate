@@ -54,3 +54,15 @@ kind = "artist"
 open = "https://y.qq.com/n/ryqq/singer/{artist_mid}"
 match = ["https://y.qq.com/n/ryqq/singer/{artist_mid}"]
 captures = { artist_mid = { class = "id" } }
+
+[[shape]]
+kind = "cover"
+id = "album_mid"
+fields = [
+  { name = "album_mid", type = "str" },
+  { name = "url", type = "str" },
+]
+
+[[link]]
+kind = "cover"
+open = "{url}"

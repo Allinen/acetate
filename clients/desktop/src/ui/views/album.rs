@@ -114,7 +114,7 @@ impl AlbumPage {
             let edit = shell.edit_mode;
             for (section, there) in [
                 (Reveal::Credits, edit || !d.credits.is_empty()),
-                (Reveal::Covers, if edit { true } else { d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some()) }),
+                (Reveal::Covers, if edit { true } else { d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some() || !c.sources.is_empty()) }),
                 (Reveal::Sources, edit || !d.sources.is_empty()),
                 (Reveal::Notes, crate::ui::edit::notes::NotesView::worth_showing(shell, &d.notes) && !tracks.is_empty()),
                 (Reveal::Extras, crate::ui::edit::extras::ExtrasView::worth_showing(shell, &d.extras) && !tracks.is_empty()),
@@ -492,21 +492,26 @@ fn view_sections(ui: &mut egui::Ui, shell: &mut Shell, d: &crate::details::Album
             }
         });
     }
-    if d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some()) {
+    if d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some() || !c.sources.is_empty()) {
         section(ui, &format!("Covers ({})", d.covers.len()), Reveal::Covers, &mut |ui| {
             ui.horizontal_wrapped(|ui| {
                 for c in &d.covers {
                     ui.vertical(|ui| {
                         let (rect, response) = ui.allocate_exact_size(Vec2::splat(140.0), Sense::click());
                         shell.cover(ui, c.cover(), c.id, rect, 8, 0.2);
-                        let size = match (c.width, c.height) {
-                            (Some(w), Some(h)) => format!("{w}×{h} · {}", c.source),
-                            _ => c.source.clone(),
-                        };
-                        let tip = match c.description.as_deref() {
-                            Some(desc) => format!("{desc} · {size} · click: the original · right-click: copy it"),
-                            None => format!("{size} · click: the original · right-click: copy it"),
-                        };
+                        let mut parts: Vec<String> = Vec::new();
+                        if let Some(desc) = c.description.as_deref() {
+                            parts.push(desc.to_string());
+                        }
+                        if let (Some(w), Some(h)) = (c.width, c.height) {
+                            parts.push(format!("{w}×{h}"));
+                        }
+                        if !c.sources.is_empty() {
+                            let names: Vec<&str> = c.sources.iter().map(|s| s.platform.as_str()).collect();
+                            parts.push(names.join(", "));
+                        }
+                        parts.push("click: the original · right-click: copy it".to_string());
+                        let tip = parts.join(" · ");
                         if let Some(cover) = c.cover() {
                             shell.cover_menu(&response, cover);
                         }
@@ -518,6 +523,10 @@ fn view_sections(ui: &mut egui::Ui, shell: &mut Shell, d: &crate::details::Album
                         }
                         if let Some(desc) = c.description.as_deref() {
                             ui.add_sized([140.0, 0.0], egui::Label::new(RichText::new(desc).color(P.muted).small()).wrap());
+                        }
+                        if !c.sources.is_empty() {
+                            let label = c.sources.iter().map(|s| s.platform.as_str()).collect::<Vec<_>>().join(", ");
+                            ui.add_sized([140.0, 0.0], egui::Label::new(RichText::new(label).color(P.faint).small()).wrap());
                         }
                     });
                 }

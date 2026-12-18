@@ -40,6 +40,18 @@ fields = [
   { name = "artist_permalink", type = "str" },
 ]
 
+[[shape]]
+kind = "cover"
+id = "artwork_id"
+fields = [
+  { name = "artwork_id", type = "str" },
+  { name = "url", type = "str" },
+]
+
+[[link]]
+kind = "cover"
+open = "{url}"
+
 # yt-dlp names SoundCloud files `Title [number].ext`.
 [id]
 kind = "track"

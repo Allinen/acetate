@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE cover_duplicates\n        SET resolved_at = now(), resolution = 'auto_resolved', winner_sha256 = $2\n        WHERE resolved_at IS NULL AND (blob_a = $1 OR blob_b = $1)\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "254a5df53faa32113f41a95b633a6f255473cd5df8b2a074cc41bb91e9da2ec2"
+}

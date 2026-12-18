@@ -197,11 +197,14 @@ pub struct Cover {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub position: i16,
-    /// "embedded" (in the file), "upload", "copied".
+    /// Legacy ingestion source ("embedded", "upload", "copied"). Kept for older clients.
     pub source: String,
     /// Optional note on the cover (e.g. "unofficial cover", "scrapped version").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// External sources of this cover (same shape system as tracks/albums).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<super::sources::Source>,
 }
 
 /// If the track was merged into another: the one it redirects to.
@@ -595,8 +598,7 @@ pub async fn album_artist(conn: &mut PgConnection, album_id: Uuid) -> sqlx::Resu
 /// The covers of a track or an album (by the owner's id), main cover first, without
 /// the ones in the trash.
 pub async fn covers_of(conn: &mut PgConnection, owner_id: Uuid) -> sqlx::Result<Vec<Cover>> {
-    sqlx::query_as!(
-        Cover,
+    let rows = sqlx::query!(
         r#"
         SELECT id, blob_sha256, mime, width, height, position, source, description
         FROM covers
@@ -605,6 +607,22 @@ pub async fn covers_of(conn: &mut PgConnection, owner_id: Uuid) -> sqlx::Result<
         "#,
         owner_id
     )
-    .fetch_all(conn)
-    .await
+    .fetch_all(&mut *conn)
+    .await?;
+    let ids: Vec<Uuid> = rows.iter().map(|r| r.id).collect();
+    let mut sources_by_cover = super::sources::list_for_covers(conn, &ids).await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Cover {
+            sources: sources_by_cover.remove(&r.id).unwrap_or_default(),
+            id: r.id,
+            blob_sha256: r.blob_sha256,
+            mime: r.mime,
+            width: r.width,
+            height: r.height,
+            position: r.position,
+            source: r.source,
+            description: r.description,
+        })
+        .collect())
 }

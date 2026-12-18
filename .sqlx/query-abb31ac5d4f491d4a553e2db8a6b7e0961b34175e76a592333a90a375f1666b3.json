@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT id, platform, external_id, secondary_source FROM sources\n        WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1) AND trashed_at IS NULL\n        ORDER BY platform, id\n        ",
+  "query": "SELECT id, cover_id AS \"cover_id!\", platform, external_id, secondary_source FROM sources\n           WHERE cover_id = ANY($1) AND trashed_at IS NULL\n           ORDER BY platform, id",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "cover_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "sources",
+            "name": "cover_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "platform",
         "type_info": "Text",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "external_id",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "secondary_source",
         "type_info": "Bool",
         "origin": {
@@ -50,15 +61,16 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid"
+        "UuidArray"
       ]
     },
     "nullable": [
       false,
+      true,
       false,
       true,
       true
     ]
   },
-  "hash": "3deb9c31b071270a26ad8ffdd1a8507fe08c9786c32a66e0b6bae278d4611172"
+  "hash": "abb31ac5d4f491d4a553e2db8a6b7e0961b34175e76a592333a90a375f1666b3"
 }

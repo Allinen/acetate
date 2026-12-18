@@ -79,6 +79,8 @@ pub struct TrackPage {
     sent_to: Vec<Uuid>,
     /// A copy made from the commandline ("Duplicate this track"): its page opens.
     copied: Arc<std::sync::Mutex<Option<Uuid>>>,
+    /// Track covers editor (edit mode).
+    covers: crate::ui::edit::cover_list::CoverList,
 }
 
 impl TrackPage {
@@ -95,6 +97,7 @@ impl TrackPage {
             }
         }
         self.answers(shell);
+        self.covers.take_pick(shell);
         let cached = shell.track_details.get(id);
         let (detail, refreshing, error, became_extra) = (cached.value.clone(), cached.refreshing, cached.error.clone(), cached.became_extra);
         // A merged track answers with the one it went into: go there instead.
@@ -557,21 +560,31 @@ impl TrackPage {
             let set = self.set(Reveal::Merges);
             folds.push((Reveal::Merges, section_set(ui, "Merged into this track", true, set, |ui| self.merges(ui, shell, d))));
         }
-        if d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some()) {
+        if shell.edit_mode {
+            let shown = section_set(ui, &format!("Covers ({})", d.covers.len()), false, self.set(Reveal::Covers), |ui| {
+                self.covers.show(ui, shell, crate::ui::edit::cover_list::Owner::Track(d.id), &d.covers, false);
+            });
+            folds.push((Reveal::Covers, shown));
+        } else if d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some() || !c.sources.is_empty()) {
             let shown = section_set(ui, &format!("Covers ({})", d.covers.len()), false, self.set(Reveal::Covers), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for c in &d.covers {
                         ui.vertical(|ui| {
                             let (rect, response) = ui.allocate_exact_size(Vec2::splat(140.0), Sense::click());
                             shell.cover(ui, c.cover(), c.id, rect, 8, 0.2);
-                            let size = match (c.width, c.height) {
-                                (Some(w), Some(h)) => format!("{w}×{h} · {}", c.source),
-                                _ => c.source.clone(),
-                            };
-                            let tip = match c.description.as_deref() {
-                                Some(desc) => format!("{desc} · {size} · click: the original · right-click: copy it"),
-                                None => format!("{size} · click: the original · right-click: copy it"),
-                            };
+                            let mut parts: Vec<String> = Vec::new();
+                            if let Some(desc) = c.description.as_deref() {
+                                parts.push(desc.to_string());
+                            }
+                            if let (Some(w), Some(h)) = (c.width, c.height) {
+                                parts.push(format!("{w}×{h}"));
+                            }
+                            if !c.sources.is_empty() {
+                                let names: Vec<&str> = c.sources.iter().map(|s| s.platform.as_str()).collect();
+                                parts.push(names.join(", "));
+                            }
+                            parts.push("click: the original · right-click: copy it".to_string());
+                            let tip = parts.join(" · ");
                             if let Some(cover) = c.cover() {
                                 shell.cover_menu(&response, cover);
                             }
@@ -583,6 +596,10 @@ impl TrackPage {
                             }
                             if let Some(desc) = c.description.as_deref() {
                                 ui.add_sized([140.0, 0.0], egui::Label::new(RichText::new(desc).color(P.muted).small()).wrap());
+                            }
+                            if !c.sources.is_empty() {
+                                let label = c.sources.iter().map(|s| s.platform.as_str()).collect::<Vec<_>>().join(", ");
+                                ui.add_sized([140.0, 0.0], egui::Label::new(RichText::new(label).color(P.faint).small()).wrap());
                             }
                         });
                     }
@@ -991,7 +1008,7 @@ fn sections(shell: &Shell, d: &TrackDetail) -> Vec<Reveal> {
         (Reveal::Versions, d.variants.len() > 1),
         (Reveal::Sources, !d.sources.is_empty()),
         (Reveal::Merges, edit && !d.merges.is_empty()),
-        (Reveal::Covers, d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some())),
+        (Reveal::Covers, if shell.edit_mode { true } else { d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some() || !c.sources.is_empty()) }),
         (Reveal::Tags, d.file.embedded_tags.as_object().is_some_and(|t| !t.is_empty())),
         (Reveal::History, d.revisions.as_ref().is_some_and(|r| !r.is_empty())),
     ]

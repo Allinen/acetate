@@ -299,6 +299,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/extras/{id}/links", require(&[EditMetadata], post(extras::link)))
         .route("/api/extras/{id}/merge", require(&[EditMetadata], post(extras::merge)))
         .route("/api/extras/{id}/sources", require(&[EditSources], post(sources::add_extra_source)))
+        .route("/api/covers/{id}/sources", require(&[EditSources], post(sources::add_cover_source)))
         .route("/api/lost-songs", require(&[Browse], get(extras::lost_songs)).merge(require(&[EditMetadata], post(extras::create_lost_song))))
         .route("/api/lost-songs/proposed", require(&[EditMetadata], post(extras::answer_proposed)))
         .route("/api/extras/{id}/to-track", require(&[EditMetadata], post(extras::to_track)))
@@ -345,6 +346,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/tracks/{id}/covers/order", require(&[EditMetadata], put(covers::order_track)))
         .route("/api/albums/{id}/covers/order", require(&[EditMetadata], put(covers::order_album)))
+        .route("/api/covers/duplicates", require(&[EditMetadata], get(covers::list_duplicates)))
+        .route("/api/covers/duplicates/{id}/merge", require(&[EditMetadata], post(covers::merge_duplicate)))
+        .route("/api/covers/duplicates/{id}/dismiss", require(&[EditMetadata], post(covers::dismiss_duplicate)))
         // Trash. Restoring checks per kind (covers: edit_metadata, sources: edit_sources,
         // files: admin); purging is for admins only.
         .route("/api/trash", require(&[EditMetadata, EditSources], get(trash::list)))

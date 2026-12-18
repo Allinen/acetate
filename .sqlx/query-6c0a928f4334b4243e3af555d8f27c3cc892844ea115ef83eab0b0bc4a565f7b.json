@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE cover_duplicates\n        SET resolved_at = now(), resolved_by = current_app_user(), resolution = 'merged', winner_sha256 = $2\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6c0a928f4334b4243e3af555d8f27c3cc892844ea115ef83eab0b0bc4a565f7b"
+}

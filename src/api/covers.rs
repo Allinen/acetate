@@ -49,10 +49,19 @@ async fn upload(
     mut multipart: Multipart,
 ) -> Result<Json<AddedCover>, AppError> {
     let bad_request = |err: axum::extract::multipart::MultipartError| AppError::BadRequest(err.to_string());
-    let Some(field) = multipart.next_field().await.map_err(bad_request)? else {
+    let mut bytes = None;
+    let mut description = None;
+    while let Some(field) = multipart.next_field().await.map_err(bad_request)? {
+        if field.name() == Some("description") {
+            let text = field.text().await.map_err(bad_request)?;
+            description = Some(text);
+        } else if bytes.is_none() {
+            bytes = Some(field.bytes().await.map_err(bad_request)?);
+        }
+    }
+    let Some(bytes) = bytes else {
         return Err(AppError::BadRequest("send the image as a file field".to_string()));
     };
-    let bytes = field.bytes().await.map_err(bad_request)?;
 
     // What it is, from the bytes themselves (not the filename or the content type the
     // client claims).
@@ -80,7 +89,7 @@ async fn upload(
         width: image.width,
         height: image.height,
         source: "upload",
-        description: None,
+        description: description.as_deref(),
     };
     let id = db::covers::add(&mut tx, owner, &cover).await?;
     tx.commit().await?;
@@ -240,4 +249,58 @@ pub async fn apply_to_album_tracks(
     let (added, skipped) = db::covers::apply_to_album_tracks(&mut tx, album_id, body.cover_id).await?;
     tx.commit().await?;
     Ok(Json(serde_json::json!({ "added": added, "skipped": skipped })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DuplicatesQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+/// `GET /api/covers/duplicates`: open duplicate cover pairs visible to the user, with
+/// image quality telemetry, usage counts, comments, and sources for both blobs.
+pub async fn list_duplicates(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    axum::extract::Query(query): axum::extract::Query<DuplicatesQuery>,
+) -> Result<Json<Vec<db::cover_duplicates::DuplicateCoverItem>>, AppError> {
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let mut tx = state.db(&user).await?;
+    let items = db::cover_duplicates::list_open(&mut tx, limit).await?;
+    Ok(Json(items))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MergeDuplicate {
+    winner_sha256: String,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// `POST /api/covers/duplicates/{id}/merge`, JSON `{"winner_sha256": "...", "description"?: "..."}`:
+/// merges the losing cover blob into the winning one across all visible tracks/albums.
+pub async fn merge_duplicate(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Json(body): Json<MergeDuplicate>,
+) -> Result<Json<db::cover_duplicates::MergeCoverOutcome>, AppError> {
+    let mut tx = state.db(&user).await?;
+    let outcome = db::cover_duplicates::merge(&mut tx, id, &body.winner_sha256, body.description.as_deref()).await?;
+    tx.commit().await?;
+    Ok(Json(outcome))
+}
+
+/// `POST /api/covers/duplicates/{id}/dismiss`: marks a duplicate cover pair as not duplicates.
+pub async fn dismiss_duplicate(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut tx = state.db(&user).await?;
+    if !db::cover_duplicates::dismiss(&mut tx, id).await? {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(Json(serde_json::json!({ "dismissed": id })))
 }

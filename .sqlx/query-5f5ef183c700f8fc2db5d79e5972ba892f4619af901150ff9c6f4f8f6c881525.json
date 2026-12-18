@@ -1,10 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "UPDATE sources SET track_id = $2, album_id = $3, artist_id = $4, grouping_id = $5, extra_id = $6 WHERE id = $1",
+  "query": "UPDATE sources SET track_id = $2, album_id = $3, artist_id = $4, grouping_id = $5, extra_id = $6, cover_id = $7 WHERE id = $1",
   "describe": {
     "columns": [],
     "parameters": {
       "Left": [
+        "Uuid",
         "Uuid",
         "Uuid",
         "Uuid",
@@ -15,5 +16,5 @@
     },
     "nullable": []
   },
-  "hash": "f878141916097b5f2f52b4003e3f3191f1d75a370dbb9a7330f3330f1e35a163"
+  "hash": "5f5ef183c700f8fc2db5d79e5972ba892f4619af901150ff9c6f4f8f6c881525"
 }

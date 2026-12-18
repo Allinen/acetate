@@ -384,6 +384,21 @@ pub async fn owners_with_platform_id(
             .fetch_all(conn)
             .await
         }
+        Kind::Cover => {
+            sqlx::query_scalar!(
+                r#"
+                SELECT DISTINCT c.id
+                FROM sources s JOIN covers c ON c.id = s.cover_id
+                WHERE s.platform = $1 AND s.external_id = $2 AND s.trashed_at IS NULL
+                  AND c.trashed_at IS NULL
+                ORDER BY 1
+                "#,
+                platform,
+                external_id
+            )
+            .fetch_all(conn)
+            .await
+        }
     }
 }
 

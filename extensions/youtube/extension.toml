@@ -19,6 +19,18 @@ fields = [
   { name = "channel", type = "str", required = true },
 ]
 
+[[shape]]
+kind = "cover"
+id = "song_id"
+fields = [
+  { name = "song_id", type = "str" },
+  { name = "url", type = "str" },
+]
+
+[[link]]
+kind = "cover"
+open = "{url}"
+
 # An id on its own (or ending a yt-dlp file name, `Title [id].ext`) is a video: any 11 of
 # A-Z a-z 0-9 - _ (so "helloworld1" is one, on purpose).
 [id]

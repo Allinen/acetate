@@ -141,6 +141,10 @@ pub struct Review {
     /// Files that didn't import, and whether they're shown (in place of the list).
     not_imported: super::not_imported::NotImported,
     showing_not_imported: bool,
+    /// Duplicate covers waiting for visual comparison & merge.
+    duplicate_covers: super::review_covers::DuplicateCovers,
+    showing_duplicate_covers: bool,
+    asked_duplicate_covers: bool,
     /// Extras linked to nothing (videos imported from disk…), shown in place of the list.
     showing_unlinked: bool,
     unlinked: super::unlinked_extras::UnlinkedExtras,
@@ -161,6 +165,7 @@ impl Review {
         self.asked_flags = false;
         self.tool_proposals.opened();
         self.asked_not_imported = false;
+        self.asked_duplicate_covers = false;
         self.focus_first = true;
     }
 
@@ -186,6 +191,11 @@ impl Review {
             self.not_imported.refresh(shell);
         }
         self.not_imported.poll(shell);
+        if !self.asked_duplicate_covers && shell.account.can("edit_metadata") {
+            self.asked_duplicate_covers = true;
+            self.duplicate_covers.refresh(shell);
+        }
+        self.duplicate_covers.poll(shell);
         self.build(shell, catalog);
         // The bulk popup first: while it's open, the page's keys wait.
         if let Some(bulk) = &mut self.bulk
@@ -198,7 +208,7 @@ impl Review {
         let id_at = |n: usize| entries.get(n).map(|e| (catalog.track_at(e.track).id(), 0));
         self.marking.popups(&ui.ctx().clone(), shell, player, entries.len(), id_at, None);
         // (Files that didn't import have their own keys.)
-        if !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused {
+        if !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused && !self.showing_duplicate_covers {
             self.keys(ui.ctx(), shell, catalog, player);
         }
         // A key may have marked a flag done: the rows follow at once.
@@ -238,6 +248,7 @@ impl Review {
                     self.showing_unlinked = !self.showing_unlinked;
                     self.showing_not_imported = false;
                     self.showing_unused = false;
+                    self.showing_duplicate_covers = false;
                 }
                 ui.add_space(8.0);
             }
@@ -248,6 +259,17 @@ impl Review {
                     self.showing_unused = !self.showing_unused;
                     self.showing_not_imported = false;
                     self.showing_unlinked = false;
+                    self.showing_duplicate_covers = false;
+                }
+                ui.add_space(8.0);
+            }
+            let dup_covers = self.duplicate_covers.count();
+            if dup_covers > 0 || self.showing_duplicate_covers {
+                if widgets::chip(ui, &format!("Duplicate covers {}", crate::ui::thousands(dup_covers)), self.showing_duplicate_covers) {
+                    self.showing_duplicate_covers = !self.showing_duplicate_covers;
+                    self.showing_not_imported = false;
+                    self.showing_unlinked = false;
+                    self.showing_unused = false;
                 }
                 ui.add_space(8.0);
             }
@@ -255,15 +277,21 @@ impl Review {
                 if widgets::chip(ui, &format!("Didn't import {}", crate::ui::thousands(files)), self.showing_not_imported) {
                     self.showing_unlinked = false;
                     self.showing_unused = false;
+                    self.showing_duplicate_covers = false;
                     self.showing_not_imported = !self.showing_not_imported;
                 }
                 ui.add_space(8.0);
             }
-            if widgets::chip(ui, "Everything", self.only.is_none() && !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused) {
+            if widgets::chip(
+                ui,
+                "Everything",
+                self.only.is_none() && !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused && !self.showing_duplicate_covers,
+            ) {
                 self.only = None;
                 self.showing_not_imported = false;
                 self.showing_unlinked = false;
                 self.showing_unused = false;
+                self.showing_duplicate_covers = false;
             }
             for kind in kinds {
                 let count = self.counts.get(&kind).copied().unwrap_or(0);
@@ -272,18 +300,24 @@ impl Review {
                     continue;
                 }
                 let text = format!("{} {}", vocab.review_kind_name(&kind), crate::ui::thousands(count));
-                let showing_flags = !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused;
+                let showing_flags = !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused && !self.showing_duplicate_covers;
                 if widgets::chip(ui, &text, self.only.as_ref() == Some(&kind) && showing_flags) {
                     self.only = if self.only.as_ref() == Some(&kind) && showing_flags { None } else { Some(kind) };
                     self.showing_not_imported = false;
                     self.showing_unlinked = false;
                     self.showing_unused = false;
+                    self.showing_duplicate_covers = false;
                 }
             }
         });
         ui.add_space(4.0);
         self.proposed_lost.show(ui, shell, catalog);
         self.tool_proposals.show(ui, shell);
+        if self.showing_duplicate_covers {
+            ui.add_space(6.0);
+            self.duplicate_covers.show(ui, shell);
+            return;
+        }
         if self.showing_unlinked {
             ui.add_space(6.0);
             self.unlinked.show(ui, shell, catalog, &self.filter);

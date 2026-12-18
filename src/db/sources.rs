@@ -9,16 +9,17 @@ use uuid::Uuid;
 
 use crate::model::sources::{InvalidSource, SourceOwner, ValidSource};
 
-/// (track_id, album_id, artist_id, grouping_id, extra_id): exactly one is set.
-type OwnerColumns = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>);
+/// (track_id, album_id, artist_id, grouping_id, extra_id, cover_id): exactly one is set.
+type OwnerColumns = (Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>, Option<Uuid>);
 
 fn owner_columns(owner: SourceOwner) -> OwnerColumns {
     match owner {
-        SourceOwner::Track(id) => (Some(id), None, None, None, None),
-        SourceOwner::Album(id) => (None, Some(id), None, None, None),
-        SourceOwner::Artist(id) => (None, None, Some(id), None, None),
-        SourceOwner::Grouping(id) => (None, None, None, Some(id), None),
-        SourceOwner::Extra(id) => (None, None, None, None, Some(id)),
+        SourceOwner::Track(id) => (Some(id), None, None, None, None, None),
+        SourceOwner::Album(id) => (None, Some(id), None, None, None, None),
+        SourceOwner::Artist(id) => (None, None, Some(id), None, None, None),
+        SourceOwner::Grouping(id) => (None, None, None, Some(id), None, None),
+        SourceOwner::Extra(id) => (None, None, None, None, Some(id), None),
+        SourceOwner::Cover(id) => (None, None, None, None, None, Some(id)),
     }
 }
 
@@ -48,7 +49,7 @@ pub async fn add_snapshot(
             r#"
             SELECT external_id FROM sources
             WHERE id = $1
-              AND (track_id = $2 OR album_id = $2 OR artist_id = $2 OR grouping_id = $2 OR extra_id = $2)
+              AND (track_id = $2 OR album_id = $2 OR artist_id = $2 OR grouping_id = $2 OR extra_id = $2 OR cover_id = $2)
               AND platform = $3
             "#,
             source_id,
@@ -65,7 +66,7 @@ pub async fn add_snapshot(
                 let taken = sqlx::query_scalar!(
                     r#"
                     SELECT id FROM sources
-                    WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1)
+                    WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1 OR cover_id = $1)
                       AND platform = $2 AND external_id = $3
                     "#,
                     owner_id,
@@ -91,7 +92,7 @@ pub async fn add_snapshot(
         sqlx::query_scalar!(
             r#"
             SELECT id FROM sources
-            WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1)
+            WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1 OR cover_id = $1)
               AND platform = $2 AND external_id = $3
             "#,
             owner_id,
@@ -108,7 +109,7 @@ pub async fn add_snapshot(
             SELECT s.id AS source_id, ss.id AS snapshot_id
             FROM sources s
             JOIN source_snapshots ss ON ss.source_id = s.id
-            WHERE (s.track_id = $1 OR s.album_id = $1 OR s.artist_id = $1 OR s.grouping_id = $1 OR s.extra_id = $1)
+            WHERE (s.track_id = $1 OR s.album_id = $1 OR s.artist_id = $1 OR s.grouping_id = $1 OR s.extra_id = $1 OR s.cover_id = $1)
               AND s.platform = $2 AND s.external_id IS NULL
               AND ss.data = $3
             ORDER BY ss.id
@@ -137,11 +138,11 @@ pub async fn add_snapshot(
             id
         }
         None => {
-            let (track_id, album_id, artist_id, grouping_id, extra_id) = owner_columns(owner);
+            let (track_id, album_id, artist_id, grouping_id, extra_id, cover_id) = owner_columns(owner);
             sqlx::query_scalar!(
                 r#"
-                INSERT INTO sources (track_id, album_id, artist_id, grouping_id, extra_id, platform, external_id)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                INSERT INTO sources (track_id, album_id, artist_id, grouping_id, extra_id, cover_id, platform, external_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                 RETURNING id
                 "#,
                 track_id,
@@ -149,6 +150,7 @@ pub async fn add_snapshot(
                 artist_id,
                 grouping_id,
                 extra_id,
+                cover_id,
                 source.platform,
                 source.external_id,
             )
@@ -213,13 +215,13 @@ pub async fn move_all(conn: &mut PgConnection, from: SourceOwner, into: SourceOw
     let sources = sqlx::query!(
         r#"
         SELECT id, platform, external_id, created_at, created_by, trashed_at, trashed_by
-        FROM sources WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1)
+        FROM sources WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1 OR cover_id = $1)
         "#,
         from.id()
     )
     .fetch_all(&mut *conn)
     .await?;
-    let (track_id, album_id, artist_id, grouping_id, extra_id) = owner_columns(into);
+    let (track_id, album_id, artist_id, grouping_id, extra_id, cover_id) = owner_columns(into);
     let mut result = MovedSources::default();
     for src in sources {
         let same = match &src.external_id {
@@ -227,7 +229,7 @@ pub async fn move_all(conn: &mut PgConnection, from: SourceOwner, into: SourceOw
                 sqlx::query_scalar!(
                     r#"
                     SELECT id FROM sources
-                    WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1) AND platform = $2 AND external_id = $3
+                    WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1 OR cover_id = $1) AND platform = $2 AND external_id = $3
                     "#,
                     into.id(),
                     src.platform,
@@ -264,13 +266,14 @@ pub async fn move_all(conn: &mut PgConnection, from: SourceOwner, into: SourceOw
             }
             None => {
                 sqlx::query!(
-                    "UPDATE sources SET track_id = $2, album_id = $3, artist_id = $4, grouping_id = $5, extra_id = $6 WHERE id = $1",
+                    "UPDATE sources SET track_id = $2, album_id = $3, artist_id = $4, grouping_id = $5, extra_id = $6, cover_id = $7 WHERE id = $1",
                     src.id,
                     track_id,
                     album_id,
                     artist_id,
                     grouping_id,
-                    extra_id
+                    extra_id,
+                    cover_id
                 )
                 .execute(&mut *conn)
                 .await?;
@@ -312,11 +315,11 @@ pub async fn unmove_all(
     from: SourceOwner,
     into: SourceOwner,
 ) -> sqlx::Result<()> {
-    let (track_id, album_id, artist_id, grouping_id, extra_id) = owner_columns(from);
+    let (track_id, album_id, artist_id, grouping_id, extra_id, cover_id) = owner_columns(from);
     sqlx::query!(
         r#"
-        UPDATE sources SET track_id = $2, album_id = $3, artist_id = $4, grouping_id = $6, extra_id = $7
-        WHERE id = ANY($1) AND (track_id = $5 OR album_id = $5 OR artist_id = $5 OR grouping_id = $5 OR extra_id = $5)
+        UPDATE sources SET track_id = $2, album_id = $3, artist_id = $4, grouping_id = $6, extra_id = $7, cover_id = $8
+        WHERE id = ANY($1) AND (track_id = $5 OR album_id = $5 OR artist_id = $5 OR grouping_id = $5 OR extra_id = $5 OR cover_id = $5)
         "#,
         &moved.moved,
         track_id,
@@ -324,16 +327,17 @@ pub async fn unmove_all(
         artist_id,
         into.id(),
         grouping_id,
-        extra_id
+        extra_id,
+        cover_id
     )
     .execute(&mut *conn)
     .await?;
     for source in &moved.joined {
         sqlx::query!(
             r#"
-            INSERT INTO sources (id, track_id, album_id, artist_id, grouping_id, extra_id, platform, external_id,
+            INSERT INTO sources (id, track_id, album_id, artist_id, grouping_id, extra_id, cover_id, platform, external_id,
                                  created_at, created_by, trashed_at, trashed_by)
-            VALUES ($1, $2, $3, $4, $11, $12, $5, $6, $7, $8, $9, $10)
+            VALUES ($1, $2, $3, $4, $11, $12, $13, $5, $6, $7, $8, $9, $10)
             "#,
             source.id,
             track_id,
@@ -347,6 +351,7 @@ pub async fn unmove_all(
             source.trashed_by,
             grouping_id,
             extra_id,
+            cover_id,
         )
         .execute(&mut *conn)
         .await?;
@@ -425,7 +430,7 @@ pub async fn trash(conn: &mut PgConnection, source_id: Uuid) -> anyhow::Result<b
     Ok(result.rows_affected() > 0)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Source {
     pub id: Uuid,
     pub platform: String,
@@ -436,7 +441,7 @@ pub struct Source {
     pub snapshots: Vec<Snapshot>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
     pub id: Uuid,
     pub captured_at: DateTime<Utc>,
@@ -448,7 +453,7 @@ pub async fn list_for(conn: &mut PgConnection, owner_id: Uuid) -> sqlx::Result<V
     let sources = sqlx::query!(
         r#"
         SELECT id, platform, external_id, secondary_source FROM sources
-        WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1) AND trashed_at IS NULL
+        WHERE (track_id = $1 OR album_id = $1 OR artist_id = $1 OR grouping_id = $1 OR extra_id = $1 OR cover_id = $1) AND trashed_at IS NULL
         ORDER BY platform, id
         "#,
         owner_id
@@ -493,6 +498,53 @@ pub async fn list_for_extras(conn: &mut PgConnection, extra_ids: &[Uuid]) -> sql
         });
     }
     Ok(out)
+}
+
+/// `list_for` for many covers at once, by cover; those without any are left out.
+pub async fn list_for_covers(conn: &mut PgConnection, cover_ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Vec<Source>>> {
+    if cover_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let sources = sqlx::query!(
+        r#"SELECT id, cover_id AS "cover_id!", platform, external_id, secondary_source FROM sources
+           WHERE cover_id = ANY($1) AND trashed_at IS NULL
+           ORDER BY platform, id"#,
+        cover_ids
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut snapshots = snapshots_of(conn, sources.iter().map(|s| s.id).collect()).await?;
+    let mut out: HashMap<Uuid, Vec<Source>> = HashMap::new();
+    for s in sources {
+        out.entry(s.cover_id).or_default().push(Source {
+            snapshots: snapshots.remove(&s.id).unwrap_or_default(),
+            id: s.id,
+            platform: s.platform,
+            external_id: s.external_id,
+            secondary_source: s.secondary_source,
+        });
+    }
+    Ok(out)
+}
+
+/// Copies every non-trashed source (and its snapshots) from `from_cover` onto `to_cover`,
+/// deduplicating by `(platform, external_id)` or identical snapshot data.
+pub async fn copy_for_cover(conn: &mut PgConnection, from_cover: Uuid, to_cover: Uuid) -> anyhow::Result<()> {
+    let sources = list_for(conn, from_cover).await?;
+    for s in sources {
+        for snap in s.snapshots.into_iter().rev() {
+            let valid = ValidSource {
+                platform: s.platform.clone(),
+                source_id: None,
+                external_id: s.external_id.clone(),
+                captured_at: Some(snap.captured_at),
+                secondary_source: s.secondary_source,
+                data: snap.data,
+            };
+            add_snapshot(conn, SourceOwner::Cover(to_cover), &valid).await?;
+        }
+    }
+    Ok(())
 }
 
 /// The snapshots of these sources, newest first, by source.
@@ -592,6 +644,11 @@ pub async fn owner_exists(conn: &mut PgConnection, owner: SourceOwner) -> sqlx::
         // Of extras, only lost songs have sources.
         SourceOwner::Extra(id) => {
             sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM extras WHERE id = $1 AND kind = 'lost_song') AS "e!""#, id)
+                .fetch_one(&mut *conn)
+                .await?
+        }
+        SourceOwner::Cover(id) => {
+            sqlx::query_scalar!(r#"SELECT EXISTS (SELECT 1 FROM covers WHERE id = $1 AND trashed_at IS NULL) AS "e!""#, id)
                 .fetch_one(&mut *conn)
                 .await?
         }

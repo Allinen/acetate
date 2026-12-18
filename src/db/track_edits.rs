@@ -202,7 +202,11 @@ pub struct CoversEdit {
 #[serde(untagged)]
 pub enum CoverItem {
     /// One it has.
-    Kept { id: Uuid },
+    Kept {
+        id: Uuid,
+        #[serde(default)]
+        description: Option<String>,
+    },
     /// A copy of another cover the user can see (a track's or an album's): the same image.
     Copy {
         copy_of: Uuid,
@@ -651,7 +655,7 @@ async fn write_covers(conn: &mut PgConnection, track: Uuid, edit: &CoversEdit) -
     }
     let mut kept = Vec::new();
     for item in &edit.covers {
-        if let CoverItem::Kept { id } = item {
+        if let CoverItem::Kept { id, .. } = item {
             if !current.contains(id) || kept.contains(id) {
                 return Err(EditRejected::Invalid("each cover kept must be one of its own, listed once".into()).into());
             }
@@ -665,7 +669,12 @@ async fn write_covers(conn: &mut PgConnection, track: Uuid, edit: &CoversEdit) -
     let (mut order, mut new) = (Vec::new(), Vec::new());
     for (n, item) in edit.covers.iter().enumerate() {
         let id = match item {
-            CoverItem::Kept { id } => *id,
+            CoverItem::Kept { id, description } => {
+                if let Some(desc) = description {
+                    covers::set_description(conn, *id, Some(desc.as_str())).await?;
+                }
+                *id
+            }
             CoverItem::Copy { copy_of, description } => {
                 covers::copy_with_description(conn, owner, *copy_of, description.as_deref()).await?
             }
@@ -834,7 +843,7 @@ mod tests {
         let covers = edit.tracks[1].covers.as_ref().unwrap();
         assert_eq!(
             covers.covers,
-            [CoverItem::Staged { staged: "ab".into(), description: None }, CoverItem::Kept { id: Uuid::from_u128(6) }, CoverItem::Copy { copy_of: Uuid::from_u128(7), description: None }]
+            [CoverItem::Staged { staged: "ab".into(), description: None }, CoverItem::Kept { id: Uuid::from_u128(6), description: None }, CoverItem::Copy { copy_of: Uuid::from_u128(7), description: None }]
         );
         let sources = edit.tracks[1].sources.as_ref().unwrap();
         assert_eq!((sources.add[0].id, sources.trash.clone(), sources.origin), (Some(Uuid::from_u128(10)), vec![Uuid::from_u128(11)], Some(Uuid::from_u128(10))));
