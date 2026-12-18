@@ -214,7 +214,7 @@ fn local_state(controller: &Controller) -> Local {
         list: view.list.iter().map(|i| i.track_id).collect(),
         index: view.list_index,
         queued: view.queued.iter().map(|i| i.track_id).collect(),
-        current_queued: view.current_queued.then_some(current.track_id),
+        current_queued: (view.current_queued || view.current_history).then_some(current.track_id),
         loaded: true,
         paused: view.paused,
         position: view.position_now(),
@@ -239,7 +239,7 @@ async fn apply(controller: &Arc<Controller>, catalog: &Catalog, synced: &Synced,
                 let view = controller.view.lock().unwrap();
                 (view.repeat, view.shuffle)
             };
-            controller.restore(list, index, queued, current_queued, position, repeat, shuffle).await;
+            controller.restore(list, index, queued, current_queued, None, position, repeat, shuffle).await;
             if !session.paused {
                 controller.set_paused(false);
             }

@@ -1,10 +1,13 @@
-//! The queue, in two parts:
+//! The queue, in three parts:
 //!
 //! - **the list** (automatic): what was played from (an album, a playlist, a table),
 //!   and where in it playback is. Playing something from a page replaces it. Shuffle
 //!   mixes this part.
 //! - **the queue** (manual): tracks queued by hand (`q` at its end, Shift+Q at its
 //!   start). They play before the list goes on, and stay when another list is played.
+//! - **the history**: tracks played before the current one (kept across list changes,
+//!   capped at `HISTORY`), so Previous always goes back to what was actually heard.
+//!   Stepping back keeps displaced tracks ahead in `forward` so Next returns to them.
 //!
 //! When the list ends it starts over, or playback stops (`PlayOrder::list_end`). In its
 //! own order, or shuffled with the same order every round, it starts over from the top. A
@@ -21,15 +24,36 @@ use std::sync::Arc;
 
 use super::{ListEnd, PlayOrder, QueueItem, ShuffleStyle};
 
-/// Shuffled fully at random, how many of the tracks played before are kept (for Previous
-/// and the Queue page).
-const HISTORY: usize = 100;
+/// How many previously played tracks are kept (for Previous and the Queue page).
+pub const HISTORY: usize = 100;
 
-/// What plays, and whether it came from the queue (else from the list, at `list_index`).
+/// Where the current track came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    List,
+    Queued,
+    History,
+}
+
+/// What plays, and where it came from.
 #[derive(Debug, Clone)]
 pub struct Current {
     pub item: QueueItem,
-    pub queued: bool,
+    pub origin: Origin,
+}
+
+impl Current {
+    pub fn from_list(&self) -> bool {
+        self.origin == Origin::List
+    }
+
+    pub fn queued(&self) -> bool {
+        self.origin == Origin::Queued
+    }
+
+    pub fn from_history(&self) -> bool {
+        self.origin == Origin::History
+    }
 }
 
 /// What comes after the current track.
@@ -37,6 +61,8 @@ pub struct Current {
 pub enum Upcoming {
     /// The same track again (looping it).
     Again,
+    /// A track stepped back past via Previous, ready to play forward again.
+    Forward(usize),
     /// This track of the queue (the first, unless the ones before it can't play: they're
     /// passed over).
     Queued(usize),
@@ -44,22 +70,30 @@ pub enum Upcoming {
     List(usize),
 }
 
-/// A place in the queue or the list (for the Queue page).
+/// A place in the queue, list, or history (for the Queue page).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
+    Forward(usize),
     Queued(usize),
     List(usize),
+    History(usize),
 }
 
 #[derive(Default)]
 pub struct Queue {
     pub list: Arc<Vec<QueueItem>>,
-    /// Where in the list playback is: its current track, or (while a queued track plays)
-    /// the list's last one played.
+    /// Where in the list playback is: its current track, or (while a queued or history
+    /// track plays) the list's last one played.
     pub list_index: usize,
     /// While shuffled: the list in its own order, and each shuffled item's place in it.
     original: Option<(Vec<usize>, Arc<Vec<QueueItem>>)>,
     pub queued: Arc<Vec<QueueItem>>,
+    /// Tracks played before the current one (oldest first, most recent last; capped at `HISTORY`).
+    pub history: Arc<Vec<QueueItem>>,
+    /// Tracks stepped back past via Previous, in the order they play forward again.
+    pub forward: Arc<Vec<QueueItem>>,
+    /// Each `forward` track's original `Origin`, parallel to `forward`.
+    forward_origins: Vec<Origin>,
     pub current: Option<Current>,
     order: PlayOrder,
     /// Where in the list the round that plays begins (before it: the round before, kept
@@ -151,8 +185,12 @@ impl Queue {
         if repeat && self.current.is_some() {
             return Some(Upcoming::Again);
         }
-        let queued = self.queued.iter().position(&playable).map(Upcoming::Queued);
-        queued.or_else(|| self.list_after(playable).map(Upcoming::List))
+        self.forward
+            .iter()
+            .position(&playable)
+            .map(Upcoming::Forward)
+            .or_else(|| self.queued.iter().position(&playable).map(Upcoming::Queued))
+            .or_else(|| self.list_after(playable).map(Upcoming::List))
     }
 
     /// The list's track after the current one (queued tracks aside): past the end, the
@@ -261,6 +299,7 @@ impl Queue {
     pub fn item(&self, upcoming: Upcoming) -> Option<&QueueItem> {
         match upcoming {
             Upcoming::Again => self.current.as_ref().map(|c| &c.item),
+            Upcoming::Forward(i) => self.forward.get(i),
             Upcoming::Queued(i) => self.queued.get(i),
             Upcoming::List(i) => self.list.get(i),
         }
@@ -270,6 +309,9 @@ impl Queue {
     pub fn advance(&mut self, upcoming: Upcoming) {
         match upcoming {
             Upcoming::Again => {}
+            Upcoming::Forward(i) => {
+                self.play(Place::Forward(i));
+            }
             Upcoming::Queued(i) => {
                 self.play(Place::Queued(i));
             }
@@ -279,14 +321,44 @@ impl Queue {
         }
     }
 
-    /// Plays a place: a list track (the list goes on from there), or a queued one (it
-    /// and the ones before it leave the queue). Returns the track.
+    /// Records `item` in playback history, keeping at most `HISTORY` tracks.
+    fn push_history(&mut self, item: QueueItem) {
+        let history = Arc::make_mut(&mut self.history);
+        history.push(item);
+        if history.len() > HISTORY {
+            let drop = history.len() - HISTORY;
+            history.drain(..drop);
+        }
+    }
+
+    fn clear_forward(&mut self) {
+        if !self.forward.is_empty() {
+            self.forward = Arc::default();
+            self.forward_origins.clear();
+        }
+    }
+
+    /// Replaces the playback history (used when restoring a saved session), capped at `HISTORY`.
+    pub fn set_history(&mut self, mut items: Vec<QueueItem>) {
+        if items.len() > HISTORY {
+            items.drain(..items.len() - HISTORY);
+        }
+        self.history = Arc::new(items);
+    }
+
+    /// Plays a place: a list track (the list goes on from there), a queued or forward one
+    /// (it and the ones before it leave that section), or a track from history. Returns
+    /// the track.
     pub fn play(&mut self, place: Place) -> Option<QueueItem> {
         let item = match place {
             Place::List(i) => {
                 let item = self.list.get(i)?.clone();
+                if let Some(prev) = self.current.take() {
+                    self.push_history(prev.item);
+                }
+                self.clear_forward();
                 self.list_index = i;
-                self.current = Some(Current { item: item.clone(), queued: false });
+                self.current = Some(Current { item: item.clone(), origin: Origin::List });
                 self.reached();
                 item
             }
@@ -294,23 +366,74 @@ impl Queue {
                 if i >= self.queued.len() {
                     return None;
                 }
+                if let Some(prev) = self.current.take() {
+                    self.push_history(prev.item);
+                }
+                self.clear_forward();
                 let queued = Arc::make_mut(&mut self.queued);
                 let item = queued.drain(..=i).next_back()?;
-                self.current = Some(Current { item: item.clone(), queued: true });
+                self.current = Some(Current { item: item.clone(), origin: Origin::Queued });
+                item
+            }
+            Place::Forward(i) => {
+                if i >= self.forward.len() {
+                    return None;
+                }
+                if let Some(prev) = self.current.take() {
+                    self.push_history(prev.item);
+                }
+                let item = Arc::make_mut(&mut self.forward).drain(..=i).next_back()?;
+                let mut origin = self.forward_origins.drain(..=i).next_back().unwrap_or(Origin::History);
+                if origin == Origin::List && !self.list.get(self.list_index).is_some_and(|l| l.track_id == item.track_id) {
+                    origin = Origin::History;
+                }
+                self.current = Some(Current { item: item.clone(), origin });
+                item
+            }
+            Place::History(i) => {
+                let item = self.history.get(i)?.clone();
+                if let Some(prev) = self.current.take() {
+                    self.push_history(prev.item);
+                }
+                self.clear_forward();
+                self.current = Some(Current { item: item.clone(), origin: Origin::History });
                 item
             }
         };
         Some(item)
     }
 
-    /// Where Previous goes: from a queued track, back to the list's (it played before);
-    /// else the list's one before (None: the start of the list: play it again).
-    pub fn previous(&self) -> Option<Place> {
-        match &self.current {
-            Some(Current { queued: true, .. }) if !self.list.is_empty() => Some(Place::List(self.list_index)),
-            _ if self.list_index > 0 => Some(Place::List(self.list_index - 1)),
-            _ => None,
+    /// Whether there is a previously played track to go back to.
+    pub fn has_previous(&self) -> bool {
+        !self.history.is_empty()
+    }
+
+    /// Steps back to the previously played track. The current track is kept ahead in
+    /// `forward` so Next returns to it (unless stepping straight back in the same list).
+    pub fn step_back(&mut self) -> Option<QueueItem> {
+        let prev = Arc::make_mut(&mut self.history).pop()?;
+        let displaced = self.current.take();
+        // Stepping straight back within the same list with nothing pending ahead keeps
+        // `list_index` aligned so the list continues naturally.
+        let in_list_before = displaced.as_ref().is_some_and(|c| c.from_list())
+            && self.forward.is_empty()
+            && self.queued.is_empty()
+            && self.list_index > 0
+            && self.list.get(self.list_index - 1).is_some_and(|i| i.track_id == prev.track_id);
+        if in_list_before {
+            self.list_index -= 1;
+            self.current = Some(Current { item: prev.clone(), origin: Origin::List });
+            return Some(prev);
         }
+        let back_to_list_current = displaced.as_ref().is_some_and(|c| c.queued())
+            && self.list.get(self.list_index).is_some_and(|i| i.track_id == prev.track_id);
+        if let Some(cur) = displaced {
+            Arc::make_mut(&mut self.forward).insert(0, cur.item);
+            self.forward_origins.insert(0, cur.origin);
+        }
+        let origin = if back_to_list_current { Origin::List } else { Origin::History };
+        self.current = Some(Current { item: prev.clone(), origin });
+        Some(prev)
     }
 
     /// Queues tracks by hand: at the end of the queue, or (`first`) at its start (in
@@ -328,8 +451,17 @@ impl Queue {
     /// Takes a place out (not the one playing). Returns whether it did.
     pub fn remove(&mut self, place: Place) -> bool {
         match place {
+            Place::Forward(i) if i < self.forward.len() => {
+                Arc::make_mut(&mut self.forward).remove(i);
+                self.forward_origins.remove(i);
+                true
+            }
             Place::Queued(i) if i < self.queued.len() => {
                 Arc::make_mut(&mut self.queued).remove(i);
+                true
+            }
+            Place::History(i) if i < self.history.len() => {
+                Arc::make_mut(&mut self.history).remove(i);
                 true
             }
             Place::List(i) if i < self.list.len() && !(self.same_track(i, self.list_index) && self.playing_from_list()) => {
@@ -432,7 +564,7 @@ impl Queue {
     }
 
     fn playing_from_list(&self) -> bool {
-        self.current.as_ref().is_some_and(|c| !c.queued)
+        self.current.as_ref().is_some_and(|c| c.from_list())
     }
 }
 
@@ -521,14 +653,41 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn previous_from_a_queued_track_goes_back_to_the_lists() {
+    fn previous_from_a_queued_track_goes_back_to_the_lists_and_next_returns() {
         let mut q = stops();
         q.play_list(items(&[1, 2, 3]), 1, false);
         q.enqueue(items(&[10]), false);
         q.advance(q.upcoming(false).unwrap()); // 10 plays
-        assert_eq!(q.previous(), Some(Place::List(1)), "2, the list's last one");
-        q.play(Place::List(1));
-        assert_eq!(q.previous(), Some(Place::List(0)));
+        assert_eq!(q.step_back().map(|i| i.title), Some("2".into()), "2, the list's last one");
+        assert!(!q.has_previous(), "1 was never played");
+        // Next goes forward to 10, then continues with 3.
+        assert_eq!(play_out(&mut q), ["2", "10", "3"]);
+    }
+
+    #[test]
+    fn history_persists_across_new_lists_and_next_resumes_the_new_list() {
+        let mut q = stops();
+        q.play_list(items(&[1, 2]), 0, false);
+        q.advance(q.upcoming(false).unwrap()); // 2 plays; history = [1]
+        // Starting a new list mid-album keeps 2 in history (not 10).
+        q.play_list(items(&[10, 11, 12]), 1, false); // 11 plays; history = [1, 2]
+        assert_eq!(titles(&q.history), ["1", "2"]);
+        // Previous goes back to 2, then 1.
+        assert_eq!(q.step_back().map(|i| i.title), Some("2".into()));
+        assert_eq!(q.step_back().map(|i| i.title), Some("1".into()));
+        assert!(!q.has_previous());
+        // Next walks forward through 2, then resumes the new list at 11, 12.
+        assert_eq!(play_out(&mut q), ["1", "2", "11", "12"]);
+    }
+
+    #[test]
+    fn history_is_capped_at_limit() {
+        let mut q = stops();
+        let all: Vec<u128> = (1..=150).collect();
+        q.play_list(items(&all), 0, false);
+        play_n(&mut q, 140);
+        assert_eq!(q.history.len(), HISTORY);
+        assert_eq!(q.history.last().unwrap().title, "140");
     }
 
     #[test]
@@ -631,9 +790,8 @@ pub(crate) mod tests {
         }
         assert!(q.list.len() <= 60, "only the round before is kept (and the next, added ahead)");
         // Previous from a round's first track goes back into the round before.
-        let (index, before) = (q.list_index, q.list[q.list_index - 1].title.clone());
-        assert_eq!(q.previous(), Some(Place::List(index - 1)));
-        assert_eq!(before, played[played.len() - 2]);
+        let before = played[played.len() - 2].clone();
+        assert_eq!(q.step_back().map(|i| i.title), Some(before));
     }
 
     #[test]

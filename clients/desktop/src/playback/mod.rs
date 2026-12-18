@@ -523,6 +523,7 @@ impl Controller {
     }
 
     /// The queue as it was when the app last closed: loaded, paused at `at`.
+    /// When `history` is `Some`, replaces playback history (startup); `None` keeps it.
     #[allow(clippy::too_many_arguments)]
     pub async fn restore(
         self: &Arc<Self>,
@@ -530,6 +531,7 @@ impl Controller {
         list_index: usize,
         queued: Vec<QueueItem>,
         current_queued: Option<QueueItem>,
+        history: Option<Vec<QueueItem>>,
         at: Duration,
         repeat: bool,
         shuffle: bool,
@@ -541,8 +543,11 @@ impl Controller {
             let q = &mut state.queue;
             q.restore_list(list, list_index, shuffle);
             q.queued = Arc::new(queued);
+            if let Some(history) = history {
+                q.set_history(history);
+            }
             if let Some(item) = current_queued {
-                q.current = Some(queue::Current { item, queued: true });
+                q.current = Some(queue::Current { item, origin: queue::Origin::Queued });
             }
             q.current.as_ref().map(|c| c.item.clone())
         };
@@ -585,15 +590,18 @@ impl Controller {
         }
     }
 
-    /// The track before (from a queued one: back to the list's), or this one again from
-    /// its start when it has played more than 3 s.
+    /// The track played before, or this one again from its start when it has played more
+    /// than 3 s (or there is no history).
     pub async fn previous(self: &Arc<Self>) {
         let position = self.status.lock().unwrap().position;
-        let place = self.state.lock().await.queue.previous();
-        match place {
-            Some(place) if position <= Duration::from_secs(3) => self.play_place(place).await,
-            _ => self.seek(Duration::ZERO),
+        if position <= Duration::from_secs(3) {
+            let item = self.state.lock().await.queue.step_back();
+            if let Some(item) = item {
+                self.start(item, false, Duration::ZERO).await;
+                return;
+            }
         }
+        self.seek(Duration::ZERO);
     }
 
     /// Connects the system's media keys to this controller (`window`: the window's handle,
@@ -880,12 +888,15 @@ impl Controller {
             let q = &state.queue;
             let view = PlayerView {
                 current: q.current.as_ref().map(|c| c.item.clone()),
-                current_queued: q.current.as_ref().is_some_and(|c| c.queued),
+                current_queued: q.current.as_ref().is_some_and(|c| c.queued()),
+                current_history: q.current.as_ref().is_some_and(|c| c.from_history()),
                 list: q.list.clone(),
                 list_index: q.list_index,
                 list_next: q.list_next(),
                 round: q.round_place(),
+                forward: q.forward.clone(),
                 queued: q.queued.clone(),
+                history: q.history.clone(),
                 position,
                 at,
                 paused: status.paused,
@@ -919,7 +930,9 @@ impl Controller {
                     || shared.repeat != view.repeat
                     || shared.shuffle != view.shuffle
                     || !Arc::ptr_eq(&shared.list, &view.list)
-                    || !Arc::ptr_eq(&shared.queued, &view.queued);
+                    || !Arc::ptr_eq(&shared.forward, &view.forward)
+                    || !Arc::ptr_eq(&shared.queued, &view.queued)
+                    || !Arc::ptr_eq(&shared.history, &view.history);
                 *shared = view;
                 if changed {
                     self.ctx.request_repaint();

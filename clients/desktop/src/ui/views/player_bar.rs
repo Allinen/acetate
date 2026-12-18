@@ -156,6 +156,7 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView) {
         // Where playback is: in the hand-made queue, or at a place in the list.
         let place = match player.round {
             _ if player.current_queued => "from the queue".to_string(),
+            _ if player.current_history => "previously played".to_string(),
             Some((at, len)) => format!("{} of {len}", at + 1),
             None => "at random".to_string(),
         };

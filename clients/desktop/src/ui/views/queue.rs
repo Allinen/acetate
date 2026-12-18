@@ -1,6 +1,6 @@
-//! The Queue page: what plays, then the tracks queued by hand (they play first), then
-//! the rest of the list played from, then (dimmed) the list's tracks already played.
-//! Shuffle and loop can be switched here too.
+//! The Queue page: what plays, then any tracks stepped back past, then tracks queued by
+//! hand (they play first), then the rest of the list played from, then (dimmed) previously
+//! played tracks (most recent first). Shuffle and loop can be switched here too.
 //!
 //! Keys: arrows or jk move, Enter plays it now, Delete takes it out, Ctrl+↑/↓ moves a
 //! queued track within the queue, `i` its page, `s` star.
@@ -20,8 +20,10 @@ const ROW: f32 = 46.0;
 enum Row {
     Heading(&'static str),
     Current,
+    Forward(usize),
     Queued(usize),
     List(usize),
+    History(usize),
 }
 
 #[derive(Default)]
@@ -44,8 +46,10 @@ impl QueuePage {
         let item = |row: Row| -> Option<&QueueItem> {
             match row {
                 Row::Current => player.current.as_ref(),
+                Row::Forward(i) => player.forward.get(i),
                 Row::Queued(i) => player.queued.get(i),
                 Row::List(i) => player.list.get(i),
+                Row::History(i) => player.history.get(i),
                 Row::Heading(_) => None,
             }
         };
@@ -56,8 +60,14 @@ impl QueuePage {
             self.scroll_to = current_row;
         }
 
-        let upcoming = player.queued.len() + player.list.len().saturating_sub(player.list_index + 1);
-        let left_ms: i64 = player.queued.iter().chain(player.list.iter().skip(player.list_index + 1)).filter_map(|i| i.duration_ms).sum();
+        let upcoming = player.forward.len() + player.queued.len() + player.list.len().saturating_sub(player.list_index + 1);
+        let left_ms: i64 = player
+            .forward
+            .iter()
+            .chain(player.queued.iter())
+            .chain(player.list.iter().skip(player.list_index + 1))
+            .filter_map(|i| i.duration_ms)
+            .sum();
         super::heading(ui, "Queue", upcoming);
         ui.horizontal(|ui| {
             let next = if upcoming == 1 { "1 track next".to_string() } else { format!("{} tracks next", thousands(upcoming)) };
@@ -90,8 +100,10 @@ impl QueuePage {
             self.scroll_to = tracks.get(at).copied();
         }
         let place = |row: Row| match row {
+            Row::Forward(i) => Some(Place::Forward(i)),
             Row::Queued(i) => Some(Place::Queued(i)),
             Row::List(i) => Some(Place::List(i)),
+            Row::History(i) => Some(Place::History(i)),
             _ => None,
         };
         if let Some(row) = selected_row {
@@ -182,7 +194,7 @@ impl QueuePage {
                         ctx.request_repaint();
                     }
                 }
-                let played = matches!(row, Row::List(i) if i <= player.list_index);
+                let played = matches!(row, Row::History(_));
                 let (title_color, sub_color) = match row {
                     _ if played || !on_disk.playable(item) => (P.faint, P.faint),
                     Row::Current => (P.accent, P.muted),
@@ -212,12 +224,17 @@ impl QueuePage {
     }
 }
 
-/// The page's rows: what plays, the queue, the rest of the list, the list's played part.
+/// The page's rows: what plays, stepped-back tracks, the queue, the rest of the list,
+/// and previously played tracks (most recent first).
 fn rows(player: &PlayerView) -> Vec<Row> {
     let mut rows = Vec::new();
     if player.current.is_some() {
         rows.push(Row::Heading("Now playing"));
         rows.push(Row::Current);
+    }
+    if !player.forward.is_empty() {
+        rows.push(Row::Heading("Up next"));
+        rows.extend((0..player.forward.len()).map(Row::Forward));
     }
     if !player.queued.is_empty() {
         rows.push(Row::Heading("Next in the queue"));
@@ -229,10 +246,9 @@ fn rows(player: &PlayerView) -> Vec<Row> {
         rows.push(Row::Heading("Next from the list"));
         rows.extend((from..player.list.len()).map(Row::List));
     }
-    let played_until = if player.current_queued { player.list_index + 1 } else { player.list_index };
-    if played_until > 0 {
-        rows.push(Row::Heading("Earlier in the list"));
-        rows.extend((0..played_until.min(player.list.len())).map(Row::List));
+    if !player.history.is_empty() {
+        rows.push(Row::Heading("Previously played"));
+        rows.extend((0..player.history.len()).rev().map(Row::History));
     }
     rows
 }

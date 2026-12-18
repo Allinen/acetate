@@ -703,7 +703,8 @@ impl Shell {
             let index = list_track.and_then(|id| list.iter().position(|i| i.track_id == id)).unwrap_or(0);
             let current_queued = saved.current_queued.and_then(|id| catalog.track_index(id)).map(|i| queue_item(&catalog, i));
             let queued = items(&saved.queued);
-            controller.restore(list, index, queued, current_queued, at, saved.repeat, saved.shuffle).await
+            let history = items(&saved.history);
+            controller.restore(list, index, queued, current_queued, Some(history), at, saved.repeat, saved.shuffle).await
         });
     }
 

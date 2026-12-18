@@ -219,18 +219,16 @@ impl Player {
         });
     }
 
-    /// The track before (from a queued one: back to the list's), or this one again from
-    /// its start when it has played more than 3 seconds.
+    /// The track played before, or this one again from its start when it has played more
+    /// than 3 seconds (or there is no history).
     pub fn previous(&self) {
         self.change(|s, out| {
-            let place = s.queue.previous();
-            match place {
-                Some(place) if s.position <= Duration::from_secs(3) => {
-                    if let Some(item) = s.queue.play(place) {
-                        s.start(item, Duration::ZERO, false, out);
-                    }
+            if s.position <= Duration::from_secs(3) && s.queue.has_previous() {
+                if let Some(item) = s.queue.step_back() {
+                    s.start(item, Duration::ZERO, false, out);
                 }
-                _ => s.seek(Duration::ZERO, out),
+            } else {
+                s.seek(Duration::ZERO, out);
             }
         });
     }
@@ -321,6 +319,7 @@ impl Player {
         list_index: usize,
         queued: Vec<QueueItem>,
         current_queued: Option<QueueItem>,
+        history: Vec<QueueItem>,
         at: Duration,
         repeat: bool,
         shuffle: bool,
@@ -330,8 +329,9 @@ impl Player {
             s.shuffle = shuffle;
             s.queue.restore_list(list, list_index, shuffle);
             s.queue.queued = Arc::new(queued);
+            s.queue.set_history(history);
             if let Some(item) = current_queued {
-                s.queue.current = Some(queue::Current { item, queued: true });
+                s.queue.current = Some(queue::Current { item, origin: queue::Origin::Queued });
             }
             if let Some(item) = s.queue.current.as_ref().map(|c| c.item.clone()) {
                 s.start(item, at, true, out);
@@ -357,9 +357,10 @@ impl Player {
         let index = before.min(items.len().saturating_sub(1));
         let queued = queue.queued.iter().filter_map(item).collect();
         let current_queued = queue.current_queued.as_ref().and_then(item);
+        let history = queue.history.iter().filter_map(item).collect();
         let playing = current_queued.as_ref().or(items.get(index)).map(|i: &QueueItem| i.track_id);
         let at = position.filter(|p| Some(p.track) == playing).map_or(Duration::ZERO, |p| Duration::from_millis(p.position_ms));
-        self.restore(items, index, queued, current_queued, at, queue.repeat, queue.shuffle);
+        self.restore(items, index, queued, current_queued, history, at, queue.repeat, queue.shuffle);
     }
 
     // ---- What the platform's player tells ----
@@ -550,12 +551,15 @@ impl State {
         let q = &self.queue;
         PlayerView {
             current: q.current.as_ref().map(|c| c.item.clone()),
-            current_queued: q.current.as_ref().is_some_and(|c| c.queued),
+            current_queued: q.current.as_ref().is_some_and(|c| c.queued()),
+            current_history: q.current.as_ref().is_some_and(|c| c.from_history()),
             list: q.list.clone(),
             list_index: q.list_index,
             list_next: q.list_next(),
             round: q.round_place(),
+            forward: q.forward.clone(),
             queued: q.queued.clone(),
+            history: q.history.clone(),
             position: self.position,
             at: self.at,
             paused: self.paused,
@@ -740,7 +744,8 @@ mod tests {
     #[test]
     fn previous_restarts_after_three_seconds_else_goes_back() {
         let r = rig();
-        r.player.play_list(items(&[1, 2, 3]), 1);
+        r.player.play_list(items(&[1, 2, 3]), 0);
+        r.player.next();
         r.engine.took();
         r.player.on_position(Duration::from_secs(10), true, false);
         r.player.previous();
@@ -751,7 +756,23 @@ mod tests {
         assert_eq!(r.engine.took(), ["play 1 @0".to_string(), format!("next 2 {}", path(2))]);
         r.player.on_position(Duration::from_secs(1), true, false);
         r.player.previous();
-        assert_eq!(r.engine.took(), ["seek 0"], "at the start of the list: this one again");
+        assert_eq!(r.engine.took(), ["seek 0"], "no more history: this one again");
+    }
+
+    #[test]
+    fn previous_crosses_into_earlier_list_and_next_returns() {
+        let r = rig();
+        r.player.play_list(items(&[1, 2]), 0);
+        r.player.play_list(items(&[5, 6, 7]), 1); // 6 plays; history = [1]
+        r.engine.took();
+        r.player.on_position(Duration::from_secs(1), true, false);
+        r.player.previous();
+        assert_eq!(current(&r.player), "1");
+        assert_eq!(r.engine.took(), ["play 1 @0".to_string(), format!("next 6 {}", path(6))]);
+        r.player.next();
+        assert_eq!(current(&r.player), "6");
+        r.player.next();
+        assert_eq!(current(&r.player), "7");
     }
 
     #[test]
@@ -896,11 +917,12 @@ mod tests {
     #[test]
     fn a_restored_queue_waits_paused_where_it_was() {
         let r = rig();
-        r.player.restore(items(&[1, 2, 3]), 1, items(&[10]), None, Duration::from_secs(30), true, false);
+        r.player.restore(items(&[1, 2, 3]), 1, items(&[10]), None, items(&[9]), Duration::from_secs(30), true, false);
         assert_eq!(r.engine.took(), ["play 2 @30 paused".to_string(), format!("next 2 {}", path(2))], "repeat is on");
         let v = r.player.view();
         assert!(v.paused && v.repeat && v.playing);
         assert_eq!(v.queued.len(), 1);
+        assert_eq!(v.history.len(), 1);
     }
 
     #[test]
@@ -908,7 +930,7 @@ mod tests {
         let r = rig();
         let late = Arc::new(Fake::default());
         let player = Arc::new(Player::new(r._runtime.handle().clone(), Arc::new(crate::NoWake)));
-        player.restore(items(&[1, 2]), 0, vec![], None, Duration::from_secs(7), false, false);
+        player.restore(items(&[1, 2]), 0, vec![], None, vec![], Duration::from_secs(7), false, false);
         player.attach(late.clone());
         assert_eq!(late.took(), ["play 1 @7 paused".to_string(), format!("next 2 {}", path(2))]);
     }

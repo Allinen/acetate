@@ -115,8 +115,10 @@ pub struct PlayOrder {
 pub struct PlayerView {
     /// What plays (or last played, with `playing` false).
     pub current: Option<QueueItem>,
-    /// It came from the queue (else from the list).
+    /// It came from the queue (else from the list or history).
     pub current_queued: bool,
+    /// It came from playback history (stepped back or picked from Previously played).
+    pub current_history: bool,
     /// The list played from, and where in it playback is.
     pub list: Arc<Vec<QueueItem>>,
     pub list_index: usize,
@@ -126,8 +128,12 @@ pub struct PlayerView {
     /// Where playback is in the list's round, and how many tracks a round has (the list
     /// can hold the round before and after too). None: shuffled fully at random.
     pub round: Option<(usize, usize)>,
+    /// Tracks stepped back past via Previous, ready to play forward again.
+    pub forward: Arc<Vec<QueueItem>>,
     /// Tracks queued by hand, next up.
     pub queued: Arc<Vec<QueueItem>>,
+    /// Tracks played before the current one (oldest first, most recent last).
+    pub history: Arc<Vec<QueueItem>>,
     pub position: Duration,
     /// When `position` was read: the UI moves the progress bar on from there.
     pub at: Instant,
@@ -146,11 +152,14 @@ impl Default for PlayerView {
         PlayerView {
             current: None,
             current_queued: false,
+            current_history: false,
             list: Arc::default(),
             list_index: 0,
             list_next: None,
             round: None,
+            forward: Arc::default(),
             queued: Arc::default(),
+            history: Arc::default(),
             position: Duration::ZERO,
             at: Instant::now(),
             paused: false,
@@ -173,7 +182,7 @@ impl PlayerView {
         if self.repeat {
             return self.current();
         }
-        self.queued.first().or_else(|| self.list.get(self.list_next?))
+        self.forward.first().or_else(|| self.queued.first()).or_else(|| self.list.get(self.list_next?))
     }
 
     /// The position now, moved on smoothly since the last report while playing.

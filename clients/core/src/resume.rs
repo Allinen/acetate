@@ -28,9 +28,12 @@ pub struct SavedQueue {
     /// Tracks queued by hand.
     #[serde(default)]
     pub queued: Vec<Uuid>,
-    /// What played, when it came from the queue (else it's the list's `index`).
+    /// What played, when it came from the queue or history (else it's the list's `index`).
     #[serde(default)]
     pub current_queued: Option<Uuid>,
+    /// Tracks played before the current one (oldest first, most recent last).
+    #[serde(default)]
+    pub history: Vec<Uuid>,
     pub repeat: bool,
     pub shuffle: bool,
 }
@@ -48,7 +51,7 @@ pub struct Resume {
     position_file: PathBuf,
     /// What was written last: the list (by identity), the rest, and when the position.
     list_written: Option<usize>,
-    written: Option<(usize, usize, Option<Uuid>, bool, bool)>,
+    written: Option<(usize, usize, usize, Option<Uuid>, bool, bool)>,
     position_written: Instant,
     last_position: Option<(Uuid, u64)>,
 }
@@ -86,13 +89,14 @@ impl Resume {
             let saved = SavedList { tracks: view.list.iter().map(|i: &QueueItem| i.track_id).collect() };
             write_later(runtime, self.list_file.clone(), saved);
         }
-        let state = (Arc::as_ptr(&view.queued) as usize, view.list_index, current, view.repeat, view.shuffle);
+        let state = (Arc::as_ptr(&view.queued) as usize, Arc::as_ptr(&view.history) as usize, view.list_index, current, view.repeat, view.shuffle);
         if self.written != Some(state) {
             self.written = Some(state);
             let saved = SavedQueue {
                 index: view.list_index,
                 queued: view.queued.iter().map(|i| i.track_id).collect(),
-                current_queued: if view.current_queued { current } else { None },
+                current_queued: if view.current_queued || view.current_history { current } else { None },
+                history: view.history.iter().map(|i| i.track_id).collect(),
                 repeat: view.repeat,
                 shuffle: view.shuffle,
             };
