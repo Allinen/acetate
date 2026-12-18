@@ -121,10 +121,10 @@ pub fn analyze_bytes(bytes: &[u8]) -> Result<ImagePrint> {
     };
 
     let min_side = width.min(height);
-    let lap_32 = mean_laplacian_32x32(&small32);
+    let r_32 = sharpness_ratio_32x32(&small32);
     let patches = sample_luma_patches(&img, width, height);
     let (hf_ratio, effective_side, blockiness) = if !patches.is_empty() {
-        let (hf, eff) = estimate_sharpness_and_effective_side(&patches, min_side, lap_32);
+        let (hf, eff) = estimate_sharpness_and_effective_side(&patches, min_side, r_32);
         let blk = compute_blockiness_patches(&patches);
         (hf, Some(eff), blk)
     } else {
@@ -305,7 +305,7 @@ pub fn quality_score(p: &ImagePrint, has_sources: bool) -> f32 {
     // (which is already reflected in `eff_side`).
     if p.likely_upscaled {
         let ratio = (min_side / eff_side.max(1.0)).max(1.0);
-        score -= (ratio.log2() * 2.0).clamp(1.5, 5.0);
+        score -= (ratio.log2() * 2.5).clamp(1.5, 7.5);
     }
     if p.blockiness > 1.20 {
         // 8×8 JPEG blocks occupy a much smaller fraction of the artwork at high
@@ -517,27 +517,23 @@ fn center_color_distance(a: &[u8], b: &[u8]) -> f32 {
     sum / 4.0
 }
 
-/// Samples up to 5 8px-aligned luma patches (center + 4 quadrants for large images, or a
-/// single centered window up to 512×512 for smaller images). Avoids decoding the full
-/// image to luma while ensuring a flat center doesn't hide real detail in the artwork.
+/// Samples a 3×3 grid of 8px-aligned 192×192 luma patches for large images (covering the
+/// center, rule-of-thirds regions, and edges without decoding the full image to luma), or a
+/// single centered window up to 512×512 for smaller images.
 fn sample_luma_patches(img: &DynamicImage, width: u32, height: u32) -> Vec<GrayImage> {
     if width >= 768 && height >= 768 {
         let ps = 256u32;
-        let centers = [
-            (width / 2, height / 2),
-            (width / 4, height / 4),
-            ((width * 3) / 4, height / 4),
-            (width / 4, (height * 3) / 4),
-            ((width * 3) / 4, (height * 3) / 4),
-        ];
-        centers
-            .into_iter()
-            .map(|(cx, cy)| {
+        let xs = [width / 5, width / 2, (width * 4) / 5];
+        let ys = [height / 5, height / 2, (height * 4) / 5];
+        let mut out = Vec::with_capacity(9);
+        for cy in ys {
+            for cx in xs {
                 let x0 = ((cx.saturating_sub(ps / 2)).min(width - ps) / 8) * 8;
                 let y0 = ((cy.saturating_sub(ps / 2)).min(height - ps) / 8) * 8;
-                img.crop_imm(x0, y0, ps, ps).to_luma8()
-            })
-            .collect()
+                out.push(img.crop_imm(x0, y0, ps, ps).to_luma8());
+            }
+        }
+        out
     } else {
         let cw = (width.min(512) / 8) * 8;
         let ch = (height.min(512) / 8) * 8;
@@ -551,150 +547,213 @@ fn sample_luma_patches(img: &DynamicImage, width: u32, height: u32) -> Vec<GrayI
     }
 }
 
-fn downsample_2x_luma(img: &GrayImage) -> GrayImage {
-    let (w, h) = img.dimensions();
-    let hw = w / 2;
-    let hh = h / 2;
-    let mut half = GrayImage::new(hw, hh);
-    for y in 0..hh {
-        for x in 0..hw {
-            let p00 = img.get_pixel(x * 2, y * 2)[0] as u32;
-            let p10 = img.get_pixel(x * 2 + 1, y * 2)[0] as u32;
-            let p01 = img.get_pixel(x * 2, y * 2 + 1)[0] as u32;
-            let p11 = img.get_pixel(x * 2 + 1, y * 2 + 1)[0] as u32;
-            half.put_pixel(x, y, image::Luma([((p00 + p10 + p01 + p11) / 4) as u8]));
-        }
-    }
-    half
+struct LumaF32 {
+    w: usize,
+    h: usize,
+    data: Vec<f32>,
 }
 
-/// Mean Laplacian of the full-image 32×32 luma thumbnail. Serves as the coarse
-/// full-artwork contrast reference so heavily blurred high-res covers (where local
-/// 256×256 patches are smooth across all octaves) are still caught relative to the
-/// artwork's true global contrast.
-fn mean_laplacian_32x32(small: &[[(u8, u8, u8); 32]; 32]) -> f32 {
-    let mut luma = [[0.0f32; 32]; 32];
-    for y in 0..32 {
-        for x in 0..32 {
-            let (r, g, b) = small[y][x];
-            luma[y][x] = rgb_to_luma(r, g, b);
+impl LumaF32 {
+    fn from_gray(img: &GrayImage) -> Self {
+        let (w, h) = img.dimensions();
+        let data = img.as_raw().iter().map(|&v| v as f32).collect();
+        Self { w: w as usize, h: h as usize, data }
+    }
+
+    fn downsample_2x(&self) -> Self {
+        let hw = self.w / 2;
+        let hh = self.h / 2;
+        let mut out = Vec::with_capacity(hw * hh);
+        for y in 0..hh {
+            let r0 = (y * 2) * self.w;
+            let r1 = r0 + self.w;
+            for x in 0..hw {
+                let x2 = x * 2;
+                let avg = 0.25 * (self.data[r0 + x2] + self.data[r0 + x2 + 1] + self.data[r1 + x2] + self.data[r1 + x2 + 1]);
+                out.push(avg);
+            }
+        }
+        Self { w: hw, h: hh, data: out }
+    }
+
+    /// Returns `(raw_lap_sum, clean_lap_sum, grad_sum, count)` over interior pixels.
+    ///
+    /// For each pixel, `lap = |4c - n - s - l - r|` and `grad = |c-n| + |c-s| + |c-l| + |c-r|`.
+    /// By the triangle inequality `0 <= lap <= grad`, and on a monotonic ramp of width `s` pixels
+    /// `sum(lap) / sum(grad) = 1 / s` — invariant to image resolution, edge density, global
+    /// contrast, and linear background gradients. Subtracting a 2.0 quantization floor from
+    /// `lap` suppresses 1-unit u8 staircase noise on heavily blurred smooth ramps.
+    fn lap_and_grad_stats(&self) -> (f64, f64, f64, u64) {
+        if self.w < 3 || self.h < 3 {
+            return (0.0, 0.0, 0.0, 0);
+        }
+        let mut raw_lap_sum = 0.0f64;
+        let mut clean_lap_sum = 0.0f64;
+        let mut grad_sum = 0.0f64;
+        let mut count = 0u64;
+        for y in 1..(self.h - 1) {
+            let row = y * self.w;
+            let prev = row - self.w;
+            let next = row + self.w;
+            for x in 1..(self.w - 1) {
+                let c = self.data[row + x];
+                let n = self.data[prev + x];
+                let s = self.data[next + x];
+                let l = self.data[row + x - 1];
+                let r = self.data[row + x + 1];
+                let lap = (4.0 * c - n - s - l - r).abs();
+                let grad = (c - n).abs() + (c - s).abs() + (c - l).abs() + (c - r).abs();
+                raw_lap_sum += lap as f64;
+                clean_lap_sum += (lap - 2.0).max(0.0) as f64;
+                grad_sum += grad as f64;
+                count += 1;
+            }
+        }
+        (raw_lap_sum, clean_lap_sum, grad_sum, count)
+    }
+}
+
+/// Dimensionless scale-invariant edge sharpness ratio (`clean_lap / grad`) on the
+/// full-image 32×32 luma thumbnail. Serves as the coarse full-artwork reference so
+/// heavily blurred high-res covers (where local patches are smooth across all octaves)
+/// are caught without penalizing sharp high-res images with sparse edges.
+fn sharpness_ratio_32x32(small: &[[(u8, u8, u8); 32]; 32]) -> f32 {
+    let mut data = Vec::with_capacity(32 * 32);
+    for row in small {
+        for &(r, g, b) in row {
+            data.push(rgb_to_luma(r, g, b));
         }
     }
-    let mut sum = 0.0f64;
-    let mut count = 0u64;
-    for y in 1..31 {
-        for x in 1..31 {
-            let c = luma[y][x];
-            let lap = (4.0 * c - luma[y - 1][x] - luma[y + 1][x] - luma[y][x - 1] - luma[y][x + 1]).abs();
-            sum += lap as f64;
-            count += 1;
-        }
+    let img = LumaF32 { w: 32, h: 32, data };
+    let (_, clean_lap, grad, count) = img.lap_and_grad_stats();
+    if count == 0 || grad / (count as f64) < 1.0 {
+        0.0
+    } else {
+        (clean_lap / grad) as f32
     }
-    if count == 0 { 0.0 } else { (sum / count as f64) as f32 }
 }
 
 /// Estimates both the native 1×/2× `hf_ratio` and the effective shorter-side resolution
-/// by walking a multi-scale 2× box-downsample pyramid across the sampled patches,
-/// anchored against the full-image 32×32 contrast (`lap_32`).
-fn estimate_sharpness_and_effective_side(patches: &[GrayImage], min_side: u32, lap_32: f32) -> (f32, u32) {
-    let mut current: Vec<GrayImage> = patches.to_vec();
-    let mut level_laps: Vec<f32> = Vec::with_capacity(6);
+/// by walking a multi-scale 2× box-downsample pyramid independently for each sampled patch
+/// using the scale-invariant edge sharpness ratio `sum(clean_lap) / sum(grad)`, anchored
+/// against the full-image 32×32 ratio (`r_32`).
+///
+/// Evaluating each patch independently across its own dyadic pyramid and aggregating the
+/// sharpest active patches ensures photographs with shallow depth of field or large smooth
+/// backgrounds keep their true in-focus resolution, while genuinely upscaled or globally
+/// blurred images have no sharp patches anywhere at native scale.
+fn estimate_sharpness_and_effective_side(patches: &[GrayImage], min_side: u32, r_32: f32) -> (f32, u32) {
+    let mut lap0_sum = 0.0f64;
+    let mut lap0_cnt = 0u64;
+    let mut lap1_sum = 0.0f64;
+    let mut lap1_cnt = 0u64;
+    let mut patch_results: Vec<(f64, f32)> = Vec::with_capacity(patches.len());
 
-    for _ in 0..6 {
-        let mut sum = 0.0f64;
-        let mut cnt = 0u64;
-        for p in &current {
-            let (w, h) = p.dimensions();
-            if w < 16 || h < 16 {
-                continue;
+    // Cap `r_32`'s reference contribution at 0.70: on a tiny 32×32 grid almost every pixel is
+    // an edge/extremum so `r_32` approaches ~0.95 even when natural sharp patches plateau at
+    // ~0.55–0.70. Capping keeps `r_32` effective for heavily blurred covers (where all local
+    // levels stay well below 0.40) without dragging down sharp high-res artwork.
+    let coarse_ref = r_32.min(0.70);
+    const SHARPNESS_THRESHOLD: f32 = 0.55;
+
+    for gray in patches {
+        let mut cur = LumaF32::from_gray(gray);
+        let mut level_ratios: Vec<f32> = Vec::with_capacity(6);
+        let mut max_mean_grad = 0.0f64;
+
+        for level in 0..6 {
+            if cur.w < 16 || cur.h < 16 {
+                break;
             }
-            let (s, c) = laplacian_sum_and_count(p, 0, 0, w, h);
-            sum += s;
-            cnt += c;
+            let (rl, cl, g, c) = cur.lap_and_grad_stats();
+            if c == 0 {
+                break;
+            }
+            if level == 0 {
+                lap0_sum += rl;
+                lap0_cnt += c;
+            } else if level == 1 {
+                lap1_sum += rl;
+                lap1_cnt += c;
+            }
+            let mean_grad = g / (c as f64);
+            if mean_grad > max_mean_grad {
+                max_mean_grad = mean_grad;
+            }
+            let ratio = if g < 1.0 { 0.0 } else { (cl / g) as f32 };
+            level_ratios.push(ratio);
+
+            if cur.w < 32 || cur.h < 32 {
+                break;
+            }
+            cur = cur.downsample_2x();
         }
-        if cnt == 0 {
-            break;
+
+        // Skip flat / solid-color patches (e.g. uniform sky or studio backdrop).
+        if level_ratios.len() < 2 || max_mean_grad < 1.0 {
+            continue;
         }
-        level_laps.push((sum / cnt as f64) as f32);
 
-        if current.iter().all(|p| p.width() < 32 || p.height() < 32) {
-            break;
+        let max_ratio = level_ratios.iter().copied().fold(coarse_ref, f32::max);
+        if max_ratio < 0.08 {
+            patch_results.push((max_mean_grad, min_side as f32));
+            continue;
         }
-        current = current
-            .into_iter()
-            .filter(|p| p.width() >= 32 && p.height() >= 32)
-            .map(|p| downsample_2x_luma(&p))
-            .collect();
-    }
 
-    if level_laps.len() < 2 {
-        return (1.0, min_side);
-    }
-
-    let hf_ratio = if level_laps[1] < 0.5 { 1.0 } else { level_laps[0] / level_laps[1] };
-
-    // Estimate effective resolution via the MTF cutoff across the dyadic pyramid:
-    // find the finest scale where bandpass Laplacian energy reaches >= 22% of peak energy
-    // (including the full-image 32×32 coarse reference `lap_32` so heavy Gaussian blurs or
-    // extreme upscales where all local patches are smooth don't fool the peak).
-    let max_lap = level_laps.iter().copied().fold(lap_32, f32::max);
-    if max_lap < 1.0 {
-        // Nearly flat / solid color image: cannot conclude upscaled.
-        return (1.0, min_side);
-    }
-
-    const MTF_THRESHOLD: f32 = 0.22;
-    let norm: Vec<f32> = level_laps.iter().map(|&l| l / max_lap).collect();
-    let mut octaves_lost = 0.0f32;
-    if norm[0] < MTF_THRESHOLD {
-        // Find the first level that reaches MTF_THRESHOLD and interpolate between (k-1) and k.
-        if let Some(k) = norm.iter().position(|&v| v >= MTF_THRESHOLD) {
-            let prev = norm[k - 1];
-            let curr = norm[k];
-            let t = if curr > prev {
-                ((MTF_THRESHOLD - prev) / (curr - prev)).clamp(0.0, 1.0)
+        let norm: Vec<f32> = level_ratios.iter().map(|&r| r / max_ratio).collect();
+        let mut octaves_lost = 0.0f32;
+        if norm[0] < SHARPNESS_THRESHOLD {
+            if let Some(k) = norm.iter().position(|&v| v >= SHARPNESS_THRESHOLD) {
+                let prev = norm[k - 1];
+                let curr = norm[k];
+                let t = if curr > prev {
+                    ((SHARPNESS_THRESHOLD - prev) / (curr - prev)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                octaves_lost = (k - 1) as f32 + t;
             } else {
-                1.0
-            };
-            octaves_lost = (k - 1) as f32 + t;
-        } else {
-            // Even the coarsest local patch level stayed below MTF_THRESHOLD (heavy blur / extreme upscale);
-            // interpolate from the last patch level toward the 32×32 full-image reference.
-            let last_idx = (norm.len() - 1) as f32;
-            let last_val = *norm.last().unwrap_or(&0.0);
-            let coarse_octaves = ((min_side as f32) / 32.0).max(1.0).log2().max(last_idx);
-            let t = if 1.0 > last_val {
-                ((MTF_THRESHOLD - last_val) / (1.0 - last_val)).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            octaves_lost = last_idx + t * (coarse_octaves - last_idx);
+                // Even the coarsest local patch level stayed below threshold (heavy blur / extreme upscale);
+                // interpolate from the last patch level toward the 32×32 full-image reference.
+                let last_idx = (norm.len() - 1) as f32;
+                let last_val = *norm.last().unwrap_or(&0.0);
+                let coarse_octaves = ((min_side as f32) / 32.0).max(1.0).log2().max(last_idx);
+                let t = if 1.0 > last_val {
+                    ((SHARPNESS_THRESHOLD - last_val) / (1.0 - last_val)).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                octaves_lost = last_idx + t * (coarse_octaves - last_idx);
+            }
         }
+        patch_results.push((max_mean_grad, (min_side as f32) / 2.0f32.powf(octaves_lost)));
     }
 
-    let eff = (min_side as f32) / 2.0f32.powf(octaves_lost);
+    let hf_ratio = if lap0_cnt == 0 || lap1_cnt == 0 {
+        1.0
+    } else {
+        let l0 = (lap0_sum / lap0_cnt as f64) as f32;
+        let l1 = (lap1_sum / lap1_cnt as f64) as f32;
+        if l1 < 0.5 { 1.0 } else { l0 / l1 }
+    };
+
+    if patch_results.is_empty() {
+        return (hf_ratio, min_side);
+    }
+
+    // Keep only patches with substantial artwork structure (>= 25% of the strongest
+    // patch's gradient) so smooth background patches with faint JPEG blocking cannot
+    // masquerade as sharp detail, then take the median across structural patches.
+    let best_grad = patch_results.iter().map(|&(g, _)| g).fold(0.0f64, f64::max);
+    let mut patch_effs: Vec<f32> = patch_results
+        .into_iter()
+        .filter(|&(g, _)| g >= best_grad * 0.25)
+        .map(|(_, eff)| eff)
+        .collect();
+    patch_effs.sort_by(|a, b| a.total_cmp(b));
+    let eff = patch_effs[patch_effs.len() / 2];
     let effective_side = (eff.round() as u32).clamp(1, min_side);
     (hf_ratio, effective_side)
-}
-
-fn laplacian_sum_and_count(img: &GrayImage, x0: u32, y0: u32, w: u32, h: u32) -> (f64, u64) {
-    if w < 3 || h < 3 {
-        return (0.0, 0);
-    }
-    let mut sum = 0.0f64;
-    let mut count = 0u64;
-    for y in (y0 + 1)..(y0 + h - 1) {
-        for x in (x0 + 1)..(x0 + w - 1) {
-            let c = img.get_pixel(x, y)[0] as i32;
-            let n = img.get_pixel(x, y - 1)[0] as i32;
-            let s = img.get_pixel(x, y + 1)[0] as i32;
-            let l = img.get_pixel(x - 1, y)[0] as i32;
-            let r = img.get_pixel(x + 1, y)[0] as i32;
-            sum += (4 * c - n - s - l - r).abs() as f64;
-            count += 1;
-        }
-    }
-    (sum, count)
 }
 
 /// 8×8 blockiness ratio pooled across sampled 8px-aligned patches: mean gradient across
@@ -1097,5 +1156,120 @@ mod tests {
             quality_score(&p_3k_sharp, false),
             quality_score(&p_640, false)
         );
+    }
+
+    /// Generates a realistic album-cover-like image: smooth sky/vignette gradient,
+    /// crisp geometric shapes and high-contrast borders, plus subtle photographic grain.
+    fn make_realistic_cover(w: u32, h: u32, with_grain: bool) -> DynamicImage {
+        let img = ImageBuffer::from_fn(w, h, |x, y| {
+            let fx = x as f32 / w as f32;
+            let fy = y as f32 / h as f32;
+            // Smooth studio/sky gradient background
+            let mut r = 30.0 + 140.0 * fy;
+            let mut g = 40.0 + 110.0 * (1.0 - fx * 0.6) * fy;
+            let mut b = 80.0 + 120.0 * (1.0 - fy);
+
+            // Crisp central subject (circle + diagonal stripe + crisp frame)
+            let dx = fx - 0.5;
+            let dy = fy - 0.5;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist < 0.28 {
+                r = 220.0 - 40.0 * fy;
+                g = 65.0 + 30.0 * fx;
+                b = 55.0;
+            }
+            if (fx - 0.15).abs() < 0.02 || (fy - 0.82).abs() < 0.015 {
+                r = 245.0;
+                g = 245.0;
+                b = 240.0;
+            }
+            if dist > 0.34 && dist < 0.36 {
+                r = 15.0;
+                g = 15.0;
+                b = 20.0;
+            }
+
+            if with_grain {
+                // Deterministic pseudo-random subtle film grain (±4 luma)
+                let h = x.wrapping_mul(374761393).wrapping_add(y.wrapping_mul(668265263));
+                let h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+                let n = ((h >> 24) as f32 / 255.0 - 0.5) * 8.0;
+                r += n;
+                g += n;
+                b += n;
+            }
+
+            Rgb([
+                r.clamp(0.0, 255.0) as u8,
+                g.clamp(0.0, 255.0) as u8,
+                b.clamp(0.0, 255.0) as u8,
+            ])
+        });
+        DynamicImage::ImageRgb8(img)
+    }
+
+    #[test]
+    fn realistic_high_res_cover_beats_300_thumbnail() {
+        for with_grain in [false, true] {
+            let full = make_realistic_cover(1999, 1999, with_grain);
+            let thumb = full.resize_exact(300, 300, FilterType::Lanczos3);
+            let soft = full.blur(0.8);
+            let up_3k_from_300 = thumb.resize_exact(3000, 3000, FilterType::Triangle);
+
+            let p_full = analyze_bytes(&encode_jpeg(&full, 80)).unwrap();
+            let p_thumb = analyze_bytes(&encode_jpeg(&thumb, 75)).unwrap();
+            let p_soft = analyze_bytes(&encode_jpeg(&soft, 80)).unwrap();
+            let p_3k_300 = analyze_bytes(&encode_jpeg(&up_3k_from_300, 75)).unwrap();
+
+            assert!(
+                !p_full.likely_upscaled,
+                "unscaled 1999px realistic cover (grain={with_grain}) should not be flagged upscaled (eff={:?})",
+                p_full.effective_side
+            );
+            assert!(
+                quality_score(&p_full, false) > quality_score(&p_thumb, false) + 20.0,
+                "unscaled 1999px (grain={with_grain}, score={}) must decisively beat 300px (score={})",
+                quality_score(&p_full, false),
+                quality_score(&p_thumb, false)
+            );
+            assert!(
+                p_3k_300.likely_upscaled,
+                "300->3000 upscale (grain={with_grain}) should be flagged upscaled (eff={:?})",
+                p_3k_300.effective_side
+            );
+            assert!(
+                quality_score(&p_thumb, false) > quality_score(&p_3k_300, false),
+                "native 300px ({}) should beat 300->3000 upscale ({})",
+                quality_score(&p_thumb, false),
+                quality_score(&p_3k_300, false)
+            );
+            assert!(
+                quality_score(&p_soft, false) > quality_score(&p_thumb, false) + 20.0,
+                "mildly soft 1999px ({}) should still decisively beat 300px ({})",
+                quality_score(&p_soft, false),
+                quality_score(&p_thumb, false)
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_brand_images_beat_300_thumbnails() {
+        for rel in ["../../assets/brand/acetate.jpg", "../../assets/brand/acetate-simple.jpg"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
+            let bytes = std::fs::read(&path).unwrap();
+            let img = image::load_from_memory(&bytes).unwrap();
+            let thumb = img.resize_exact(300, 300, FilterType::Lanczos3);
+            let p_full = analyze_bytes(&bytes).unwrap();
+            let p_thumb = analyze_bytes(&encode_jpeg(&thumb, 75)).unwrap();
+            assert!(
+                quality_score(&p_full, false) > quality_score(&p_thumb, false) + 2.0,
+                "{rel} ({}x{}, eff={:?}, score={}) should beat its 300px thumbnail (score={})",
+                p_full.width,
+                p_full.height,
+                p_full.effective_side,
+                quality_score(&p_full, false),
+                quality_score(&p_thumb, false),
+            );
+        }
     }
 }
