@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT c.blob_sha256 AS \"blob_sha256!\"\n        FROM track_credits tc\n        JOIN covers c ON c.track_id = tc.track_id AND c.trashed_at IS NULL\n        WHERE tc.artist_id = $1\n        UNION\n        SELECT c.blob_sha256 AS \"blob_sha256!\"\n        FROM album_credits ac\n        JOIN covers c ON c.album_id = ac.album_id AND c.trashed_at IS NULL\n        WHERE ac.artist_id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blob_sha256!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "18a22ebf5a0c7488d03f16bc7efc6038d609aac846a09e0c4dfa26f51689674a"
+}

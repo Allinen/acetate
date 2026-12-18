@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH matching_artists AS (\n            SELECT ar.id\n            FROM artists ar\n            WHERE strpos(lower(ar.name), $1) > 0\n            UNION\n            SELECT aa.artist_id\n            FROM artist_aliases aa\n            JOIN artists ar ON ar.id = aa.artist_id\n            WHERE strpos(lower(aa.alias), $1) > 0\n        )\n        SELECT c.blob_sha256 AS \"blob_sha256!\"\n        FROM tracks t\n        JOIN covers c ON c.track_id = t.id AND c.trashed_at IS NULL\n        WHERE strpos(lower(t.title), $1) > 0\n        UNION\n        SELECT c.blob_sha256 AS \"blob_sha256!\"\n        FROM albums al\n        JOIN covers c ON c.album_id = al.id AND c.trashed_at IS NULL\n        WHERE strpos(lower(al.title), $1) > 0\n        UNION\n        SELECT c.blob_sha256 AS \"blob_sha256!\"\n        FROM matching_artists ma\n        JOIN track_credits tc ON tc.artist_id = ma.id\n        JOIN covers c ON c.track_id = tc.track_id AND c.trashed_at IS NULL\n        UNION\n        SELECT c.blob_sha256 AS \"blob_sha256!\"\n        FROM matching_artists ma\n        JOIN album_credits ac ON ac.artist_id = ma.id\n        JOIN covers c ON c.album_id = ac.album_id AND c.trashed_at IS NULL\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blob_sha256!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "a5ae97169eeb0d37f826d9c62443195b8aeb31e58280b591035252139151f182"
+}

@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at,\n                   COUNT(*) OVER () AS \"total!\"\n            FROM cover_duplicates cd\n            WHERE cd.resolved_at IS NULL\n              AND ($1::text IS NULL OR cd.match_kind = $1)\n              AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))\n              AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))\n              AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))\n            ORDER BY\n                cd.match_kind = 'visual_duplicate' DESC,\n                cd.phash_dist ASC,\n                cd.created_at DESC,\n                cd.id ASC\n            LIMIT $5 OFFSET $6\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "blob_a",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_a"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "blob_b",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_b"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "match_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "match_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "phash_dist",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "phash_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "dhash_dist",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "dhash_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "color_dist",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "color_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "75b8e1c3e10a8356b501cf9f8b9d8b4de11764f220570f9f393b0da7749505ff"
+}

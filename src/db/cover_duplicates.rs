@@ -242,6 +242,105 @@ fn recommend_side(pa: &ImagePrint, a_has_sources: bool, pb: &ImagePrint, b_has_s
     }
 }
 
+struct OpenPairRow {
+    id: Uuid,
+    blob_a: String,
+    blob_b: String,
+    match_kind: String,
+    phash_dist: i16,
+    dhash_dist: i16,
+    color_dist: f32,
+    created_at: DateTime<Utc>,
+    total: i64,
+}
+
+async fn blobs_for_artist_id(conn: &mut PgConnection, artist_id: Uuid) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar!(
+        r#"
+        SELECT c.blob_sha256 AS "blob_sha256!"
+        FROM track_credits tc
+        JOIN covers c ON c.track_id = tc.track_id AND c.trashed_at IS NULL
+        WHERE tc.artist_id = $1
+        UNION
+        SELECT c.blob_sha256 AS "blob_sha256!"
+        FROM album_credits ac
+        JOIN covers c ON c.album_id = ac.album_id AND c.trashed_at IS NULL
+        WHERE ac.artist_id = $1
+        "#,
+        artist_id,
+    )
+    .fetch_all(conn)
+    .await
+}
+
+async fn blobs_for_artist_query(conn: &mut PgConnection, artist_q: &str) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar!(
+        r#"
+        WITH matching_artists AS (
+            SELECT ar.id
+            FROM artists ar
+            WHERE strpos(lower(ar.name), $1) > 0
+            UNION
+            SELECT aa.artist_id
+            FROM artist_aliases aa
+            JOIN artists ar ON ar.id = aa.artist_id
+            WHERE strpos(lower(aa.alias), $1) > 0
+        )
+        SELECT c.blob_sha256 AS "blob_sha256!"
+        FROM matching_artists ma
+        JOIN track_credits tc ON tc.artist_id = ma.id
+        JOIN covers c ON c.track_id = tc.track_id AND c.trashed_at IS NULL
+        UNION
+        SELECT c.blob_sha256 AS "blob_sha256!"
+        FROM matching_artists ma
+        JOIN album_credits ac ON ac.artist_id = ma.id
+        JOIN covers c ON c.album_id = ac.album_id AND c.trashed_at IS NULL
+        "#,
+        artist_q,
+    )
+    .fetch_all(conn)
+    .await
+}
+
+async fn blobs_for_text_query(conn: &mut PgConnection, text_q: &str) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar!(
+        r#"
+        WITH matching_artists AS (
+            SELECT ar.id
+            FROM artists ar
+            WHERE strpos(lower(ar.name), $1) > 0
+            UNION
+            SELECT aa.artist_id
+            FROM artist_aliases aa
+            JOIN artists ar ON ar.id = aa.artist_id
+            WHERE strpos(lower(aa.alias), $1) > 0
+        )
+        SELECT c.blob_sha256 AS "blob_sha256!"
+        FROM tracks t
+        JOIN covers c ON c.track_id = t.id AND c.trashed_at IS NULL
+        WHERE strpos(lower(t.title), $1) > 0
+        UNION
+        SELECT c.blob_sha256 AS "blob_sha256!"
+        FROM albums al
+        JOIN covers c ON c.album_id = al.id AND c.trashed_at IS NULL
+        WHERE strpos(lower(al.title), $1) > 0
+        UNION
+        SELECT c.blob_sha256 AS "blob_sha256!"
+        FROM matching_artists ma
+        JOIN track_credits tc ON tc.artist_id = ma.id
+        JOIN covers c ON c.track_id = tc.track_id AND c.trashed_at IS NULL
+        UNION
+        SELECT c.blob_sha256 AS "blob_sha256!"
+        FROM matching_artists ma
+        JOIN album_credits ac ON ac.artist_id = ma.id
+        JOIN covers c ON c.album_id = ac.album_id AND c.trashed_at IS NULL
+        "#,
+        text_q,
+    )
+    .fetch_all(conn)
+    .await
+}
+
 /// Lists open duplicate cover pairs visible to the current user, with full quality
 /// telemetry, usage counts, artists, comments, and sources for both sides, plus the total open count.
 pub async fn list_open(
@@ -253,144 +352,172 @@ pub async fn list_open(
     let artist_q = filter.artist.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
     let text_q = filter.q.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
 
-    let total = sqlx::query_scalar!(
-        r#"
-        SELECT COUNT(*) AS "count!"
-        FROM cover_duplicates cd
-        WHERE cd.resolved_at IS NULL
-          AND ($1::text IS NULL OR cd.match_kind = $1)
-          AND ($2::uuid IS NULL OR EXISTS (
-              SELECT 1
-              FROM covers c
-              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
-              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
-              WHERE c.trashed_at IS NULL
-                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
-                AND (tc.artist_id = $2 OR ac.artist_id = $2)
-          ))
-          AND ($3::text IS NULL OR EXISTS (
-              SELECT 1
-              FROM covers c
-              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
-              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
-              JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
-              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id
-              WHERE c.trashed_at IS NULL
-                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
-                AND (strpos(lower(ar.name), $3) > 0 OR strpos(lower(COALESCE(aa.alias, '')), $3) > 0)
-          ))
-          AND ($4::text IS NULL OR EXISTS (
-              SELECT 1
-              FROM covers c
-              LEFT JOIN tracks t ON t.id = c.track_id
-              LEFT JOIN albums al ON al.id = c.album_id
-              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
-              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
-              LEFT JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
-              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id
-              WHERE c.trashed_at IS NULL
-                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
-                AND (
-                    strpos(lower(COALESCE(t.title, '')), $4) > 0
-                    OR strpos(lower(COALESCE(al.title, '')), $4) > 0
-                    OR strpos(lower(COALESCE(ar.name, '')), $4) > 0
-                    OR strpos(lower(COALESCE(aa.alias, '')), $4) > 0
-                )
-          ))
-        "#,
-        filter.match_kind,
-        filter.artist_id,
-        artist_q,
-        text_q,
-    )
-    .fetch_one(&mut *conn)
-    .await?;
+    // Precompute matching blob sets for any active artist/text filters once up front,
+    // avoiding per-pair subqueries and COALESCE joins against `artists`.
+    let artist_id_blobs = match filter.artist_id {
+        Some(aid) => {
+            let blobs = blobs_for_artist_id(&mut *conn, aid).await?;
+            if blobs.is_empty() {
+                return Ok(DuplicateCoversPage { total: 0, items: Vec::new() });
+            }
+            Some(blobs)
+        }
+        None => None,
+    };
+    let artist_q_blobs = match artist_q.as_deref() {
+        Some(q) => {
+            let blobs = blobs_for_artist_query(&mut *conn, q).await?;
+            if blobs.is_empty() {
+                return Ok(DuplicateCoversPage { total: 0, items: Vec::new() });
+            }
+            Some(blobs)
+        }
+        None => None,
+    };
+    let text_q_blobs = match text_q.as_deref() {
+        Some(q) => {
+            let blobs = blobs_for_text_query(&mut *conn, q).await?;
+            if blobs.is_empty() {
+                return Ok(DuplicateCoversPage { total: 0, items: Vec::new() });
+            }
+            Some(blobs)
+        }
+        None => None,
+    };
 
-    if total == 0 {
-        return Ok(DuplicateCoversPage { total: 0, items: Vec::new() });
-    }
-
-    let pairs = sqlx::query!(
-        r#"
-        SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at
-        FROM cover_duplicates cd
-        LEFT JOIN LATERAL (
-            SELECT ar.name
-            FROM covers c
-            LEFT JOIN track_credits tc ON tc.track_id = c.track_id
-            LEFT JOIN album_credits ac ON ac.album_id = c.album_id
-            JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
-            WHERE $5::bool
-              AND c.trashed_at IS NULL
-              AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
-            ORDER BY (COALESCE(tc.role, ac.role) = 'primary') DESC,
-                     COALESCE(tc.position, ac.position) ASC,
-                     lower(ar.name) ASC
-            LIMIT 1
-        ) primary_artist ON true
-        WHERE cd.resolved_at IS NULL
-          AND ($1::text IS NULL OR cd.match_kind = $1)
-          AND ($2::uuid IS NULL OR EXISTS (
-              SELECT 1
-              FROM covers c
-              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
-              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
-              WHERE c.trashed_at IS NULL
-                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
-                AND (tc.artist_id = $2 OR ac.artist_id = $2)
-          ))
-          AND ($3::text IS NULL OR EXISTS (
-              SELECT 1
-              FROM covers c
-              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
-              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
-              JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
-              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id
-              WHERE c.trashed_at IS NULL
-                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
-                AND (strpos(lower(ar.name), $3) > 0 OR strpos(lower(COALESCE(aa.alias, '')), $3) > 0)
-          ))
-          AND ($4::text IS NULL OR EXISTS (
-              SELECT 1
-              FROM covers c
-              LEFT JOIN tracks t ON t.id = c.track_id
-              LEFT JOIN albums al ON al.id = c.album_id
-              LEFT JOIN track_credits tc ON tc.track_id = c.track_id
-              LEFT JOIN album_credits ac ON ac.album_id = c.album_id
-              LEFT JOIN artists ar ON ar.id = COALESCE(tc.artist_id, ac.artist_id)
-              LEFT JOIN artist_aliases aa ON aa.artist_id = ar.id
-              WHERE c.trashed_at IS NULL
-                AND c.blob_sha256 IN (cd.blob_a, cd.blob_b)
-                AND (
-                    strpos(lower(COALESCE(t.title, '')), $4) > 0
-                    OR strpos(lower(COALESCE(al.title, '')), $4) > 0
-                    OR strpos(lower(COALESCE(ar.name, '')), $4) > 0
-                    OR strpos(lower(COALESCE(aa.alias, '')), $4) > 0
-                )
-          ))
-        ORDER BY
-            CASE WHEN $5::bool THEN (primary_artist.name IS NULL) ELSE false END ASC,
-            CASE WHEN $5::bool THEN lower(COALESCE(primary_artist.name, '')) ELSE '' END ASC,
-            cd.match_kind = 'visual_duplicate' DESC,
-            cd.phash_dist ASC,
-            cd.created_at DESC,
-            cd.id ASC
-        LIMIT $6 OFFSET $7
-        "#,
-        filter.match_kind,
-        filter.artist_id,
-        artist_q,
-        text_q,
-        filter.sort_by_artist,
-        limit,
-        offset,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+    let pairs = if filter.sort_by_artist {
+        // Compute the primary artist once per distinct involved blob rather than via a
+        // per-pair LATERAL join, and split track/album credits so Postgres can use
+        // indexed/hash joins against `artists` instead of a nested-loop Seq Scan.
+        sqlx::query_as!(
+            OpenPairRow,
+            r#"
+            WITH open_pairs AS (
+                SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at
+                FROM cover_duplicates cd
+                WHERE cd.resolved_at IS NULL
+                  AND ($1::text IS NULL OR cd.match_kind = $1)
+                  AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))
+                  AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))
+                  AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))
+            ),
+            involved_blobs AS (
+                SELECT blob_a AS blob_sha256 FROM open_pairs
+                UNION
+                SELECT blob_b AS blob_sha256 FROM open_pairs
+            ),
+            blob_credits AS (
+                SELECT c.blob_sha256,
+                       (tc.role <> 'primary') AS non_primary,
+                       tc.position,
+                       lower(ar.name) AS lower_name
+                FROM involved_blobs ib
+                JOIN covers c ON c.blob_sha256 = ib.blob_sha256 AND c.trashed_at IS NULL AND c.track_id IS NOT NULL
+                JOIN track_credits tc ON tc.track_id = c.track_id
+                JOIN artists ar ON ar.id = tc.artist_id
+                UNION ALL
+                SELECT c.blob_sha256,
+                       (ac.role <> 'primary') AS non_primary,
+                       ac.position,
+                       lower(ar.name) AS lower_name
+                FROM involved_blobs ib
+                JOIN covers c ON c.blob_sha256 = ib.blob_sha256 AND c.trashed_at IS NULL AND c.album_id IS NOT NULL
+                JOIN album_credits ac ON ac.album_id = c.album_id
+                JOIN artists ar ON ar.id = ac.artist_id
+            ),
+            blob_primary_artist AS (
+                SELECT DISTINCT ON (blob_sha256)
+                       blob_sha256,
+                       non_primary,
+                       position,
+                       lower_name
+                FROM blob_credits
+                ORDER BY blob_sha256, non_primary ASC, position ASC, lower_name ASC
+            )
+            SELECT op.id, op.blob_a, op.blob_b, op.match_kind, op.phash_dist, op.dhash_dist, op.color_dist, op.created_at,
+                   COUNT(*) OVER () AS "total!"
+            FROM open_pairs op
+            LEFT JOIN blob_primary_artist ba ON ba.blob_sha256 = op.blob_a
+            LEFT JOIN blob_primary_artist bb ON bb.blob_sha256 = op.blob_b
+            ORDER BY
+                (ba.lower_name IS NULL AND bb.lower_name IS NULL) ASC,
+                CASE
+                    WHEN ba.lower_name IS NULL THEN COALESCE(bb.lower_name, '')
+                    WHEN bb.lower_name IS NULL THEN ba.lower_name
+                    WHEN (ba.non_primary, ba.position, ba.lower_name) <= (bb.non_primary, bb.position, bb.lower_name) THEN ba.lower_name
+                    ELSE bb.lower_name
+                END ASC,
+                op.match_kind = 'visual_duplicate' DESC,
+                op.phash_dist ASC,
+                op.created_at DESC,
+                op.id ASC
+            LIMIT $5 OFFSET $6
+            "#,
+            filter.match_kind,
+            artist_id_blobs.as_deref(),
+            artist_q_blobs.as_deref(),
+            text_q_blobs.as_deref(),
+            limit,
+            offset,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+    } else {
+        sqlx::query_as!(
+            OpenPairRow,
+            r#"
+            SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at,
+                   COUNT(*) OVER () AS "total!"
+            FROM cover_duplicates cd
+            WHERE cd.resolved_at IS NULL
+              AND ($1::text IS NULL OR cd.match_kind = $1)
+              AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))
+              AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))
+              AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))
+            ORDER BY
+                cd.match_kind = 'visual_duplicate' DESC,
+                cd.phash_dist ASC,
+                cd.created_at DESC,
+                cd.id ASC
+            LIMIT $5 OFFSET $6
+            "#,
+            filter.match_kind,
+            artist_id_blobs.as_deref(),
+            artist_q_blobs.as_deref(),
+            text_q_blobs.as_deref(),
+            limit,
+            offset,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+    };
 
     if pairs.is_empty() {
+        let total = if offset == 0 {
+            0
+        } else {
+            sqlx::query_scalar!(
+                r#"
+                SELECT COUNT(*) AS "count!"
+                FROM cover_duplicates cd
+                WHERE cd.resolved_at IS NULL
+                  AND ($1::text IS NULL OR cd.match_kind = $1)
+                  AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))
+                  AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))
+                  AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))
+                "#,
+                filter.match_kind,
+                artist_id_blobs.as_deref(),
+                artist_q_blobs.as_deref(),
+                text_q_blobs.as_deref(),
+            )
+            .fetch_one(&mut *conn)
+            .await?
+        };
         return Ok(DuplicateCoversPage { total, items: Vec::new() });
     }
+
+    let total = pairs[0].total;
 
     let mut shas: Vec<String> = pairs.iter().flat_map(|p| [p.blob_a.clone(), p.blob_b.clone()]).collect();
     shas.sort();
@@ -1099,9 +1226,25 @@ mod tests {
 
         // Sort by artist puts "Both" before "X".
         let sorted = list_open(&mut tx, 50, 0, &ListOpenFilter { sort_by_artist: true, ..Default::default() }).await?;
+        assert_eq!(sorted.total, 2);
         assert_eq!(sorted.items.len(), 2);
         assert_eq!(sorted.items[0].artists[0].id, lib.both);
         assert_eq!(sorted.items[1].artists[0].id, lib.x);
+
+        // Pagination preserves `total` both within bounds and past the end.
+        let page2 = list_open(&mut tx, 1, 1, &ListOpenFilter { sort_by_artist: true, ..Default::default() }).await?;
+        assert_eq!(page2.total, 2);
+        assert_eq!(page2.items.len(), 1);
+        assert_eq!(page2.items[0].artists[0].id, lib.x);
+
+        let past_end = list_open(&mut tx, 50, 10, &ListOpenFilter { sort_by_artist: true, ..Default::default() }).await?;
+        assert_eq!(past_end.total, 2);
+        assert!(past_end.items.is_empty());
+
+        // Non-matching filter returns empty page with total 0.
+        let none = list_open(&mut tx, 50, 0, &ListOpenFilter { artist: Some("nonexistent"), ..Default::default() }).await?;
+        assert_eq!(none.total, 0);
+        assert!(none.items.is_empty());
         Ok(())
     }
 
