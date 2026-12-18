@@ -121,9 +121,10 @@ pub fn analyze_bytes(bytes: &[u8]) -> Result<ImagePrint> {
     };
 
     let min_side = width.min(height);
+    let lap_32 = mean_laplacian_32x32(&small32);
     let patches = sample_luma_patches(&img, width, height);
     let (hf_ratio, effective_side, blockiness) = if !patches.is_empty() {
-        let (hf, eff) = estimate_sharpness_and_effective_side(&patches, min_side);
+        let (hf, eff) = estimate_sharpness_and_effective_side(&patches, min_side, lap_32);
         let blk = compute_blockiness_patches(&patches);
         (hf, Some(eff), blk)
     } else {
@@ -557,9 +558,35 @@ fn downsample_2x_luma(img: &GrayImage) -> GrayImage {
     half
 }
 
+/// Mean Laplacian of the full-image 32×32 luma thumbnail. Serves as the coarse
+/// full-artwork contrast reference so heavily blurred high-res covers (where local
+/// 256×256 patches are smooth across all octaves) are still caught relative to the
+/// artwork's true global contrast.
+fn mean_laplacian_32x32(small: &[[(u8, u8, u8); 32]; 32]) -> f32 {
+    let mut luma = [[0.0f32; 32]; 32];
+    for y in 0..32 {
+        for x in 0..32 {
+            let (r, g, b) = small[y][x];
+            luma[y][x] = rgb_to_luma(r, g, b);
+        }
+    }
+    let mut sum = 0.0f64;
+    let mut count = 0u64;
+    for y in 1..31 {
+        for x in 1..31 {
+            let c = luma[y][x];
+            let lap = (4.0 * c - luma[y - 1][x] - luma[y + 1][x] - luma[y][x - 1] - luma[y][x + 1]).abs();
+            sum += lap as f64;
+            count += 1;
+        }
+    }
+    if count == 0 { 0.0 } else { (sum / count as f64) as f32 }
+}
+
 /// Estimates both the native 1×/2× `hf_ratio` and the effective shorter-side resolution
-/// by walking a multi-scale 2× box-downsample pyramid across the sampled patches.
-fn estimate_sharpness_and_effective_side(patches: &[GrayImage], min_side: u32) -> (f32, u32) {
+/// by walking a multi-scale 2× box-downsample pyramid across the sampled patches,
+/// anchored against the full-image 32×32 contrast (`lap_32`).
+fn estimate_sharpness_and_effective_side(patches: &[GrayImage], min_side: u32, lap_32: f32) -> (f32, u32) {
     let mut current: Vec<GrayImage> = patches.to_vec();
     let mut level_laps: Vec<f32> = Vec::with_capacity(6);
 
@@ -597,9 +624,10 @@ fn estimate_sharpness_and_effective_side(patches: &[GrayImage], min_side: u32) -
     let hf_ratio = if level_laps[1] < 0.5 { 1.0 } else { level_laps[0] / level_laps[1] };
 
     // Estimate effective resolution via the MTF cutoff across the dyadic pyramid:
-    // find the finest scale where bandpass Laplacian energy reaches >= 22% of peak energy.
-    // This is immune to u8 quantization noise on extreme upscales and self-normalizes for contrast.
-    let max_lap = level_laps.iter().copied().fold(0.0f32, f32::max);
+    // find the finest scale where bandpass Laplacian energy reaches >= 22% of peak energy
+    // (including the full-image 32×32 coarse reference `lap_32` so heavy Gaussian blurs or
+    // extreme upscales where all local patches are smooth don't fool the peak).
+    let max_lap = level_laps.iter().copied().fold(lap_32, f32::max);
     if max_lap < 1.0 {
         // Nearly flat / solid color image: cannot conclude upscaled.
         return (1.0, min_side);
@@ -620,7 +648,17 @@ fn estimate_sharpness_and_effective_side(patches: &[GrayImage], min_side: u32) -
             };
             octaves_lost = (k - 1) as f32 + t;
         } else {
-            octaves_lost = (norm.len() - 1) as f32;
+            // Even the coarsest local patch level stayed below MTF_THRESHOLD (heavy blur / extreme upscale);
+            // interpolate from the last patch level toward the 32×32 full-image reference.
+            let last_idx = (norm.len() - 1) as f32;
+            let last_val = *norm.last().unwrap_or(&0.0);
+            let coarse_octaves = ((min_side as f32) / 32.0).max(1.0).log2().max(last_idx);
+            let t = if 1.0 > last_val {
+                ((MTF_THRESHOLD - last_val) / (1.0 - last_val)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            octaves_lost = last_idx + t * (coarse_octaves - last_idx);
         }
     }
 
@@ -935,6 +973,34 @@ mod tests {
             "legacy 3000px print ({}) should still beat 300px ({})",
             quality_score(&p_3k, false),
             quality_score(&p_300, false)
+        );
+    }
+
+    #[test]
+    fn blurred_high_res_cover_loses_to_sharp_lower_res_cover() {
+        // Simulates a sharp 1280x1280 original vs a heavily blurred 3000x3000 variant.
+        let sharp_1280 = make_pattern(1280, 1280);
+        // Heavy blur at 600px then upscaled to 3000px (fast way to create a ~30px blur radius at 3000px).
+        let blurred_3k = sharp_1280
+            .resize_exact(600, 600, FilterType::Triangle)
+            .blur(8.0)
+            .resize_exact(3000, 3000, FilterType::Triangle);
+
+        let p_sharp = analyze_bytes(&encode_jpeg(&sharp_1280, 85)).unwrap();
+        let p_blur = analyze_bytes(&encode_jpeg(&blurred_3k, 75)).unwrap();
+
+        assert!(
+            p_blur.likely_upscaled,
+            "heavily blurred 3000px cover should be flagged upscaled (eff_side={:?}, hf_ratio={})",
+            p_blur.effective_side,
+            p_blur.hf_ratio
+        );
+        assert!(
+            quality_score(&p_sharp, false) > quality_score(&p_blur, false) + 10.0,
+            "sharp 1280px ({}) must beat blurred 3000px ({}) [eff_blur={:?}]",
+            quality_score(&p_sharp, false),
+            quality_score(&p_blur, false),
+            p_blur.effective_side
         );
     }
 
