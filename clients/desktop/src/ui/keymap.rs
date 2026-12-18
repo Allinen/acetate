@@ -171,6 +171,16 @@ pub const GROUPS: &[(&str, &[Binding])] = &[
         ],
     ),
     (
+        "Duplicate covers (Review)",
+        &[
+            ("Space", "swap the left and right covers in place (A/B flicker)"),
+            ("← / →  or  h / l", "keep the left or right cover (merge the other into it)"),
+            ("n", "not duplicates (dismiss)"),
+            ("u", "skip to the next pair"),
+            ("↑ ↓  or  j k", "next / previous pair"),
+        ],
+    ),
+    (
         "Merging (Ctrl+M on Review, or with two tracks marked)",
         &[
             ("↑ ↓  or  j k", "a row (rows that are the same are passed over)"),

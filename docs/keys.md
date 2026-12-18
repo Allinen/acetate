@@ -164,6 +164,16 @@ take (`artist:`, `cover:`, `go:`…) is in [Commands](commands.md) (the overlay'
 | `c  on the artist` | ambiguous artist: credit the next candidate |
 | `Ctrl+V` | paste an image: a new cover (a change, applied with the rest) |
 
+## Duplicate covers (Review)
+
+| Keys | Does |
+|---|---|
+| `Space` | swap the left and right covers in place (A/B flicker) |
+| `← / →  or  h / l` | keep the left or right cover (merge the other into it) |
+| `n` | not duplicates (dismiss) |
+| `u` | skip to the next pair |
+| `↑ ↓  or  j k` | next / previous pair |
+
 ## Merging (Ctrl+M on Review, or with two tracks marked)
 
 | Keys | Does |

@@ -1,6 +1,6 @@
-//! Duplicate cover review workbench: side-by-side & A/B flicker visual comparison with
+//! Duplicate cover review workbench: side-by-side in-place A/B flicker comparison with
 //! image quality telemetry (upscale detection, JPEG quality/blockiness, bpp, sources,
-//! comments), artist filtering/grouping, and bulk merge/dismiss tools.
+//! comments), artist filtering/grouping, keyboard triage, and bulk merge/dismiss tools.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -224,10 +224,8 @@ pub struct DuplicateCovers {
     busy: bool,
     action_result: Arc<Mutex<Option<Result<ActionDone, String>>>>,
     status: Option<Result<String, String>>,
-    /// True: single-frame A/B flicker compare; false: side-by-side.
-    flicker: bool,
-    /// Which side is currently shown in flicker mode (false = A, true = B).
-    flicker_b: bool,
+    /// Whether the left and right cover slots are swapped (in-place A/B flicker).
+    swapped: bool,
     /// Optional comment override applied on merge.
     comment: String,
     /// Full-resolution original textures for the currently selected pair (left, right).
@@ -349,6 +347,7 @@ impl DuplicateCovers {
                     self.total = (self.total - 1 - auto_resolved as i64).max(self.items.len() as i64);
                     self.selected = self.items.get(pos).or_else(|| self.items.last()).map(|i| i.id);
                     self.comment.clear();
+                    self.swapped = false;
                     self.status = Some(Ok(msg));
                     shell.act(Action::RefreshLibrary);
                     if self.items.len() < 20 && (self.items.len() as i64) < self.total {
@@ -362,6 +361,7 @@ impl DuplicateCovers {
                     self.total = (self.total - 1).max(self.items.len() as i64);
                     self.selected = self.items.get(pos).or_else(|| self.items.last()).map(|i| i.id);
                     self.comment.clear();
+                    self.swapped = false;
                     self.status = Some(Ok(msg));
                     if self.items.len() < 20 && (self.items.len() as i64) < self.total {
                         self.load_more(shell);
@@ -380,6 +380,7 @@ impl DuplicateCovers {
                         self.selected = self.items.first().map(|i| i.id);
                     }
                     self.comment.clear();
+                    self.swapped = false;
                     self.status = Some(Ok(msg));
                     shell.act(Action::RefreshLibrary);
                     if self.items.len() < 20 && (self.items.len() as i64) < self.total {
@@ -395,6 +396,7 @@ impl DuplicateCovers {
                         self.selected = self.items.first().map(|i| i.id);
                     }
                     self.comment.clear();
+                    self.swapped = false;
                     self.status = Some(Ok(msg));
                     if self.items.len() < 20 && (self.items.len() as i64) < self.total {
                         self.load_more(shell);
@@ -494,13 +496,6 @@ impl DuplicateCovers {
                 self.refresh(shell);
             }
             ui.separator();
-            if ui.selectable_label(!self.flicker, "Side-by-side").clicked() {
-                self.flicker = false;
-            }
-            if ui.selectable_label(self.flicker, "A/B Flicker (Space)").clicked() {
-                self.flicker = true;
-            }
-            ui.separator();
             let rec_ids: Vec<Uuid> = self
                 .items
                 .iter()
@@ -561,16 +556,17 @@ impl DuplicateCovers {
             return;
         }
 
-        // Keyboard navigation & marking when no text field has focus.
+        // Keyboard navigation, marking, A/B swap, and merge/dismiss when no text field or popup has focus.
         let ids: Vec<Uuid> = self.items.iter().map(|i| i.id).collect();
         let id_at = |n: usize| ids.get(n).copied();
         let mut cursor = self
             .selected
             .and_then(|sel| ids.iter().position(|id| *id == sel))
             .unwrap_or(0);
-        if !ui.ctx().egui_wants_keyboard_input() {
-            if self.flicker && ui.input(|i| i.key_pressed(Key::Space)) {
-                self.flicker_b = !self.flicker_b;
+        if !ui.ctx().egui_wants_keyboard_input() && !shell.palette_open && !shell.modal_open {
+            let key = |k: Key| ui.ctx().input(|i| i.key_pressed(k) && i.modifiers.is_none());
+            if key(Key::Space) {
+                self.swapped = !self.swapped;
             }
             let before_marked = self.marked.len();
             let keys = self.marked.keys(ui.ctx(), cursor, ids.len(), id_at, !self.marked.is_empty());
@@ -581,6 +577,23 @@ impl DuplicateCovers {
             if moved.moved {
                 self.selected = ids.get(cursor).copied();
                 self.comment.clear();
+                self.swapped = false;
+            } else if let Some(current) = self.selected.and_then(|id| self.items.iter().find(|i| i.id == id)).cloned() {
+                let can = !self.busy && shell.account.can("edit_metadata");
+                if can && (key(Key::ArrowLeft) || key(Key::H)) {
+                    let winner = if self.swapped { &current.b.blob_sha256 } else { &current.a.blob_sha256 };
+                    self.send_merge(shell, current.id, winner);
+                } else if can && (key(Key::ArrowRight) || key(Key::L)) {
+                    let winner = if self.swapped { &current.a.blob_sha256 } else { &current.b.blob_sha256 };
+                    self.send_merge(shell, current.id, winner);
+                } else if can && key(Key::N) {
+                    self.send_dismiss(shell, current.id);
+                } else if !self.busy && self.items.len() > 1 && key(Key::U) {
+                    let next = (cursor + 1) % self.items.len();
+                    self.selected = Some(self.items[next].id);
+                    self.comment.clear();
+                    self.swapped = false;
+                }
             }
         }
 
@@ -699,6 +712,7 @@ impl DuplicateCovers {
                     if !mods.command && !mods.shift {
                         self.selected = Some(item.id);
                         self.comment.clear();
+                        self.swapped = false;
                     } else {
                         self.confirm_bulk_merge = false;
                     }
@@ -751,64 +765,71 @@ impl DuplicateCovers {
                     current.phash_dist, current.dhash_dist, current.color_dist
                 )
             };
-            ui.label(RichText::new(match_note).color(P.muted).small());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(match_note).color(P.muted).small());
+                ui.separator();
+                let swap_label = if self.swapped { "Swap B ↔ A (Space)" } else { "Swap A ↔ B (Space)" };
+                if ui.small_button(swap_label).clicked() {
+                    self.swapped = !self.swapped;
+                }
+                ui.label(RichText::new("←/→ or h/l: keep · n: dismiss · u: skip").color(P.faint).small());
+            });
             ui.add_space(6.0);
 
-            if self.flicker {
-                let side = if self.flicker_b { &current.b } else { &current.a };
-                let orig = if self.flicker_b { self.orig_b.as_ref() } else { self.orig_a.as_ref() };
-                let label = if self.flicker_b {
-                    "Showing Right (B) — Space or click to flip"
-                } else {
-                    "Showing Left (A) — Space or click to flip"
-                };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(label).font(font(13.0, semibold())).color(P.accent));
-                    if ui.small_button("Flip A ↔ B").clicked() {
-                        self.flicker_b = !self.flicker_b;
-                    }
-                });
-                ui.add_space(4.0);
-                let img_side = (detail_w - 24.0).min((detail_h - 230.0).max(320.0)).max(280.0);
-                let (rect, resp) = ui.allocate_exact_size(Vec2::splat(img_side), Sense::click());
-                if !paint_original(ui, orig, rect, 8) {
-                    shell.cover(ui, side.cover(), current.id, rect, 8, 0.2);
-                }
-                if resp.clicked() {
-                    self.flicker_b = !self.flicker_b;
-                }
-                ui.add_space(8.0);
-                ui.columns(2, |cols| {
-                    self.show_meta(&mut cols[0], shell, "Left (A)", &current.a, current.recommended == "a");
-                    self.show_meta(&mut cols[1], shell, "Right (B)", &current.b, current.recommended == "b");
-                });
-            } else {
-                let max_w = (detail_w - 36.0) * 0.5;
-                let max_h = (detail_h - 210.0).max(300.0);
-                let img_side = max_w.min(max_h).max(240.0);
-                ui.columns(2, |cols| {
-                    self.show_card(
-                        &mut cols[0],
-                        shell,
-                        "Left (A)",
-                        &current.a,
-                        self.orig_a.as_ref(),
-                        current.recommended == "a",
-                        img_side,
-                        current.id,
-                    );
-                    self.show_card(
-                        &mut cols[1],
-                        shell,
-                        "Right (B)",
+            let (left_tag, left_info, left_orig, left_rec, left_slot, right_tag, right_info, right_orig, right_rec, right_slot) =
+                if self.swapped {
+                    (
+                        "B",
                         &current.b,
                         self.orig_b.as_ref(),
                         current.recommended == "b",
-                        img_side,
                         Uuid::from_u128(current.id.as_u128().wrapping_add(1)),
-                    );
-                });
-            }
+                        "A",
+                        &current.a,
+                        self.orig_a.as_ref(),
+                        current.recommended == "a",
+                        current.id,
+                    )
+                } else {
+                    (
+                        "A",
+                        &current.a,
+                        self.orig_a.as_ref(),
+                        current.recommended == "a",
+                        current.id,
+                        "B",
+                        &current.b,
+                        self.orig_b.as_ref(),
+                        current.recommended == "b",
+                        Uuid::from_u128(current.id.as_u128().wrapping_add(1)),
+                    )
+                };
+
+            let max_w = (detail_w - 36.0) * 0.5;
+            let max_h = (detail_h - 210.0).max(300.0);
+            let img_side = max_w.min(max_h).max(240.0);
+            ui.columns(2, |cols| {
+                self.show_card(
+                    &mut cols[0],
+                    shell,
+                    &format!("Left ({left_tag})"),
+                    left_info,
+                    left_orig,
+                    left_rec,
+                    img_side,
+                    left_slot,
+                );
+                self.show_card(
+                    &mut cols[1],
+                    shell,
+                    &format!("Right ({right_tag})"),
+                    right_info,
+                    right_orig,
+                    right_rec,
+                    img_side,
+                    right_slot,
+                );
+            });
 
             ui.add_space(12.0);
             ui.horizontal(|ui| {
@@ -822,20 +843,37 @@ impl DuplicateCovers {
             ui.add_space(8.0);
             let can = !self.busy && shell.account.can("edit_metadata");
             ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(can, egui::Button::new("Keep Left (merge right → left)")).clicked() {
-                    self.send_merge(shell, current.id, &current.a.blob_sha256);
+                if ui
+                    .add_enabled(can, egui::Button::new(format!("Keep Left ({left_tag}) [←]")))
+                    .on_hover_text(format!("Merge right → left, keeping cover {left_tag} (← or h)"))
+                    .clicked()
+                {
+                    self.send_merge(shell, current.id, &left_info.blob_sha256);
                 }
-                if ui.add_enabled(can, egui::Button::new("Keep Right (merge left → right)")).clicked() {
-                    self.send_merge(shell, current.id, &current.b.blob_sha256);
+                if ui
+                    .add_enabled(can, egui::Button::new(format!("Keep Right ({right_tag}) [→]")))
+                    .on_hover_text(format!("Merge left → right, keeping cover {right_tag} (→ or l)"))
+                    .clicked()
+                {
+                    self.send_merge(shell, current.id, &right_info.blob_sha256);
                 }
-                if ui.add_enabled(can, egui::Button::new("Not duplicates (dismiss)")).clicked() {
+                if ui
+                    .add_enabled(can, egui::Button::new("Not duplicates [n]"))
+                    .on_hover_text("Dismiss this pair as not duplicates (n)")
+                    .clicked()
+                {
                     self.send_dismiss(shell, current.id);
                 }
-                if ui.add_enabled(!self.busy && self.items.len() > 1, egui::Button::new("Skip")).clicked() {
+                if ui
+                    .add_enabled(!self.busy && self.items.len() > 1, egui::Button::new("Skip [u]"))
+                    .on_hover_text("Move to the next pair without merging (u)")
+                    .clicked()
+                {
                     let pos = self.items.iter().position(|i| i.id == current.id).unwrap_or(0);
                     let next = (pos + 1) % self.items.len();
                     self.selected = Some(self.items[next].id);
                     self.comment.clear();
+                    self.swapped = false;
                 }
             });
         });
