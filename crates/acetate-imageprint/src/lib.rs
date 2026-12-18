@@ -135,7 +135,12 @@ pub fn analyze_bytes(bytes: &[u8]) -> Result<ImagePrint> {
     // substantially below its nominal dimensions (>= 1.45× upscale).
     let upscale_ratio = effective_side.map_or(1.0, |eff| (min_side as f32) / (eff.max(1) as f32));
     let likely_upscaled = min_side >= 800 && upscale_ratio >= 1.45;
-    let has_jpeg_artifacts = blockiness >= 1.22 || jpeg_quality.is_some_and(|q| q < 72);
+    let has_jpeg_artifacts = if mime == "image/jpeg" {
+        let vis = (640.0 / (min_side.max(640) as f32)).sqrt();
+        jpeg_quality.is_some_and(|q| q < 72) || (blockiness - 1.0) * vis >= 0.45
+    } else {
+        blockiness >= 1.22
+    };
 
     Ok(ImagePrint {
         width,
@@ -295,15 +300,20 @@ pub fn quality_score(p: &ImagePrint, has_sources: bool) -> f32 {
     });
     let mut score = (eff_side.min(3000.0) / 100.0).ln_1p() * 25.0;
 
-    // Penalize upscaling proportionally to the upscale factor so a native image beats an
-    // upscaled copy of the same effective resolution, without ranking a high-res upscale
-    // (e.g. 3000px from 1500px) below a tiny 300px thumbnail.
+    // Modest upscale penalty so a native image beats an upscaled copy of the same
+    // effective resolution, without overriding a genuinely higher effective resolution
+    // (which is already reflected in `eff_side`).
     if p.likely_upscaled {
         let ratio = (min_side / eff_side.max(1.0)).max(1.0);
-        score -= (ratio.log2() * 4.5).clamp(3.0, 12.0);
+        score -= (ratio.log2() * 2.0).clamp(1.5, 5.0);
     }
-    if p.blockiness > 1.15 {
-        score -= (p.blockiness - 1.15) * 80.0;
+    if p.blockiness > 1.20 {
+        // 8×8 JPEG blocks occupy a much smaller fraction of the artwork at high
+        // resolutions, and the boundary/interior gradient ratio is naturally inflated
+        // when pixel-to-pixel interior gradients are finer. Weight by relative block
+        // size and cap so normal Q75 high-res masters aren't ranked below thumbnails.
+        let vis = 640.0 / min_side.max(640.0);
+        score -= ((p.blockiness - 1.20) * 20.0 * vis).min(12.0);
     }
 
     // Format & compression quality.
@@ -1023,5 +1033,69 @@ mod tests {
         assert!(p_hi.jpeg_quality.unwrap() > 85);
         assert!(p_lo.has_jpeg_artifacts);
         assert!(quality_score(&p_hi, false) > quality_score(&p_lo, false));
+    }
+
+    #[test]
+    fn high_res_q75_jpeg_with_higher_blockiness_beats_640_thumbnail() {
+        let base = analyze_bytes(&encode_jpeg(&make_pattern(640, 640), 75)).unwrap();
+
+        // Case 1: 3000x3000 Q75 with higher effective resolution (940px) and higher raw
+        // blockiness (1.58) vs 640x640 Q75 (640px, blockiness 1.26).
+        let p_640 = ImagePrint {
+            width: 640,
+            height: 640,
+            size_bytes: 62_394,
+            bpp: 1.22,
+            jpeg_quality: Some(75),
+            chroma_subsampling: Some("4:2:0".into()),
+            hf_ratio: 0.68,
+            effective_side: Some(640),
+            blockiness: 1.26,
+            likely_upscaled: false,
+            has_jpeg_artifacts: false,
+            ..base.clone()
+        };
+        let p_3k_soft = ImagePrint {
+            width: 3000,
+            height: 3000,
+            size_bytes: 645_681,
+            bpp: 0.57,
+            jpeg_quality: Some(75),
+            chroma_subsampling: Some("4:2:0".into()),
+            hf_ratio: 0.53,
+            effective_side: Some(940),
+            blockiness: 1.58,
+            likely_upscaled: true,
+            has_jpeg_artifacts: false,
+            ..base.clone()
+        };
+        assert!(
+            quality_score(&p_3k_soft, false) > quality_score(&p_640, false) + 2.0,
+            "3000px (eff 940, blk 1.58) score {} should beat 640px (blk 1.26) score {} by >2.0",
+            quality_score(&p_3k_soft, false),
+            quality_score(&p_640, false)
+        );
+
+        // Case 2: Sharp 3000x3000 Q75 with very high raw blockiness (1.93) vs clean 640x640 Q75.
+        let p_3k_sharp = ImagePrint {
+            width: 3000,
+            height: 3000,
+            size_bytes: 1_500_000,
+            bpp: 1.34,
+            jpeg_quality: Some(75),
+            chroma_subsampling: Some("4:2:0".into()),
+            hf_ratio: 0.85,
+            effective_side: Some(3000),
+            blockiness: 1.93,
+            likely_upscaled: false,
+            has_jpeg_artifacts: false,
+            ..base
+        };
+        assert!(
+            quality_score(&p_3k_sharp, false) > quality_score(&p_640, false) + 20.0,
+            "sharp 3000px (blk 1.93) score {} should decisively beat 640px score {}",
+            quality_score(&p_3k_sharp, false),
+            quality_score(&p_640, false)
+        );
     }
 }
