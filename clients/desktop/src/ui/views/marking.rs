@@ -371,35 +371,14 @@ impl Marking {
     /// While tracks are marked: how many, and the tools for them (a row). `salt`: the
     /// list's own (pages with several lists).
     pub fn bar(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, len: usize, id_at: impl Fn(usize) -> Option<Key> + Copy, salt: &str) {
-        // It's pulled down from behind what's above when the first track is marked, the
-        // rows below sliding with it, and pulled up again when the marks are cleared.
-        let id = egui::Id::unique(("marking-bar", salt));
-        let t = widgets::glide(ui.ctx(), id, if self.marked.is_empty() { 0.0 } else { 1.0 }, 0.18);
-        if self.marked.is_empty() && t <= 0.0 {
-            return;
-        }
-        if !self.marked.is_empty() {
-            // Esc clears the marks (`keys`), not leaving the page.
-            shell.form_dirty = true;
+        let active = !self.marked.is_empty();
+        if active {
             self.last_count = self.marked.len();
         }
         let tools = self.tools(shell);
-        let full = ui.ctx().data(|d| d.get_temp::<f32>(id.with("height"))).unwrap_or(30.0);
-        let (top, width) = (ui.cursor().min, ui.available_width());
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top - Vec2::new(0.0, (1.0 - t) * full), Vec2::new(width, 1000.0))));
-        inner.set_clip_rect(egui::Rect::from_min_size(top, Vec2::new(width, full * t)).intersect(ui.clip_rect()));
-        // (Going away, it shows what it did, and can't be used.)
-        if self.marked.is_empty() {
-            inner.disable();
-        }
-        self.bar_contents(&mut inner, shell, catalog, len, id_at, salt, tools);
-        let height = inner.min_rect().height();
-        ui.ctx().data_mut(|d| d.insert_temp(id.with("height"), height));
-        // (The gap below it shrinks with it too: the layout's own would be gone at once.)
-        let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
-        ui.allocate_space(Vec2::new(width, height * t));
-        ui.add_space((4.0 + gap) * t);
-        ui.spacing_mut().item_spacing.y = gap;
+        sliding_bar(ui, shell, salt, active, |ui, shell| {
+            self.bar_contents(ui, shell, catalog, len, id_at, salt, tools);
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -421,7 +400,7 @@ impl Marking {
                 self.open_bulk();
             }
             if !tools {
-                ui.label(RichText::new("the box, x or Ctrl+click (un)marks · Shift+↑/↓ or Shift+click a range · Ctrl+A all shown · Esc clear").color(P.faint).small());
+                ui.label(RichText::new(HINT).color(P.faint).small());
                 return;
             }
             // Put them all in a grouping (a collective, an era…), in one go.
@@ -461,7 +440,7 @@ impl Marking {
                 let marked = self.ordered(len, id_at);
                 self.merge = Some(super::merge::MergeView::new(marked[0], marked[1]).in_popup());
             }
-            ui.label(RichText::new("the box, x or Ctrl+click (un)marks · Shift+↑/↓ or Shift+click a range · Ctrl+A all shown · Esc clear").color(P.faint).small());
+            ui.label(RichText::new(HINT).color(P.faint).small());
         });
     }
 
@@ -508,6 +487,39 @@ fn show_editor(editor: &mut crate::ui::edit::editor::TrackEditor, ui: &mut egui:
     } else {
         editor.show(ui, shell, catalog, tracks, album)
     }
+}
+
+/// Keybind hint shown at the end of a marking bar.
+pub const HINT: &str = "the box, x or Ctrl+click (un)marks · Shift+↑/↓ or Shift+click a range · Ctrl+A all shown · Esc clear";
+
+/// A marking bar row that glides down when `active` becomes true and glides back up when
+/// cleared. Sets `shell.form_dirty` while active so Esc clears marks instead of leaving the page.
+pub fn sliding_bar(ui: &mut egui::Ui, shell: &mut Shell, salt: &str, active: bool, contents: impl FnOnce(&mut egui::Ui, &mut Shell)) {
+    let id = egui::Id::unique(("marking-bar", salt));
+    let t = widgets::glide(ui.ctx(), id, if active { 1.0 } else { 0.0 }, 0.18);
+    if !active && t <= 0.0 {
+        return;
+    }
+    if active {
+        // Esc clears the marks (`keys`), not leaving the page.
+        shell.form_dirty = true;
+    }
+    let full = ui.ctx().data(|d| d.get_temp::<f32>(id.with("height"))).unwrap_or(30.0);
+    let (top, width) = (ui.cursor().min, ui.available_width());
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top - Vec2::new(0.0, (1.0 - t) * full), Vec2::new(width, 1000.0))));
+    inner.set_clip_rect(egui::Rect::from_min_size(top, Vec2::new(width, full * t)).intersect(ui.clip_rect()));
+    // (Going away, it shows what it did, and can't be used.)
+    if !active {
+        inner.disable();
+    }
+    contents(&mut inner, shell);
+    let height = inner.min_rect().height();
+    ui.ctx().data_mut(|d| d.insert_temp(id.with("height"), height));
+    // (The gap below it shrinks with it too: the layout's own would be gone at once.)
+    let gap = std::mem::take(&mut ui.spacing_mut().item_spacing.y);
+    ui.allocate_space(Vec2::new(width, height * t));
+    ui.add_space((4.0 + gap) * t);
+    ui.spacing_mut().item_spacing.y = gap;
 }
 
 /// The mark's box in front of a row (18×18): ticked when marked.

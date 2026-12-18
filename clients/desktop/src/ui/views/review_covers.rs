@@ -11,14 +11,14 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::marking::paint_box;
+use super::marking::{self, paint_box};
 use crate::catalog::model::{Cover, CoverKey};
 use crate::catalog::query::{Key as QueryKey, Query};
 use crate::details::Source;
 use crate::ui::covers::Original;
 use crate::ui::selection::Selection;
-use crate::ui::theme::{font, semibold, PALETTE as P};
-use crate::ui::{Action, Page, Shell};
+use crate::ui::theme::{font, medium, semibold, PALETTE as P};
+use crate::ui::{widgets, Action, Page, Shell};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CoverOwnerSummary {
@@ -174,7 +174,15 @@ struct PageLoad {
 }
 
 const PAGE_SIZE: usize = 200;
+const MAX_PAGE_SIZE: usize = 500;
+const ROW: f32 = 56.0;
 const FILTER_DEBOUNCE: Duration = Duration::from_millis(250);
+
+enum ListRow {
+    Header { artist: String, start: usize, count: usize },
+    Pair(usize),
+    LoadMore(usize),
+}
 
 fn encode_query_value(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -215,9 +223,13 @@ pub struct DuplicateCovers {
     applied_filter: String,
     applied_sort_artist: bool,
     pending_filter: Option<(String, Instant)>,
-    refetch_needed: bool,
+    refetch_needed: Option<usize>,
     selected: Option<Uuid>,
+    scroll_to_selected: bool,
     marked: Selection<Uuid>,
+    last_bar_summary: String,
+    last_bar_rec: usize,
+    last_bar_all: usize,
     confirm_bulk_merge: bool,
     loading: bool,
     loaded: Arc<Mutex<Option<PageLoad>>>,
@@ -257,24 +269,25 @@ impl DuplicateCovers {
     }
 
     pub fn refresh(&mut self, shell: &Shell) {
-        self.fetch_page(shell, 0, false);
+        self.fetch_page(shell, 0, PAGE_SIZE, false);
     }
 
     fn load_more(&mut self, shell: &Shell) {
         let offset = self.items.len();
-        self.fetch_page(shell, offset, true);
+        self.fetch_page(shell, offset, PAGE_SIZE, true);
     }
 
-    fn fetch_page(&mut self, shell: &Shell, offset: usize, append: bool) {
+    fn fetch_page(&mut self, shell: &Shell, offset: usize, limit: usize, append: bool) {
         if self.loading {
             if !append {
-                self.refetch_needed = true;
+                self.refetch_needed = Some(limit);
             }
             return;
         }
         self.loading = true;
-        self.refetch_needed = false;
-        let mut path = format!("/api/covers/duplicates?limit={PAGE_SIZE}&offset={offset}");
+        self.refetch_needed = None;
+        let limit = limit.clamp(1, MAX_PAGE_SIZE);
+        let mut path = format!("/api/covers/duplicates?limit={limit}&offset={offset}");
         if let Some(kind) = self.filter_kind {
             path.push_str(&format!("&match_kind={kind}"));
         }
@@ -320,6 +333,7 @@ impl DuplicateCovers {
                         }
                     } else {
                         self.items = page.items;
+                        self.marked.retain(|id| self.items.iter().any(|i| i.id == *id));
                     }
                     if !self.selected.is_some_and(|id| self.items.iter().any(|i| i.id == id)) {
                         self.selected = self.items.first().map(|i| i.id);
@@ -329,9 +343,8 @@ impl DuplicateCovers {
                     self.status = Some(Err(err));
                 }
             }
-            if self.refetch_needed {
-                self.refetch_needed = false;
-                self.fetch_page(shell, 0, false);
+            if let Some(limit) = self.refetch_needed.take() {
+                self.fetch_page(shell, 0, limit, false);
             }
         }
         let action = self.action_result.lock().unwrap().take();
@@ -368,6 +381,7 @@ impl DuplicateCovers {
                     }
                 }
                 Ok(ActionDone::BulkMerged { ids, losers, auto_resolved, msg }) => {
+                    let prev_len = self.items.len();
                     let removed: HashSet<Uuid> = ids.into_iter().collect();
                     let removed_count = removed.len();
                     self.items.retain(|i| {
@@ -383,11 +397,12 @@ impl DuplicateCovers {
                     self.swapped = false;
                     self.status = Some(Ok(msg));
                     shell.act(Action::RefreshLibrary);
-                    if self.items.len() < 20 && (self.items.len() as i64) < self.total {
-                        self.load_more(shell);
-                    }
+                    // Refill from offset 0 so newly surfaced recommended pairs are immediately
+                    // available for bulk merging and `total` reflects the exact server count.
+                    self.fetch_page(shell, 0, prev_len.clamp(PAGE_SIZE, MAX_PAGE_SIZE), false);
                 }
                 Ok(ActionDone::BulkDismissed { ids, count, msg }) => {
+                    let prev_len = self.items.len();
                     let removed: HashSet<Uuid> = ids.into_iter().collect();
                     self.items.retain(|i| !removed.contains(&i.id));
                     self.marked.retain(|id| !removed.contains(id));
@@ -398,9 +413,7 @@ impl DuplicateCovers {
                     self.comment.clear();
                     self.swapped = false;
                     self.status = Some(Ok(msg));
-                    if self.items.len() < 20 && (self.items.len() as i64) < self.total {
-                        self.load_more(shell);
-                    }
+                    self.fetch_page(shell, 0, prev_len.clamp(PAGE_SIZE, MAX_PAGE_SIZE), false);
                 }
                 Err(err) => {
                     self.status = Some(Err(err));
@@ -448,7 +461,7 @@ impl DuplicateCovers {
             self.selected = None;
             self.marked.clear();
             self.confirm_bulk_merge = false;
-            self.fetch_page(shell, 0, false);
+            self.fetch_page(shell, 0, PAGE_SIZE, false);
         }
     }
 
@@ -576,6 +589,7 @@ impl DuplicateCovers {
             let moved = self.marked.move_cursor(ui.ctx(), &mut cursor, ids.len(), 10, id_at);
             if moved.moved {
                 self.selected = ids.get(cursor).copied();
+                self.scroll_to_selected = true;
                 self.comment.clear();
                 self.swapped = false;
             } else if let Some(current) = self.selected.and_then(|id| self.items.iter().find(|i| i.id == id)).cloned() {
@@ -591,146 +605,218 @@ impl DuplicateCovers {
                 } else if !self.busy && self.items.len() > 1 && key(Key::U) {
                     let next = (cursor + 1) % self.items.len();
                     self.selected = Some(self.items[next].id);
+                    self.scroll_to_selected = true;
                     self.comment.clear();
                     self.swapped = false;
                 }
             }
         }
 
-        // Bulk action bar when one or more pairs are marked.
-        if !self.marked.is_empty() {
-            self.show_bulk_bar(ui, shell);
-            ui.add_space(6.0);
-        }
+        // Bulk action bar (glides down/up like Review's marking bar).
+        self.show_bulk_bar(ui, shell);
 
         let rest = ui.available_rect_before_wrap();
-        let list_w = 300.0f32.min(rest.width() * 0.26);
+        let list_w = 320.0f32.min(rest.width() * 0.28);
         let list_rect = egui::Rect::from_min_size(rest.min, Vec2::new(list_w, rest.height()));
         let detail_rect = egui::Rect::from_min_max(egui::pos2(list_rect.right() + 16.0, rest.top()), rest.max);
 
-        let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
-        egui::ScrollArea::vertical().id_salt("dup-covers-list").show(&mut list_ui, |ui| {
-            let mut last_artist: Option<String> = None;
-            for (idx, item) in self.items.iter().enumerate() {
-                if *group_by_artist {
-                    let artist = item.primary_artist();
-                    if last_artist.as_deref() != Some(artist) {
-                        if last_artist.is_some() {
-                            ui.add_space(6.0);
-                        }
-                        let group_ids: Vec<Uuid> = self.items[idx..]
-                            .iter()
-                            .take_while(|x| x.primary_artist() == artist)
-                            .map(|x| x.id)
-                            .collect();
-                        let group_count = group_ids.len();
-                        let all_marked = group_ids.iter().all(|id| self.marked.contains(id));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(artist).font(font(12.5, semibold())).color(P.text));
-                            ui.label(RichText::new(format!("({group_count})")).color(P.muted).small());
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn_label = if all_marked { "Unselect" } else { "Select" };
-                                if ui.small_button(btn_label).clicked() {
-                                    if all_marked {
-                                        let set: HashSet<Uuid> = group_ids.into_iter().collect();
-                                        self.marked.retain(|id| !set.contains(id));
-                                    } else {
-                                        let mut merged: HashSet<Uuid> = self.marked.iter().copied().collect();
-                                        merged.extend(group_ids);
-                                        self.marked.set(merged);
-                                    }
-                                    self.confirm_bulk_merge = false;
-                                }
-                            });
-                        });
-                        ui.add_space(2.0);
-                        last_artist = Some(artist.to_string());
-                    }
+        let mut rows: Vec<ListRow> = Vec::with_capacity(self.items.len() + 1);
+        if *group_by_artist {
+            let mut idx = 0;
+            while idx < self.items.len() {
+                let artist = self.items[idx].primary_artist().to_string();
+                let start = idx;
+                while idx < self.items.len() && self.items[idx].primary_artist() == artist {
+                    idx += 1;
                 }
-
-                let is_sel = self.selected == Some(item.id);
-                let is_marked = self.marked.contains(&item.id);
-                let fill = if is_sel {
-                    P.surface
-                } else if is_marked {
-                    P.surface.gamma_multiply(0.55)
-                } else {
-                    egui::Color32::TRANSPARENT
-                };
-                let mut box_clicked = false;
-                let resp = egui::Frame::NONE
-                    .fill(fill)
-                    .corner_radius(6)
-                    .inner_margin(egui::Margin::same(6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (box_rect, box_resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
-                            paint_box(ui.painter(), item.id, box_rect, is_marked, box_resp.hovered());
-                            if box_resp.clicked() {
-                                box_clicked = true;
-                            }
-                            let (ra, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                            shell.cover(ui, item.a.cover(), item.id, ra, 4, 0.0);
-                            let (rb, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                            shell.cover(ui, item.b.cover(), Uuid::from_u128(item.id.as_u128().wrapping_add(1)), rb, 4, 0.0);
-                            ui.vertical(|ui| {
-                                let title = format!("{}×{} vs {}×{}", item.a.width, item.a.height, item.b.width, item.b.height);
-                                ui.label(RichText::new(title).font(font(12.5, semibold())));
-                                if !*group_by_artist && !item.artists.is_empty() {
-                                    ui.label(RichText::new(item.artist_summary()).color(P.muted).small());
-                                }
-                                let mut tags = Vec::new();
-                                if item.match_kind == "variant" {
-                                    tags.push("Variant");
-                                } else {
-                                    tags.push("Duplicate");
-                                }
-                                if item.same_owner {
-                                    tags.push("Same owner");
-                                }
-                                if item.recommended == "tie" {
-                                    tags.push("Tie");
-                                }
-                                ui.label(RichText::new(tags.join(" · ")).color(P.faint).small());
-                            });
-                        });
-                    })
-                    .response
-                    .interact(Sense::click());
-
-                if box_clicked {
-                    let mods = ui.input(|i| i.modifiers);
-                    if mods.shift {
-                        self.marked.range_to(cursor, idx, id_at);
-                    } else {
-                        self.marked.toggle(idx, id_at);
-                    }
-                    self.confirm_bulk_merge = false;
-                } else if resp.clicked() {
-                    let mods = ui.input(|i| i.modifiers);
-                    self.marked.click(idx, cursor, mods, id_at);
-                    if !mods.command && !mods.shift {
-                        self.selected = Some(item.id);
-                        self.comment.clear();
-                        self.swapped = false;
-                    } else {
-                        self.confirm_bulk_merge = false;
-                    }
+                rows.push(ListRow::Header { artist, start, count: idx - start });
+                for n in start..idx {
+                    rows.push(ListRow::Pair(n));
                 }
             }
-            if (self.items.len() as i64) < self.total {
-                ui.add_space(8.0);
-                let remaining = (self.total - self.items.len() as i64).max(0) as usize;
-                let btn = if self.loading {
-                    "Loading more…".to_string()
-                } else {
-                    format!("Load more ({} remaining)", crate::ui::thousands(remaining))
-                };
-                if ui.add_enabled(!self.loading, egui::Button::new(btn).small()).clicked() {
-                    self.load_more(shell);
-                }
+        } else {
+            for idx in 0..self.items.len() {
+                rows.push(ListRow::Pair(idx));
             }
+        }
+        if (self.items.len() as i64) < self.total {
+            let remaining = (self.total - self.items.len() as i64).max(0) as usize;
+            rows.push(ListRow::LoadMore(remaining));
+        }
+
+        let selected_row = self.selected.and_then(|sel| {
+            rows.iter()
+                .position(|r| matches!(r, ListRow::Pair(idx) if self.items[*idx].id == sel))
         });
+        let mut area = egui::ScrollArea::vertical().id_salt("dup-covers-list").auto_shrink([false, false]);
+        if self.scroll_to_selected {
+            self.scroll_to_selected = false;
+            if let Some(row) = selected_row {
+                area = area.vertical_scroll_offset((row as f32 * ROW - list_rect.height() / 2.0).max(0.0));
+            }
+        }
+
+        let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
+        let (mut boxed, mut clicked, mut toggle_group, mut want_load_more) = (None, None, None, false);
+        list_ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            area.show_rows(ui, ROW, rows.len(), |ui, range| {
+                for r in range {
+                    match &rows[r] {
+                        ListRow::Header { artist, start, count } => {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
+                            let painter = ui.painter();
+                            let text = format!("{artist}  ·  {count}");
+                            let btn_w = 66.0;
+                            widgets::text_in(
+                                painter,
+                                egui::Rect::from_min_size(
+                                    rect.min + Vec2::new(6.0, 28.0),
+                                    Vec2::new((rect.width() - btn_w - 16.0).max(40.0), 16.0),
+                                ),
+                                &text,
+                                font(11.5, semibold()),
+                                P.faint,
+                            );
+                            let all_marked = self.items[*start..*start + *count]
+                                .iter()
+                                .all(|x| self.marked.contains(&x.id));
+                            let btn_rect = egui::Rect::from_min_size(
+                                egui::pos2(rect.right() - btn_w - 6.0, rect.top() + 24.0),
+                                Vec2::new(btn_w, 22.0),
+                            );
+                            let mut btn_ui = ui.new_child(egui::UiBuilder::new().max_rect(btn_rect));
+                            let btn_label = if all_marked { "Unselect" } else { "Select" };
+                            if btn_ui.small_button(btn_label).clicked() {
+                                toggle_group = Some((*start, *count, all_marked));
+                            }
+                        }
+                        ListRow::Pair(idx) => {
+                            let idx = *idx;
+                            let item = &self.items[idx];
+                            let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::click());
+                            let painter = ui.painter();
+                            if Some(r) == selected_row {
+                                painter.rect_filled(rect, 8, P.surface_hi);
+                            } else if response.hovered() {
+                                painter.rect_filled(rect, 8, P.surface);
+                            }
+                            let mark = egui::Rect::from_min_size(rect.min + Vec2::new(8.0, (ROW - 18.0) / 2.0), Vec2::splat(18.0));
+                            let on_box = |pos: Option<egui::Pos2>| pos.is_some_and(|p| mark.expand(4.0).contains(p));
+                            paint_box(painter, item.id, mark, self.marked.contains(&item.id), on_box(response.hover_pos()));
+
+                            let thumb_y = rect.top() + (ROW - 38.0) / 2.0;
+                            let ra = egui::Rect::from_min_size(egui::pos2(mark.right() + 8.0, thumb_y), Vec2::splat(38.0));
+                            shell.cover(ui, item.a.cover(), item.id, ra, 4, 0.0);
+                            let rb = egui::Rect::from_min_size(egui::pos2(ra.right() + 4.0, thumb_y), Vec2::splat(38.0));
+                            shell.cover(ui, item.b.cover(), Uuid::from_u128(item.id.as_u128().wrapping_add(1)), rb, 4, 0.0);
+
+                            let text_left = rb.right() + 8.0;
+                            let text_w = (rect.right() - text_left - 8.0).max(20.0);
+                            let title = format!("{}×{} vs {}×{}", item.a.width, item.a.height, item.b.width, item.b.height);
+                            widgets::text_in(
+                                ui.painter(),
+                                egui::Rect::from_min_size(egui::pos2(text_left, rect.top() + 6.0), Vec2::new(text_w, 16.0)),
+                                &title,
+                                font(12.5, semibold()),
+                                P.text,
+                            );
+                            let mut tags = Vec::new();
+                            if item.match_kind == "variant" {
+                                tags.push("Variant");
+                            } else {
+                                tags.push("Duplicate");
+                            }
+                            if item.same_owner {
+                                tags.push("Same owner");
+                            }
+                            if item.recommended == "tie" {
+                                tags.push("Tie");
+                            }
+                            let tags_str = tags.join(" · ");
+                            if !*group_by_artist && !item.artists.is_empty() {
+                                widgets::text_in(
+                                    ui.painter(),
+                                    egui::Rect::from_min_size(egui::pos2(text_left, rect.top() + 23.0), Vec2::new(text_w, 15.0)),
+                                    &item.artist_summary(),
+                                    font(11.5, medium()),
+                                    P.muted,
+                                );
+                                widgets::text_in(
+                                    ui.painter(),
+                                    egui::Rect::from_min_size(egui::pos2(text_left, rect.top() + 38.0), Vec2::new(text_w, 14.0)),
+                                    &tags_str,
+                                    font(11.0, medium()),
+                                    P.faint,
+                                );
+                            } else {
+                                widgets::text_in(
+                                    ui.painter(),
+                                    egui::Rect::from_min_size(egui::pos2(text_left, rect.top() + 26.0), Vec2::new(text_w, 15.0)),
+                                    &tags_str,
+                                    font(11.5, medium()),
+                                    P.faint,
+                                );
+                            }
+
+                            if response.clicked() {
+                                if on_box(response.interact_pointer_pos()) {
+                                    boxed = Some(idx);
+                                } else {
+                                    clicked = Some(idx);
+                                }
+                            }
+                        }
+                        ListRow::LoadMore(remaining) => {
+                            let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
+                            let btn = if self.loading {
+                                "Loading more…".to_string()
+                            } else {
+                                format!("Load more ({} remaining)", crate::ui::thousands(*remaining))
+                            };
+                            let mut btn_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(8.0, 14.0))));
+                            if btn_ui.add_enabled(!self.loading, egui::Button::new(btn).small()).clicked() {
+                                want_load_more = true;
+                            }
+                        }
+                    }
+                }
+            });
+        });
+
+        let mods = ui.input(|i| i.modifiers);
+        if let Some((start, count, all_marked)) = toggle_group {
+            let group_ids: Vec<Uuid> = self.items[start..start + count].iter().map(|x| x.id).collect();
+            if all_marked {
+                let set: HashSet<Uuid> = group_ids.into_iter().collect();
+                self.marked.retain(|id| !set.contains(id));
+            } else {
+                let mut merged: HashSet<Uuid> = self.marked.iter().copied().collect();
+                merged.extend(group_ids);
+                self.marked.set(merged);
+            }
+            self.confirm_bulk_merge = false;
+        } else if let Some(idx) = boxed {
+            if mods.shift {
+                self.marked.range_to(cursor, idx, id_at);
+            } else {
+                self.marked.toggle(idx, id_at);
+            }
+            self.confirm_bulk_merge = false;
+        } else if let Some(idx) = clicked {
+            self.marked.click(idx, cursor, mods, id_at);
+            if !mods.command && !mods.shift {
+                self.selected = self.items.get(idx).map(|i| i.id);
+                self.scroll_to_selected = false;
+                self.comment.clear();
+                self.swapped = false;
+            } else {
+                self.confirm_bulk_merge = false;
+            }
+        }
+        if want_load_more {
+            self.load_more(shell);
+        }
 
         let Some(current) = self.selected.and_then(|id| self.items.iter().find(|i| i.id == id)).cloned() else {
             return;
@@ -879,67 +965,74 @@ impl DuplicateCovers {
         });
     }
 
-    fn show_bulk_bar(&mut self, ui: &mut egui::Ui, shell: &Shell) {
-        let marked_items: Vec<&DuplicateCoverItem> = self.items.iter().filter(|i| self.marked.contains(&i.id)).collect();
-        let total_marked = marked_items.len();
+    fn show_bulk_bar(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
+        let active = !self.marked.is_empty();
+        let marked_items: Vec<&DuplicateCoverItem> = if active {
+            self.items.iter().filter(|i| self.marked.contains(&i.id)).collect()
+        } else {
+            Vec::new()
+        };
         let recommended: Vec<(Uuid, String)> = marked_items
             .iter()
             .filter_map(|i| i.recommended_winner_sha().map(|sha| (i.id, sha.to_string())))
             .collect();
-        let ties = total_marked - recommended.len();
-        let variants = marked_items.iter().filter(|i| i.match_kind == "variant").count();
         let all_ids: Vec<Uuid> = marked_items.iter().map(|i| i.id).collect();
+        if active {
+            let total_marked = marked_items.len();
+            let ties = total_marked - recommended.len();
+            let variants = marked_items.iter().filter(|i| i.match_kind == "variant").count();
+            let mut summary = format!("{} marked · {} recommended", crate::ui::thousands(total_marked), recommended.len());
+            if ties > 0 {
+                summary.push_str(&format!(" · {ties} tie(s) skipped"));
+            }
+            if variants > 0 {
+                summary.push_str(&format!(" · {variants} variant(s)"));
+            }
+            self.last_bar_summary = summary;
+            self.last_bar_rec = recommended.len();
+            self.last_bar_all = all_ids.len();
+        }
         let can = !self.busy && shell.account.can("edit_metadata");
+        let summary = self.last_bar_summary.clone();
+        let rec_count = self.last_bar_rec;
+        let all_count = self.last_bar_all;
 
-        egui::Frame::NONE
-            .fill(P.surface)
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let mut summary = format!("{} marked", crate::ui::thousands(total_marked));
-                    summary.push_str(&format!(" · {} recommended", recommended.len()));
-                    if ties > 0 {
-                        summary.push_str(&format!(" · {ties} tie(s) skipped"));
+        marking::sliding_bar(ui, shell, "dup-covers", active, |ui, shell| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&summary).font(font(13.0, semibold())).color(P.accent));
+                if self.confirm_bulk_merge {
+                    let prompt = format!("Merge {rec_count} pair(s) keeping recommended cover?");
+                    ui.label(RichText::new(prompt).color(P.text).small());
+                    if ui.add_enabled(can && !recommended.is_empty(), egui::Button::new("Confirm merge")).clicked() {
+                        self.send_bulk_merge(shell, recommended);
                     }
-                    if variants > 0 {
-                        summary.push_str(&format!(" · {variants} variant(s)"));
+                    if ui.add_enabled(!self.busy, egui::Button::new("Cancel")).clicked() {
+                        self.confirm_bulk_merge = false;
                     }
-                    ui.label(RichText::new(summary).font(font(12.5, semibold())));
-                    ui.separator();
-
-                    if self.confirm_bulk_merge {
-                        let prompt = format!("Merge {} pair(s) keeping recommended cover?", recommended.len());
-                        ui.label(RichText::new(prompt).color(P.accent).small());
-                        if ui.add_enabled(can && !recommended.is_empty(), egui::Button::new("Confirm merge").small()).clicked() {
-                            self.send_bulk_merge(shell, recommended);
-                        }
-                        if ui.add_enabled(!self.busy, egui::Button::new("Cancel").small()).clicked() {
-                            self.confirm_bulk_merge = false;
-                        }
-                    } else {
-                        if ui
-                            .add_enabled(
-                                can && !recommended.is_empty(),
-                                egui::Button::new(format!("Merge recommended ({})", recommended.len())).small(),
-                            )
-                            .clicked()
-                        {
-                            self.confirm_bulk_merge = true;
-                        }
-                        if ui
-                            .add_enabled(can && !all_ids.is_empty(), egui::Button::new(format!("Dismiss ({})", all_ids.len())).small())
-                            .clicked()
-                        {
-                            self.send_bulk_dismiss(shell, all_ids);
-                        }
-                        if ui.add_enabled(!self.busy, egui::Button::new("Clear").small()).clicked() {
-                            self.marked.clear();
-                            self.confirm_bulk_merge = false;
-                        }
+                } else {
+                    if ui
+                        .add_enabled(
+                            can && !recommended.is_empty(),
+                            egui::Button::new(format!("Merge recommended ({rec_count})")),
+                        )
+                        .clicked()
+                    {
+                        self.confirm_bulk_merge = true;
                     }
-                });
+                    if ui
+                        .add_enabled(can && !all_ids.is_empty(), egui::Button::new(format!("Dismiss ({all_count})")))
+                        .clicked()
+                    {
+                        self.send_bulk_dismiss(shell, all_ids);
+                    }
+                    if ui.add_enabled(!self.busy, egui::Button::new("Clear")).clicked() {
+                        self.marked.clear();
+                        self.confirm_bulk_merge = false;
+                    }
+                    ui.label(RichText::new(marking::HINT).color(P.faint).small());
+                }
             });
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
