@@ -7,14 +7,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use acetate_imageprint::{ImageMatch, ImagePrint, analyze_bytes, compare};
+use acetate_imageprint::{FastKey, ImageMatch, ImagePrint, analyze_bytes, compare};
 
 use crate::db;
 
 use super::{Context, Finding};
 
 fn sweep_workers() -> usize {
-    std::thread::available_parallelism().map(|p| p.get()).unwrap_or(2).clamp(2, 4)
+    std::thread::available_parallelism().map(|p| p.get()).unwrap_or(2).clamp(2, 8)
 }
 
 pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
@@ -31,48 +31,50 @@ pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
 
     if !unprinted.is_empty() {
         ctx.progress.step("analyzing cover images", unprinted.len() as u64);
-        let mut resolved = Vec::with_capacity(unprinted.len());
-        for (sha, _volume) in unprinted {
-            let path = ctx.store.path_for(&sha).await;
-            resolved.push((sha, path));
-        }
         let workers = sweep_workers();
-        let progress = ctx.progress.clone();
-        let items = Arc::new(resolved);
-
-        let computed: Vec<(String, Result<ImagePrint, String>)> = tokio::task::spawn_blocking(move || {
-            let next_idx = AtomicUsize::new(0);
-            let parts: Vec<Vec<(String, Result<ImagePrint, String>)>> = std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(workers);
-                for _ in 0..workers {
-                    let next_idx = &next_idx;
-                    let items = &items;
-                    let progress = &progress;
-                    handles.push(scope.spawn(move || {
-                        let mut out = Vec::new();
-                        loop {
-                            let i = next_idx.fetch_add(1, Relaxed);
-                            if i >= items.len() {
-                                break;
-                            }
-                            let (sha, path) = &items[i];
-                            let res = std::fs::read(path)
-                                .map_err(|e| format!("read failed: {e}"))
-                                .and_then(|bytes| analyze_bytes(&bytes).map_err(|e| format!("{e:#}")));
-                            out.push((sha.clone(), res));
-                            progress.inc();
-                        }
-                        out
-                    }));
-                }
-                handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
-            });
-            parts.into_iter().flatten().collect()
-        })
-        .await?;
-
         let mut err_count = 0usize;
-        {
+
+        // Process and persist in chunks of 500 so progress is saved incrementally and memory stays bounded.
+        for chunk in unprinted.chunks(500) {
+            let mut resolved = Vec::with_capacity(chunk.len());
+            for (sha, _volume) in chunk {
+                let path = ctx.store.path_for(sha).await;
+                resolved.push((sha.clone(), path));
+            }
+            let progress = ctx.progress.clone();
+            let items = Arc::new(resolved);
+
+            let computed: Vec<(String, Result<ImagePrint, String>)> = tokio::task::spawn_blocking(move || {
+                let next_idx = AtomicUsize::new(0);
+                let parts: Vec<Vec<(String, Result<ImagePrint, String>)>> = std::thread::scope(|scope| {
+                    let mut handles = Vec::with_capacity(workers);
+                    for _ in 0..workers {
+                        let next_idx = &next_idx;
+                        let items = &items;
+                        let progress = &progress;
+                        handles.push(scope.spawn(move || {
+                            let mut out = Vec::new();
+                            loop {
+                                let i = next_idx.fetch_add(1, Relaxed);
+                                if i >= items.len() {
+                                    break;
+                                }
+                                let (sha, path) = &items[i];
+                                let res = std::fs::read(path)
+                                    .map_err(|e| format!("read failed: {e}"))
+                                    .and_then(|bytes| analyze_bytes(&bytes).map_err(|e| format!("{e:#}")));
+                                out.push((sha.clone(), res));
+                                progress.inc();
+                            }
+                            out
+                        }));
+                    }
+                    handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+                });
+                parts.into_iter().flatten().collect()
+            })
+            .await?;
+
             let mut tx = db::begin(&ctx.pool, None).await?;
             let system = db::as_system(&mut tx).await?;
             for (sha, res) in computed {
@@ -114,6 +116,7 @@ pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
     ctx.progress.step("comparing cover prints", n as u64);
     let workers = sweep_workers();
     let progress = ctx.progress.clone();
+    let fast_keys: Arc<Vec<FastKey>> = Arc::new(prints.iter().map(|(_, p)| FastKey::from_print(p)).collect());
     let prints_arc = Arc::new(prints);
     let existing_arc = Arc::new(existing);
 
@@ -123,24 +126,27 @@ pub(super) async fn check(ctx: &Context) -> anyhow::Result<Vec<Finding>> {
             let mut handles = Vec::with_capacity(workers);
             for _ in 0..workers {
                 let next_idx = &next_idx;
+                let keys = &fast_keys;
                 let prints = &prints_arc;
                 let existing = &existing_arc;
                 let progress = &progress;
                 handles.push(scope.spawn(move || {
                     let mut out = Vec::new();
                     loop {
-                        let start = next_idx.fetch_add(32, Relaxed);
+                        let start = next_idx.fetch_add(64, Relaxed);
                         if start >= n {
                             break;
                         }
-                        let end = (start + 32).min(n);
+                        let end = (start + 64).min(n);
                         for i in start..end {
-                            let (sha_a, pa) = &prints[i];
+                            let ka = keys[i];
                             for j in (i + 1)..n {
-                                let (sha_b, pb) = &prints[j];
-                                if let Some(m) = compare(pa, pb) {
-                                    // prints are sorted by blob_sha256, so sha_a < sha_b.
-                                    if !existing.contains(&(sha_a.clone(), sha_b.clone())) {
+                                if ka.is_candidate(keys[j]) {
+                                    let (sha_a, pa) = &prints[i];
+                                    let (sha_b, pb) = &prints[j];
+                                    if let Some(m) = compare(pa, pb)
+                                        && !existing.contains(&(sha_a.clone(), sha_b.clone()))
+                                    {
                                         out.push((sha_a.clone(), sha_b.clone(), m));
                                     }
                                 }
