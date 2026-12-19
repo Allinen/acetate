@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO cover_duplicates (\n            blob_a, blob_b, match_kind, phash_dist, dhash_dist, color_dist,\n            ssim, p02_ssim, mae, mean_chroma, p98_chroma\n        )\n        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)\n        ON CONFLICT (blob_a, blob_b) DO NOTHING\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int2",
+        "Int2",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e19f30908d0434795c748eaaccfbfb230cb35b012216af6abf580ca5b0d59083"
+}

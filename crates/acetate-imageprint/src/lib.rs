@@ -69,6 +69,9 @@ pub struct ImageMatch {
     pub phash_dist: u8,
     pub dhash_dist: u8,
     pub color_dist: f32,
+    /// Full 128×128 pixel comparison metrics when computed via [`compare_images`].
+    #[serde(default)]
+    pub pixel_metrics: Option<PixelMetrics>,
 }
 
 /// Computes perceptual hashes and quality telemetry from raw image bytes.
@@ -223,12 +226,47 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<DynamicImage> {
 }
 
 /// High-resolution visual comparison result computed from properly downsampled 128×128 RGB frames.
-struct PixelMetrics {
-    ssim: f32,
-    p02_ssim: f32,
-    mae: f32,
-    mean_chroma: f32,
-    p98_chroma: f32,
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PixelMetrics {
+    pub ssim: f32,
+    pub p02_ssim: f32,
+    pub mae: f32,
+    pub mean_chroma: f32,
+    pub p98_chroma: f32,
+}
+
+/// Returns true when 128×128 pixel comparison metrics indicate two covers are practically
+/// indistinguishable (e.g. re-encoded, resized, or metadata-stripped copies of the same
+/// artwork) with no meaningful visual difference.
+///
+/// Intentionally separate from [`quality_score`]: this answers whether two images are
+/// visually identical, not which one scores higher.
+pub fn is_practically_identical(m: &PixelMetrics) -> bool {
+    m.ssim >= 0.985 && m.p02_ssim >= 0.95 && m.mae <= 2.5 && m.mean_chroma <= 3.0 && m.p98_chroma <= 10.0
+}
+
+fn format_rank(mime: &str) -> u8 {
+    match mime {
+        "image/png" => 2,
+        "image/webp" => 1,
+        _ => 0,
+    }
+}
+
+/// Picks the preferred cover to keep when two covers are practically identical.
+///
+/// Orders by higher pixel count (resolution), then lossless/better format
+/// (`PNG > WebP > JPEG/other`), then lower file size, then higher existing usage count.
+/// Returns `Ordering::Greater` if `a` wins, `Ordering::Less` if `b` wins, or
+/// `Ordering::Equal` when the caller should fall back to a deterministic tiebreaker.
+pub fn pick_identical_winner(a: &ImagePrint, a_uses: u64, b: &ImagePrint, b_uses: u64) -> std::cmp::Ordering {
+    let pixels_a = (a.width as u64) * (a.height as u64);
+    let pixels_b = (b.width as u64) * (b.height as u64);
+    pixels_a
+        .cmp(&pixels_b)
+        .then_with(|| format_rank(&a.mime).cmp(&format_rank(&b.mime)))
+        .then_with(|| b.size_bytes.cmp(&a.size_bytes))
+        .then_with(|| a_uses.cmp(&b_uses))
 }
 
 fn compute_128x128_metrics(a: &image::RgbImage, b: &image::RgbImage) -> PixelMetrics {
@@ -351,6 +389,7 @@ pub fn compare_images(img_a: &DynamicImage, img_b: &DynamicImage) -> Option<Imag
             phash_dist,
             dhash_dist,
             color_dist,
+            pixel_metrics: Some(m),
         });
     }
 
@@ -378,6 +417,7 @@ pub fn compare(a: &ImagePrint, b: &ImagePrint) -> Option<ImageMatch> {
                     phash_dist,
                     dhash_dist,
                     color_dist,
+                    pixel_metrics: None,
                 });
             }
         }
@@ -396,6 +436,7 @@ pub fn compare(a: &ImagePrint, b: &ImagePrint) -> Option<ImageMatch> {
                 phash_dist,
                 dhash_dist,
                 color_dist,
+                pixel_metrics: None,
             });
         }
         if color_dist <= 32.0 {
@@ -404,6 +445,7 @@ pub fn compare(a: &ImagePrint, b: &ImagePrint) -> Option<ImageMatch> {
                 phash_dist,
                 dhash_dist,
                 color_dist,
+                pixel_metrics: None,
             });
         }
     }
@@ -429,6 +471,7 @@ pub fn compare(a: &ImagePrint, b: &ImagePrint) -> Option<ImageMatch> {
             phash_dist: best_crop,
             dhash_dist,
             color_dist,
+            pixel_metrics: None,
         });
     }
 
@@ -1485,5 +1528,69 @@ mod tests {
             compare_images(&orig, &DynamicImage::ImageRgb8(retinted)).is_none(),
             "strongly re-tinted cover must not be flagged as a duplicate or variant"
         );
+    }
+
+    #[test]
+    fn identical_helpers_separate_visual_match_and_tiebreak() {
+        let exact = PixelMetrics {
+            ssim: 0.995,
+            p02_ssim: 0.98,
+            mae: 0.8,
+            mean_chroma: 0.9,
+            p98_chroma: 3.0,
+        };
+        assert!(is_practically_identical(&exact));
+
+        // Still within compare_images loose duplicate gate, but NOT practically identical.
+        let slightly_different = PixelMetrics {
+            ssim: 0.96,
+            p02_ssim: 0.88,
+            mae: 5.0,
+            mean_chroma: 6.0,
+            p98_chroma: 18.0,
+        };
+        assert!(!is_practically_identical(&slightly_different));
+
+        // Subtle localized change caught by p02_ssim.
+        let badge = PixelMetrics { p02_ssim: 0.92, ..exact };
+        assert!(!is_practically_identical(&badge));
+
+        let print = |w: u32, h: u32, mime: &str, size_bytes: u64| ImagePrint {
+            width: w,
+            height: h,
+            size_bytes,
+            mime: mime.to_string(),
+            phash: 0,
+            dhash: 0,
+            crop_phash: None,
+            color_sig: vec![],
+            bpp: 1.0,
+            jpeg_quality: None,
+            chroma_subsampling: None,
+            hf_ratio: 1.0,
+            effective_side: Some(w.min(h)),
+            blockiness: 1.0,
+            likely_upscaled: false,
+            has_jpeg_artifacts: false,
+        };
+
+        // Higher resolution wins regardless of format or size.
+        let hi_jpg = print(1500, 1500, "image/jpeg", 400_000);
+        let lo_png = print(1000, 1000, "image/png", 1_200_000);
+        assert_eq!(pick_identical_winner(&hi_jpg, 1, &lo_png, 5), std::cmp::Ordering::Greater);
+
+        // Same resolution: lossless PNG beats smaller JPEG.
+        let eq_png = print(1000, 1000, "image/png", 1_200_000);
+        let eq_jpg = print(1000, 1000, "image/jpeg", 200_000);
+        assert_eq!(pick_identical_winner(&eq_png, 1, &eq_jpg, 5), std::cmp::Ordering::Greater);
+
+        // Same resolution and format: smaller file size wins.
+        let small_jpg = print(1000, 1000, "image/jpeg", 180_000);
+        let big_jpg = print(1000, 1000, "image/jpeg", 250_000);
+        assert_eq!(pick_identical_winner(&small_jpg, 1, &big_jpg, 5), std::cmp::Ordering::Greater);
+
+        // Same resolution, format, and size: more existing uses wins.
+        assert_eq!(pick_identical_winner(&small_jpg, 3, &small_jpg, 1), std::cmp::Ordering::Greater);
+        assert_eq!(pick_identical_winner(&small_jpg, 2, &small_jpg, 2), std::cmp::Ordering::Equal);
     }
 }

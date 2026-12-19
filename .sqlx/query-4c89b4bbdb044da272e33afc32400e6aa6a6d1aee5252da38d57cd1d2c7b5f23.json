@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at,\n                   COUNT(*) OVER () AS \"total!\"\n            FROM cover_duplicates cd\n            WHERE cd.resolved_at IS NULL\n              AND ($1::text IS NULL OR cd.match_kind = $1)\n              AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))\n              AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))\n              AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))\n            ORDER BY\n                cd.match_kind = 'visual_duplicate' DESC,\n                cd.phash_dist ASC,\n                cd.created_at DESC,\n                cd.id ASC\n            LIMIT $5 OFFSET $6\n            ",
+  "query": "\n            SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist,\n                   cd.ssim, cd.p02_ssim, cd.mae, cd.mean_chroma, cd.p98_chroma, cd.created_at,\n                   COUNT(*) OVER () AS \"total!\"\n            FROM cover_duplicates cd\n            WHERE cd.resolved_at IS NULL\n              AND ($1::text IS NULL OR cd.match_kind = $1)\n              AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))\n              AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))\n              AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))\n            ORDER BY\n                cd.match_kind = 'visual_duplicate' DESC,\n                cd.phash_dist ASC,\n                cd.created_at DESC,\n                cd.id ASC\n            LIMIT $5 OFFSET $6\n            ",
   "describe": {
     "columns": [
       {
@@ -82,6 +82,61 @@
       },
       {
         "ordinal": 7,
+        "name": "ssim",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "ssim"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "p02_ssim",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "p02_ssim"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "mae",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "mae"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "mean_chroma",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "mean_chroma"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "p98_chroma",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "p98_chroma"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -92,7 +147,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 13,
         "name": "total!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -116,9 +171,14 @@
       false,
       false,
       false,
+      true,
+      true,
+      true,
+      true,
+      true,
       false,
       null
     ]
   },
-  "hash": "75b8e1c3e10a8356b501cf9f8b9d8b4de11764f220570f9f393b0da7749505ff"
+  "hash": "4c89b4bbdb044da272e33afc32400e6aa6a6d1aee5252da38d57cd1d2c7b5f23"
 }

@@ -23,17 +23,25 @@ pub(super) async fn check_with_summary(ctx: &Context) -> anyhow::Result<(Vec<Fin
     let mut findings = Vec::new();
     let mut err_count = 0usize;
 
-    // 1. Load candidate pairs sharing the same track or album, minus pairs already recorded.
+    // 1. Load candidate pairs sharing the same track or album, minus pairs already recorded,
+    //    plus existing open pairs that are missing persisted 128×128 pixel metrics.
     ctx.progress.step("finding shared-owner covers", 1);
     let (candidate_pairs, unprinted_set) = {
         let mut tx = db::begin(&ctx.pool, None).await?;
         let system = db::as_system(&mut tx).await?;
         let shared = db::cover_duplicates::same_owner_pairs(&mut tx).await?;
         let existing = db::cover_duplicates::existing_pairs(&mut tx).await?;
+        let missing_metrics = db::cover_duplicates::open_pairs_missing_metrics(&mut tx).await?;
         let unprinted = db::cover_duplicates::unprinted_live_blobs(&mut tx).await?;
         system.end(&mut tx).await?;
 
-        let candidates: Vec<(String, String)> = shared.into_iter().filter(|p| !existing.contains(p)).collect();
+        let mut candidates: Vec<(String, String)> = shared.into_iter().filter(|p| !existing.contains(p)).collect();
+        let mut seen: BTreeSet<(String, String)> = candidates.iter().cloned().collect();
+        for pair in missing_metrics {
+            if seen.insert(pair.clone()) {
+                candidates.push(pair);
+            }
+        }
         let needed: BTreeSet<String> = candidates
             .iter()
             .flat_map(|(a, b)| [a.clone(), b.clone()])
@@ -185,12 +193,15 @@ pub(super) async fn check_with_summary(ctx: &Context) -> anyhow::Result<(Vec<Fin
     }
 
     let mut inserted = 0usize;
+    let mut backfilled = 0usize;
     if !matches.is_empty() {
         let mut tx = db::begin(&ctx.pool, None).await?;
         let system = db::as_system(&mut tx).await?;
         for (sha_a, sha_b, m) in &matches {
             if db::cover_duplicates::record_duplicate(&mut tx, sha_a, sha_b, m).await? {
                 inserted += 1;
+            } else if db::cover_duplicates::update_pixel_metrics(&mut tx, sha_a, sha_b, m).await? {
+                backfilled += 1;
             }
         }
         system.end(&mut tx).await?;
@@ -203,13 +214,17 @@ pub(super) async fn check_with_summary(ctx: &Context) -> anyhow::Result<(Vec<Fin
         )));
     }
 
-    let summary = match (inserted, err_count) {
-        (0, 0) => None,
-        (0, e) => Some(format!("no new pairs ({e} unreadable)")),
-        (1, 0) => Some("1 new pair".to_string()),
-        (n, 0) => Some(format!("{n} new pairs")),
-        (1, e) => Some(format!("1 new pair ({e} unreadable)")),
-        (n, e) => Some(format!("{n} new pairs ({e} unreadable)")),
+    let summary = match (inserted, backfilled, err_count) {
+        (0, 0, 0) => None,
+        (0, 0, e) => Some(format!("no new pairs ({e} unreadable)")),
+        (0, b, 0) => Some(format!("backfilled {b} pair(s)")),
+        (0, b, e) => Some(format!("backfilled {b} pair(s) ({e} unreadable)")),
+        (1, 0, 0) => Some("1 new pair".to_string()),
+        (n, 0, 0) => Some(format!("{n} new pairs")),
+        (n, b, 0) => Some(format!("{n} new pairs, backfilled {b}")),
+        (1, 0, e) => Some(format!("1 new pair ({e} unreadable)")),
+        (n, 0, e) => Some(format!("{n} new pairs ({e} unreadable)")),
+        (n, b, e) => Some(format!("{n} new pairs, backfilled {b} ({e} unreadable)")),
     };
 
     Ok((findings, summary))

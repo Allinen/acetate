@@ -92,12 +92,15 @@ impl CoverBlobInfo {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DuplicateCoverItem {
     pub id: Uuid,
-    pub match_kind: String,
     pub phash_dist: i16,
     pub dhash_dist: i16,
     pub color_dist: f32,
     pub same_owner: bool,
     pub recommended: String,
+    #[serde(default)]
+    pub identical: bool,
+    #[serde(default)]
+    pub identical_winner: Option<String>,
     #[serde(default)]
     pub artists: Vec<CoverArtistSummary>,
     pub a: CoverBlobInfo,
@@ -122,6 +125,17 @@ impl DuplicateCoverItem {
         match self.recommended.as_str() {
             "a" => Some(&self.a.blob_sha256),
             "b" => Some(&self.b.blob_sha256),
+            _ => None,
+        }
+    }
+
+    fn identical_winner_sha(&self) -> Option<&str> {
+        if !self.identical {
+            return None;
+        }
+        match self.identical_winner.as_deref() {
+            Some("a") => Some(&self.a.blob_sha256),
+            Some("b") => Some(&self.b.blob_sha256),
             _ => None,
         }
     }
@@ -215,11 +229,16 @@ fn parse_filter_params(filter: &str) -> (Option<String>, Option<String>) {
     (artist, q)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfirmMerge {
+    Recommended,
+    Identical,
+}
+
 #[derive(Default)]
 pub struct DuplicateCovers {
     items: Vec<DuplicateCoverItem>,
     total: i64,
-    filter_kind: Option<&'static str>,
     applied_filter: String,
     applied_sort_artist: bool,
     pending_filter: Option<(String, Instant)>,
@@ -229,8 +248,9 @@ pub struct DuplicateCovers {
     marked: Selection<Uuid>,
     last_bar_summary: String,
     last_bar_rec: usize,
+    last_bar_identical: usize,
     last_bar_all: usize,
-    confirm_bulk_merge: bool,
+    confirm_bulk_merge: Option<ConfirmMerge>,
     loading: bool,
     loaded: Arc<Mutex<Option<PageLoad>>>,
     busy: bool,
@@ -288,9 +308,6 @@ impl DuplicateCovers {
         self.refetch_needed = None;
         let limit = limit.clamp(1, MAX_PAGE_SIZE);
         let mut path = format!("/api/covers/duplicates?limit={limit}&offset={offset}");
-        if let Some(kind) = self.filter_kind {
-            path.push_str(&format!("&match_kind={kind}"));
-        }
         let (artist, q) = parse_filter_params(&self.applied_filter);
         if let Some(artist) = artist {
             path.push_str(&format!("&artist={}", encode_query_value(&artist)));
@@ -350,7 +367,7 @@ impl DuplicateCovers {
         let action = self.action_result.lock().unwrap().take();
         if let Some(res) = action {
             self.busy = false;
-            self.confirm_bulk_merge = false;
+            self.confirm_bulk_merge = None;
             match res {
                 Ok(ActionDone::Merged { id, loser_sha256, auto_resolved, msg }) => {
                     let pos = self.items.iter().position(|i| i.id == id).unwrap_or(0);
@@ -460,7 +477,7 @@ impl DuplicateCovers {
             self.items.clear();
             self.selected = None;
             self.marked.clear();
-            self.confirm_bulk_merge = false;
+            self.confirm_bulk_merge = None;
             self.fetch_page(shell, 0, PAGE_SIZE, false);
         }
     }
@@ -474,62 +491,43 @@ impl DuplicateCovers {
                 self.refresh(shell);
             }
             ui.separator();
-            let mut filter_changed = false;
-            if ui.selectable_label(self.filter_kind.is_none(), "All").clicked() && self.filter_kind.is_some() {
-                self.filter_kind = None;
-                filter_changed = true;
-            }
-            if ui.selectable_label(self.filter_kind == Some("visual_duplicate"), "Duplicates").clicked()
-                && self.filter_kind != Some("visual_duplicate")
-            {
-                self.filter_kind = Some("visual_duplicate");
-                filter_changed = true;
-            }
-            if ui.selectable_label(self.filter_kind == Some("variant"), "Variants").clicked()
-                && self.filter_kind != Some("variant")
-            {
-                self.filter_kind = Some("variant");
-                filter_changed = true;
-            }
-            if filter_changed {
-                self.items.clear();
-                self.selected = None;
-                self.marked.clear();
-                self.confirm_bulk_merge = false;
-                self.refresh(shell);
-            }
-            ui.separator();
             if ui.selectable_label(*group_by_artist, "Group by artist").clicked() {
                 *group_by_artist = !*group_by_artist;
                 self.applied_sort_artist = *group_by_artist;
                 self.items.clear();
                 self.selected = None;
                 self.marked.clear();
-                self.confirm_bulk_merge = false;
+                self.confirm_bulk_merge = None;
                 self.refresh(shell);
             }
             ui.separator();
             let rec_ids: Vec<Uuid> = self
                 .items
                 .iter()
-                .filter(|i| {
-                    i.recommended_winner_sha().is_some()
-                        && (self.filter_kind == Some("variant") || i.match_kind == "visual_duplicate")
-                })
+                .filter(|i| i.recommended_winner_sha().is_some())
                 .map(|i| i.id)
                 .collect();
-            let rec_tip = if self.filter_kind == Some("variant") {
-                "Mark all loaded variant pairs with a recommended winner"
-            } else {
-                "Mark all loaded visual duplicate pairs with a recommended winner"
-            };
             if ui
                 .add_enabled(!self.busy && !rec_ids.is_empty(), egui::Button::new(format!("Select recommended ({})", rec_ids.len())).small())
-                .on_hover_text(rec_tip)
+                .on_hover_text("Mark all loaded duplicate pairs with a recommended winner")
                 .clicked()
             {
                 self.marked.set(rec_ids);
-                self.confirm_bulk_merge = false;
+                self.confirm_bulk_merge = None;
+            }
+            let id_ids: Vec<Uuid> = self
+                .items
+                .iter()
+                .filter(|i| i.identical_winner_sha().is_some())
+                .map(|i| i.id)
+                .collect();
+            if ui
+                .add_enabled(!self.busy && !id_ids.is_empty(), egui::Button::new(format!("Select identical ({})", id_ids.len())).small())
+                .on_hover_text("Mark all loaded pairs that are visually identical (128×128 pixel match)")
+                .clicked()
+            {
+                self.marked.set(id_ids);
+                self.confirm_bulk_merge = None;
             }
             if self.total > 0 {
                 ui.add_space(6.0);
@@ -584,7 +582,7 @@ impl DuplicateCovers {
             let before_marked = self.marked.len();
             let keys = self.marked.keys(ui.ctx(), cursor, ids.len(), id_at, !self.marked.is_empty());
             if keys.cleared || self.marked.len() != before_marked {
-                self.confirm_bulk_merge = false;
+                self.confirm_bulk_merge = None;
             }
             let moved = self.marked.move_cursor(ui.ctx(), &mut cursor, ids.len(), 10, id_at);
             if moved.moved {
@@ -721,12 +719,7 @@ impl DuplicateCovers {
                                 font(12.5, semibold()),
                                 P.text,
                             );
-                            let mut tags = Vec::new();
-                            if item.match_kind == "variant" {
-                                tags.push("Variant");
-                            } else {
-                                tags.push("Duplicate");
-                            }
+                            let mut tags = vec![if item.identical { "Identical" } else { "Duplicate" }];
                             if item.same_owner {
                                 tags.push("Same owner");
                             }
@@ -795,14 +788,14 @@ impl DuplicateCovers {
                 merged.extend(group_ids);
                 self.marked.set(merged);
             }
-            self.confirm_bulk_merge = false;
+            self.confirm_bulk_merge = None;
         } else if let Some(idx) = boxed {
             if mods.shift {
                 self.marked.range_to(cursor, idx, id_at);
             } else {
                 self.marked.toggle(idx, id_at);
             }
-            self.confirm_bulk_merge = false;
+            self.confirm_bulk_merge = None;
         } else if let Some(idx) = clicked {
             self.marked.click(idx, cursor, mods, id_at);
             if !mods.command && !mods.shift {
@@ -811,7 +804,7 @@ impl DuplicateCovers {
                 self.comment.clear();
                 self.swapped = false;
             } else {
-                self.confirm_bulk_merge = false;
+                self.confirm_bulk_merge = None;
             }
         }
         if want_load_more {
@@ -840,17 +833,10 @@ impl DuplicateCovers {
 
         let mut detail_ui = ui.new_child(egui::UiBuilder::new().max_rect(detail_rect));
         egui::ScrollArea::vertical().id_salt("dup-covers-detail").show(&mut detail_ui, |ui| {
-            let match_note = if current.match_kind == "variant" {
-                format!(
-                    "Cropped / altered variant (pHash {}, dHash {}, color Δ {:.1})",
-                    current.phash_dist, current.dhash_dist, current.color_dist
-                )
-            } else {
-                format!(
-                    "Visual duplicate (pHash {}, dHash {}, color Δ {:.1})",
-                    current.phash_dist, current.dhash_dist, current.color_dist
-                )
-            };
+            let match_note = format!(
+                "Visual duplicate (pHash {}, dHash {}, color Δ {:.1})",
+                current.phash_dist, current.dhash_dist, current.color_dist
+            );
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(match_note).color(P.muted).small());
                 ui.separator();
@@ -976,38 +962,52 @@ impl DuplicateCovers {
             .iter()
             .filter_map(|i| i.recommended_winner_sha().map(|sha| (i.id, sha.to_string())))
             .collect();
+        let identical_pairs: Vec<(Uuid, String)> = marked_items
+            .iter()
+            .filter_map(|i| i.identical_winner_sha().map(|sha| (i.id, sha.to_string())))
+            .collect();
         let all_ids: Vec<Uuid> = marked_items.iter().map(|i| i.id).collect();
         if active {
             let total_marked = marked_items.len();
             let ties = total_marked - recommended.len();
-            let variants = marked_items.iter().filter(|i| i.match_kind == "variant").count();
             let mut summary = format!("{} marked · {} recommended", crate::ui::thousands(total_marked), recommended.len());
-            if ties > 0 {
-                summary.push_str(&format!(" · {ties} tie(s) skipped"));
+            if !identical_pairs.is_empty() {
+                summary.push_str(&format!(" · {} identical", identical_pairs.len()));
             }
-            if variants > 0 {
-                summary.push_str(&format!(" · {variants} variant(s)"));
+            if ties > 0 {
+                summary.push_str(&format!(" · {ties} tie(s)"));
             }
             self.last_bar_summary = summary;
             self.last_bar_rec = recommended.len();
+            self.last_bar_identical = identical_pairs.len();
             self.last_bar_all = all_ids.len();
         }
         let can = !self.busy && shell.account.can("edit_metadata");
         let summary = self.last_bar_summary.clone();
         let rec_count = self.last_bar_rec;
+        let id_count = self.last_bar_identical;
         let all_count = self.last_bar_all;
 
         marking::sliding_bar(ui, shell, "dup-covers", active, |ui, shell| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&summary).font(font(13.0, semibold())).color(P.accent));
-                if self.confirm_bulk_merge {
-                    let prompt = format!("Merge {rec_count} pair(s) keeping recommended cover?");
+                if let Some(kind) = self.confirm_bulk_merge {
+                    let (prompt, pairs) = match kind {
+                        ConfirmMerge::Recommended => (
+                            format!("Merge {rec_count} pair(s) keeping recommended cover?"),
+                            recommended,
+                        ),
+                        ConfirmMerge::Identical => (
+                            format!("Merge {id_count} identical pair(s) (higher res, lossless, smaller file)?"),
+                            identical_pairs,
+                        ),
+                    };
                     ui.label(RichText::new(prompt).color(P.text).small());
-                    if ui.add_enabled(can && !recommended.is_empty(), egui::Button::new("Confirm merge")).clicked() {
-                        self.send_bulk_merge(shell, recommended);
+                    if ui.add_enabled(can && !pairs.is_empty(), egui::Button::new("Confirm merge")).clicked() {
+                        self.send_bulk_merge(shell, pairs);
                     }
                     if ui.add_enabled(!self.busy, egui::Button::new("Cancel")).clicked() {
-                        self.confirm_bulk_merge = false;
+                        self.confirm_bulk_merge = None;
                     }
                 } else {
                     if ui
@@ -1017,7 +1017,17 @@ impl DuplicateCovers {
                         )
                         .clicked()
                     {
-                        self.confirm_bulk_merge = true;
+                        self.confirm_bulk_merge = Some(ConfirmMerge::Recommended);
+                    }
+                    if ui
+                        .add_enabled(
+                            can && !identical_pairs.is_empty(),
+                            egui::Button::new(format!("Merge identical ({id_count})")),
+                        )
+                        .on_hover_text("Keep higher resolution, then lossless format, then smaller file size")
+                        .clicked()
+                    {
+                        self.confirm_bulk_merge = Some(ConfirmMerge::Identical);
                     }
                     if ui
                         .add_enabled(can && !all_ids.is_empty(), egui::Button::new(format!("Dismiss ({all_count})")))
@@ -1027,7 +1037,7 @@ impl DuplicateCovers {
                     }
                     if ui.add_enabled(!self.busy, egui::Button::new("Clear")).clicked() {
                         self.marked.clear();
-                        self.confirm_bulk_merge = false;
+                        self.confirm_bulk_merge = None;
                     }
                     ui.label(RichText::new(marking::HINT).color(P.faint).small());
                 }
@@ -1186,7 +1196,7 @@ impl DuplicateCovers {
 
     fn send_bulk_merge(&mut self, shell: &Shell, pairs: Vec<(Uuid, String)>) {
         self.busy = true;
-        self.confirm_bulk_merge = false;
+        self.confirm_bulk_merge = None;
         self.status = None;
         let (api, out, ctx) = (shell.api.clone(), self.action_result.clone(), shell.ctx.clone());
         shell.runtime.spawn(async move {
@@ -1260,7 +1270,7 @@ impl DuplicateCovers {
 
     fn send_bulk_dismiss(&mut self, shell: &Shell, ids: Vec<Uuid>) {
         self.busy = true;
-        self.confirm_bulk_merge = false;
+        self.confirm_bulk_merge = None;
         self.status = None;
         let (api, out, ctx) = (shell.api.clone(), self.action_result.clone(), shell.ctx.clone());
         shell.runtime.spawn(async move {

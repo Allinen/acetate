@@ -2,7 +2,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use acetate_imageprint::{ImageMatch, ImagePrint, quality_score};
+use acetate_imageprint::{
+    ImageMatch, ImagePrint, PixelMetrics, is_practically_identical, pick_identical_winner, quality_score,
+};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
@@ -120,6 +122,14 @@ pub async fn existing_pairs(conn: &mut PgConnection) -> sqlx::Result<HashSet<(St
     Ok(rows.into_iter().map(|r| (r.blob_a, r.blob_b)).collect())
 }
 
+/// Open `(blob_a, blob_b)` pairs recorded before 128×128 pixel metrics were persisted.
+pub async fn open_pairs_missing_metrics(conn: &mut PgConnection) -> sqlx::Result<Vec<(String, String)>> {
+    let rows = sqlx::query!("SELECT blob_a, blob_b FROM cover_duplicates WHERE resolved_at IS NULL AND ssim IS NULL")
+        .fetch_all(conn)
+        .await?;
+    Ok(rows.into_iter().map(|r| (r.blob_a, r.blob_b)).collect())
+}
+
 /// Records a newly detected duplicate cover pair. Returns true if a new row was inserted.
 pub async fn record_duplicate(
     conn: &mut PgConnection,
@@ -128,10 +138,14 @@ pub async fn record_duplicate(
     m: &ImageMatch,
 ) -> sqlx::Result<bool> {
     let (blob_a, blob_b) = if sha_a < sha_b { (sha_a, sha_b) } else { (sha_b, sha_a) };
+    let pm = m.pixel_metrics;
     let res = sqlx::query!(
         r#"
-        INSERT INTO cover_duplicates (blob_a, blob_b, match_kind, phash_dist, dhash_dist, color_dist)
-        VALUES ($1, $2, $3, $4, $5, $6)
+        INSERT INTO cover_duplicates (
+            blob_a, blob_b, match_kind, phash_dist, dhash_dist, color_dist,
+            ssim, p02_ssim, mae, mean_chroma, p98_chroma
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
         ON CONFLICT (blob_a, blob_b) DO NOTHING
         "#,
         blob_a,
@@ -140,6 +154,41 @@ pub async fn record_duplicate(
         m.phash_dist as i16,
         m.dhash_dist as i16,
         m.color_dist,
+        pm.map(|p| p.ssim),
+        pm.map(|p| p.p02_ssim),
+        pm.map(|p| p.mae),
+        pm.map(|p| p.mean_chroma),
+        pm.map(|p| p.p98_chroma),
+    )
+    .execute(conn)
+    .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+/// Backfills 128×128 pixel metrics on an existing duplicate cover pair.
+pub async fn update_pixel_metrics(
+    conn: &mut PgConnection,
+    sha_a: &str,
+    sha_b: &str,
+    m: &ImageMatch,
+) -> sqlx::Result<bool> {
+    let Some(pm) = m.pixel_metrics else {
+        return Ok(false);
+    };
+    let (blob_a, blob_b) = if sha_a < sha_b { (sha_a, sha_b) } else { (sha_b, sha_a) };
+    let res = sqlx::query!(
+        r#"
+        UPDATE cover_duplicates
+        SET ssim = $3, p02_ssim = $4, mae = $5, mean_chroma = $6, p98_chroma = $7
+        WHERE blob_a = $1 AND blob_b = $2 AND ssim IS NULL
+        "#,
+        blob_a,
+        blob_b,
+        pm.ssim,
+        pm.p02_ssim,
+        pm.mae,
+        pm.mean_chroma,
+        pm.p98_chroma,
     )
     .execute(conn)
     .await?;
@@ -189,9 +238,18 @@ pub struct DuplicateCoverItem {
     pub phash_dist: i16,
     pub dhash_dist: i16,
     pub color_dist: f32,
+    pub ssim: Option<f32>,
+    pub p02_ssim: Option<f32>,
+    pub mae: Option<f32>,
+    pub mean_chroma: Option<f32>,
+    pub p98_chroma: Option<f32>,
     pub same_owner: bool,
     /// `"a"`, `"b"`, or `"tie"`.
     pub recommended: String,
+    /// True when persisted 128×128 pixel metrics satisfy [`is_practically_identical`].
+    pub identical: bool,
+    /// `"a"` or `"b"` when `identical` is true, chosen by [`pick_identical_winner`].
+    pub identical_winner: Option<String>,
     pub created_at: DateTime<Utc>,
     pub artists: Vec<CoverArtistSummary>,
     pub a: CoverBlobInfo,
@@ -233,6 +291,11 @@ struct OpenPairRow {
     phash_dist: i16,
     dhash_dist: i16,
     color_dist: f32,
+    ssim: Option<f32>,
+    p02_ssim: Option<f32>,
+    mae: Option<f32>,
+    mean_chroma: Option<f32>,
+    p98_chroma: Option<f32>,
     created_at: DateTime<Utc>,
     total: i64,
 }
@@ -376,7 +439,8 @@ pub async fn list_open(
             OpenPairRow,
             r#"
             WITH open_pairs AS (
-                SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at
+                SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist,
+                       cd.ssim, cd.p02_ssim, cd.mae, cd.mean_chroma, cd.p98_chroma, cd.created_at
                 FROM cover_duplicates cd
                 WHERE cd.resolved_at IS NULL
                   AND ($1::text IS NULL OR cd.match_kind = $1)
@@ -417,7 +481,8 @@ pub async fn list_open(
                 FROM blob_credits
                 ORDER BY blob_sha256, non_primary ASC, position ASC, lower_name ASC
             )
-            SELECT op.id, op.blob_a, op.blob_b, op.match_kind, op.phash_dist, op.dhash_dist, op.color_dist, op.created_at,
+            SELECT op.id, op.blob_a, op.blob_b, op.match_kind, op.phash_dist, op.dhash_dist, op.color_dist,
+                   op.ssim, op.p02_ssim, op.mae, op.mean_chroma, op.p98_chroma, op.created_at,
                    COUNT(*) OVER () AS "total!"
             FROM open_pairs op
             LEFT JOIN blob_primary_artist ba ON ba.blob_sha256 = op.blob_a
@@ -449,7 +514,8 @@ pub async fn list_open(
         sqlx::query_as!(
             OpenPairRow,
             r#"
-            SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist, cd.created_at,
+            SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist,
+                   cd.ssim, cd.p02_ssim, cd.mae, cd.mean_chroma, cd.p98_chroma, cd.created_at,
                    COUNT(*) OVER () AS "total!"
             FROM cover_duplicates cd
             WHERE cd.resolved_at IS NULL
@@ -712,6 +778,24 @@ pub async fn list_open(
         )
         .to_string();
 
+        let identical = match (pair.ssim, pair.p02_ssim, pair.mae, pair.mean_chroma, pair.p98_chroma) {
+            (Some(ssim), Some(p02_ssim), Some(mae), Some(mean_chroma), Some(p98_chroma)) => {
+                is_practically_identical(&PixelMetrics { ssim, p02_ssim, mae, mean_chroma, p98_chroma })
+            }
+            _ => false,
+        };
+        let identical_winner = if identical {
+            let a_uses = agg_a.map_or(0, |a| (a.track_count + a.album_count) as u64);
+            let b_uses = agg_b.map_or(0, |b| (b.track_count + b.album_count) as u64);
+            let side = match pick_identical_winner(pa, a_uses, pb, b_uses) {
+                std::cmp::Ordering::Less => "b",
+                std::cmp::Ordering::Greater | std::cmp::Ordering::Equal => "a",
+            };
+            Some(side.to_string())
+        } else {
+            None
+        };
+
         let mut pair_artists = Vec::new();
         for agg in [agg_a, agg_b].into_iter().flatten() {
             for ar in &agg.artists {
@@ -727,8 +811,15 @@ pub async fn list_open(
             phash_dist: pair.phash_dist,
             dhash_dist: pair.dhash_dist,
             color_dist: pair.color_dist,
+            ssim: pair.ssim,
+            p02_ssim: pair.p02_ssim,
+            mae: pair.mae,
+            mean_chroma: pair.mean_chroma,
+            p98_chroma: pair.p98_chroma,
             same_owner,
             recommended,
+            identical,
+            identical_winner,
             created_at: pair.created_at,
             artists: pair_artists,
             a: build_info(&pair.blob_a, pa, agg_a),
@@ -1180,7 +1271,13 @@ mod tests {
         upsert_print(&mut tx, &s3, &make_print(1200, 300_000, false)).await?;
         upsert_print(&mut tx, &s4, &make_print(500, 50_000, false)).await?;
 
-        let m = ImageMatch { kind: MatchKind::VisualDuplicate, phash_dist: 1, dhash_dist: 1, color_dist: 0.5 };
+        let m = ImageMatch {
+            kind: MatchKind::VisualDuplicate,
+            phash_dist: 1,
+            dhash_dist: 1,
+            color_dist: 0.5,
+            pixel_metrics: None,
+        };
         record_duplicate(&mut tx, &s1, &s2, &m).await?;
         record_duplicate(&mut tx, &s3, &s4, &m).await?;
         tx.commit().await?;
@@ -1262,7 +1359,13 @@ mod tests {
         upsert_print(&mut tx, &s4, &make_print(1000, 200_000, false)).await?;
         upsert_print(&mut tx, &s5, &make_print(400, 30_000, false)).await?;
 
-        let m = ImageMatch { kind: MatchKind::VisualDuplicate, phash_dist: 1, dhash_dist: 1, color_dist: 0.5 };
+        let m = ImageMatch {
+            kind: MatchKind::VisualDuplicate,
+            phash_dist: 1,
+            dhash_dist: 1,
+            color_dist: 0.5,
+            pixel_metrics: None,
+        };
         record_duplicate(&mut tx, &s1, &s2, &m).await?;
         record_duplicate(&mut tx, &s2, &s5, &m).await?;
         record_duplicate(&mut tx, &s3, &s4, &m).await?;

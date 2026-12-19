@@ -1,0 +1,184 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH open_pairs AS (\n                SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist,\n                       cd.ssim, cd.p02_ssim, cd.mae, cd.mean_chroma, cd.p98_chroma, cd.created_at\n                FROM cover_duplicates cd\n                WHERE cd.resolved_at IS NULL\n                  AND ($1::text IS NULL OR cd.match_kind = $1)\n                  AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))\n                  AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))\n                  AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))\n            ),\n            involved_blobs AS (\n                SELECT blob_a AS blob_sha256 FROM open_pairs\n                UNION\n                SELECT blob_b AS blob_sha256 FROM open_pairs\n            ),\n            blob_credits AS (\n                SELECT c.blob_sha256,\n                       (tc.role <> 'primary') AS non_primary,\n                       tc.position,\n                       lower(ar.name) AS lower_name\n                FROM involved_blobs ib\n                JOIN covers c ON c.blob_sha256 = ib.blob_sha256 AND c.trashed_at IS NULL AND c.track_id IS NOT NULL\n                JOIN track_credits tc ON tc.track_id = c.track_id\n                JOIN artists ar ON ar.id = tc.artist_id\n                UNION ALL\n                SELECT c.blob_sha256,\n                       (ac.role <> 'primary') AS non_primary,\n                       ac.position,\n                       lower(ar.name) AS lower_name\n                FROM involved_blobs ib\n                JOIN covers c ON c.blob_sha256 = ib.blob_sha256 AND c.trashed_at IS NULL AND c.album_id IS NOT NULL\n                JOIN album_credits ac ON ac.album_id = c.album_id\n                JOIN artists ar ON ar.id = ac.artist_id\n            ),\n            blob_primary_artist AS (\n                SELECT DISTINCT ON (blob_sha256)\n                       blob_sha256,\n                       non_primary,\n                       position,\n                       lower_name\n                FROM blob_credits\n                ORDER BY blob_sha256, non_primary ASC, position ASC, lower_name ASC\n            )\n            SELECT op.id, op.blob_a, op.blob_b, op.match_kind, op.phash_dist, op.dhash_dist, op.color_dist,\n                   op.ssim, op.p02_ssim, op.mae, op.mean_chroma, op.p98_chroma, op.created_at,\n                   COUNT(*) OVER () AS \"total!\"\n            FROM open_pairs op\n            LEFT JOIN blob_primary_artist ba ON ba.blob_sha256 = op.blob_a\n            LEFT JOIN blob_primary_artist bb ON bb.blob_sha256 = op.blob_b\n            ORDER BY\n                (ba.lower_name IS NULL AND bb.lower_name IS NULL) ASC,\n                CASE\n                    WHEN ba.lower_name IS NULL THEN COALESCE(bb.lower_name, '')\n                    WHEN bb.lower_name IS NULL THEN ba.lower_name\n                    WHEN (ba.non_primary, ba.position, ba.lower_name) <= (bb.non_primary, bb.position, bb.lower_name) THEN ba.lower_name\n                    ELSE bb.lower_name\n                END ASC,\n                op.match_kind = 'visual_duplicate' DESC,\n                op.phash_dist ASC,\n                op.created_at DESC,\n                op.id ASC\n            LIMIT $5 OFFSET $6\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "blob_a",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_a"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "blob_b",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_b"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "match_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "match_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "phash_dist",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "phash_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "dhash_dist",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "dhash_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "color_dist",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "color_dist"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "ssim",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "ssim"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "p02_ssim",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "p02_ssim"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "mae",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "mae"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "mean_chroma",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "mean_chroma"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "p98_chroma",
+        "type_info": "Float4",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "p98_chroma"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "03ca2d7343cacbe5fc0688720dc95023d1961bfa77ecbdfc4b0fe92a590b298d"
+}

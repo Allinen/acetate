@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        UPDATE cover_duplicates\n        SET ssim = $3, p02_ssim = $4, mae = $5, mean_chroma = $6, p98_chroma = $7\n        WHERE blob_a = $1 AND blob_b = $2 AND ssim IS NULL\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4",
+        "Float4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7062944cd650dfd5fca89241c434c2bee9a4310594eb0ac5c196a6ba48ffdade"
+}

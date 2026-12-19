@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT blob_a, blob_b FROM cover_duplicates WHERE resolved_at IS NULL AND ssim IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blob_a",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_a"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "blob_b",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "cover_duplicates",
+            "name": "blob_b"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "0f922a1536f55e7fa808e14280412602332c417a7da9555e15427fca3a6b105c"
+}
