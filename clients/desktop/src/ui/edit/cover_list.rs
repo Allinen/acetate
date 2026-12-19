@@ -606,7 +606,7 @@ mod tests {
         let covers: Vec<Cover> = (1..=3)
             .map(|n| serde_json::from_value(json!({ "id": Uuid::from_u128(n), "blob_sha256": "", "source": "" })).unwrap())
             .collect();
-        let items = |covers: &[Cover]| -> Vec<Item> { covers.iter().map(|c| Item { what: What::Existing(c.clone()), trash: false, on_tracks: false }).collect() };
+        let items = |covers: &[Cover]| -> Vec<Item> { covers.iter().map(|c| Item { what: What::Existing(c.clone()), description: String::new(), trash: false, on_tracks: false }).collect() };
         assert_eq!(changes(&items(&covers), &covers), 0, "as the album has them");
         let mut moved = items(&covers);
         let item = moved.remove(2);
@@ -615,7 +615,7 @@ mod tests {
         let mut more = items(&covers);
         more[1].trash = true;
         more[0].on_tracks = true;
-        more.push(Item { what: What::Copy(covers[0].clone()), trash: false, on_tracks: false });
+        more.push(Item { what: What::Copy(covers[0].clone()), description: String::new(), trash: false, on_tracks: false });
         assert_eq!(changes(&more, &covers), 3, "one trashed, one on the tracks, one added: the order is the album's still");
         let mut trashed_main = items(&covers);
         trashed_main[0].trash = true;
