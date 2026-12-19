@@ -523,7 +523,7 @@ impl DuplicateCovers {
                 .collect();
             if ui
                 .add_enabled(!self.busy && !id_ids.is_empty(), egui::Button::new(format!("Select identical ({})", id_ids.len())).small())
-                .on_hover_text("Mark all loaded pairs that are visually identical (128×128 pixel match)")
+                .on_hover_text("Mark all loaded pairs with the same visual detail (matching dims, or upscaled with same effective res)")
                 .clicked()
             {
                 self.marked.set(id_ids);
@@ -998,7 +998,7 @@ impl DuplicateCovers {
                             recommended,
                         ),
                         ConfirmMerge::Identical => (
-                            format!("Merge {id_count} identical pair(s) (higher res, lossless, smaller file)?"),
+                            format!("Merge {id_count} identical pair(s) (native, lossless, smaller file)?"),
                             identical_pairs,
                         ),
                     };
@@ -1024,7 +1024,7 @@ impl DuplicateCovers {
                             can && !identical_pairs.is_empty(),
                             egui::Button::new(format!("Merge identical ({id_count})")),
                         )
-                        .on_hover_text("Keep higher resolution, then lossless format, then smaller file size")
+                        .on_hover_text("Keep native over upscaled, then lossless format, then smaller file size")
                         .clicked()
                     {
                         self.confirm_bulk_merge = Some(ConfirmMerge::Identical);

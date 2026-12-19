@@ -780,7 +780,7 @@ pub async fn list_open(
 
         let identical = match (pair.ssim, pair.p02_ssim, pair.mae, pair.mean_chroma, pair.p98_chroma) {
             (Some(ssim), Some(p02_ssim), Some(mae), Some(mean_chroma), Some(p98_chroma)) => {
-                is_practically_identical(&PixelMetrics { ssim, p02_ssim, mae, mean_chroma, p98_chroma })
+                is_practically_identical(pa, pb, &PixelMetrics { ssim, p02_ssim, mae, mean_chroma, p98_chroma })
             }
             _ => false,
         };

@@ -235,14 +235,31 @@ pub struct PixelMetrics {
     pub p98_chroma: f32,
 }
 
-/// Returns true when 128×128 pixel comparison metrics indicate two covers are practically
-/// indistinguishable (e.g. re-encoded, resized, or metadata-stripped copies of the same
-/// artwork) with no meaningful visual difference.
+/// Returns true when two covers are practically indistinguishable: tight 128×128 pixel
+/// match, matching `has_jpeg_artifacts`, and either:
+/// - exact same nominal dimensions and `likely_upscaled` flag, or
+/// - at least one side is `likely_upscaled` and their estimated `effective_side` values
+///   agree within 1.15× (same low-res source upscaled differently).
 ///
-/// Intentionally separate from [`quality_score`]: this answers whether two images are
-/// visually identical, not which one scores higher.
-pub fn is_practically_identical(m: &PixelMetrics) -> bool {
-    m.ssim >= 0.985 && m.p02_ssim >= 0.95 && m.mae <= 2.5 && m.mean_chroma <= 3.0 && m.p98_chroma <= 10.0
+/// Intentionally separate from [`quality_score`]: this answers whether two images carry
+/// the same visual detail, not which one scores higher.
+pub fn is_practically_identical(a: &ImagePrint, b: &ImagePrint, m: &PixelMetrics) -> bool {
+    let pixels_match =
+        m.ssim >= 0.985 && m.p02_ssim >= 0.95 && m.mae <= 2.5 && m.mean_chroma <= 3.0 && m.p98_chroma <= 10.0;
+    if !pixels_match || a.has_jpeg_artifacts != b.has_jpeg_artifacts {
+        return false;
+    }
+    if a.width == b.width && a.height == b.height && a.likely_upscaled == b.likely_upscaled {
+        return true;
+    }
+    if (a.likely_upscaled || b.likely_upscaled)
+        && let (Some(ea), Some(eb)) = (a.effective_side, b.effective_side)
+    {
+        let lo = ea.min(eb).max(1) as f32;
+        let hi = ea.max(eb) as f32;
+        return hi / lo <= 1.15;
+    }
+    false
 }
 
 fn format_rank(mime: &str) -> u8 {
@@ -255,15 +272,14 @@ fn format_rank(mime: &str) -> u8 {
 
 /// Picks the preferred cover to keep when two covers are practically identical.
 ///
-/// Orders by higher pixel count (resolution), then lossless/better format
-/// (`PNG > WebP > JPEG/other`), then lower file size, then higher existing usage count.
+/// Orders by native over upscaled (`!likely_upscaled`), then lossless/better format
+/// (`PNG > WebP > JPEG/other`), then lower file size (avoids keeping bloated re-encodes
+/// or larger upscales of the same effective resolution), then higher existing usage count.
 /// Returns `Ordering::Greater` if `a` wins, `Ordering::Less` if `b` wins, or
 /// `Ordering::Equal` when the caller should fall back to a deterministic tiebreaker.
 pub fn pick_identical_winner(a: &ImagePrint, a_uses: u64, b: &ImagePrint, b_uses: u64) -> std::cmp::Ordering {
-    let pixels_a = (a.width as u64) * (a.height as u64);
-    let pixels_b = (b.width as u64) * (b.height as u64);
-    pixels_a
-        .cmp(&pixels_b)
+    (!a.likely_upscaled)
+        .cmp(&(!b.likely_upscaled))
         .then_with(|| format_rank(&a.mime).cmp(&format_rank(&b.mime)))
         .then_with(|| b.size_bytes.cmp(&a.size_bytes))
         .then_with(|| a_uses.cmp(&b_uses))
@@ -1539,23 +1555,7 @@ mod tests {
             mean_chroma: 0.9,
             p98_chroma: 3.0,
         };
-        assert!(is_practically_identical(&exact));
-
-        // Still within compare_images loose duplicate gate, but NOT practically identical.
-        let slightly_different = PixelMetrics {
-            ssim: 0.96,
-            p02_ssim: 0.88,
-            mae: 5.0,
-            mean_chroma: 6.0,
-            p98_chroma: 18.0,
-        };
-        assert!(!is_practically_identical(&slightly_different));
-
-        // Subtle localized change caught by p02_ssim.
-        let badge = PixelMetrics { p02_ssim: 0.92, ..exact };
-        assert!(!is_practically_identical(&badge));
-
-        let print = |w: u32, h: u32, mime: &str, size_bytes: u64| ImagePrint {
+        let print = |w: u32, h: u32, eff: u32, mime: &str, size_bytes: u64, upscaled: bool| ImagePrint {
             width: w,
             height: h,
             size_bytes,
@@ -1568,25 +1568,50 @@ mod tests {
             jpeg_quality: None,
             chroma_subsampling: None,
             hf_ratio: 1.0,
-            effective_side: Some(w.min(h)),
+            effective_side: Some(eff),
             blockiness: 1.0,
-            likely_upscaled: false,
+            likely_upscaled: upscaled,
             has_jpeg_artifacts: false,
         };
 
-        // Higher resolution wins regardless of format or size.
-        let hi_jpg = print(1500, 1500, "image/jpeg", 400_000);
-        let lo_png = print(1000, 1000, "image/png", 1_200_000);
-        assert_eq!(pick_identical_winner(&hi_jpg, 1, &lo_png, 5), std::cmp::Ordering::Greater);
+        let small_jpg = print(1000, 1000, 1000, "image/jpeg", 180_000, false);
+        let big_jpg = print(1000, 1000, 1000, "image/jpeg", 250_000, false);
+        let eq_png = print(1000, 1000, 1000, "image/png", 1_200_000, false);
+        assert!(is_practically_identical(&small_jpg, &big_jpg, &exact));
 
-        // Same resolution: lossless PNG beats smaller JPEG.
-        let eq_png = print(1000, 1000, "image/png", 1_200_000);
-        let eq_jpg = print(1000, 1000, "image/jpeg", 200_000);
-        assert_eq!(pick_identical_winner(&eq_png, 1, &eq_jpg, 5), std::cmp::Ordering::Greater);
+        // Still within compare_images loose duplicate gate, but NOT practically identical.
+        let slightly_different = PixelMetrics {
+            ssim: 0.96,
+            p02_ssim: 0.88,
+            mae: 5.0,
+            mean_chroma: 6.0,
+            p98_chroma: 18.0,
+        };
+        assert!(!is_practically_identical(&small_jpg, &big_jpg, &slightly_different));
+
+        // Subtle localized change caught by p02_ssim.
+        let badge = PixelMetrics { p02_ssim: 0.92, ..exact };
+        assert!(!is_practically_identical(&small_jpg, &big_jpg, &badge));
+
+        // Native images with different nominal dimensions are NOT identical.
+        let native_640 = print(640, 640, 640, "image/jpeg", 30_000, false);
+        let native_1500 = print(1500, 1500, 1500, "image/jpeg", 200_000, false);
+        assert!(!is_practically_identical(&native_640, &native_1500, &exact));
+
+        // Native 640 vs upscaled 1500 with matching effective_side ARE identical, and native wins.
+        let up_1500 = print(1500, 1500, 600, "image/jpeg", 155_000, true);
+        assert!(is_practically_identical(&native_640, &up_1500, &exact));
+        assert_eq!(pick_identical_winner(&native_640, 1, &up_1500, 5), std::cmp::Ordering::Greater);
+
+        // Two upscales of the same low-res source ARE identical, and smaller file wins.
+        let up_3000 = print(3000, 3000, 610, "image/jpeg", 310_000, true);
+        assert!(is_practically_identical(&up_1500, &up_3000, &exact));
+        assert_eq!(pick_identical_winner(&up_1500, 1, &up_3000, 5), std::cmp::Ordering::Greater);
+
+        // Same resolution, both native: lossless PNG beats smaller JPEG.
+        assert_eq!(pick_identical_winner(&eq_png, 1, &small_jpg, 5), std::cmp::Ordering::Greater);
 
         // Same resolution and format: smaller file size wins.
-        let small_jpg = print(1000, 1000, "image/jpeg", 180_000);
-        let big_jpg = print(1000, 1000, "image/jpeg", 250_000);
         assert_eq!(pick_identical_winner(&small_jpg, 1, &big_jpg, 5), std::cmp::Ordering::Greater);
 
         // Same resolution, format, and size: more existing uses wins.
