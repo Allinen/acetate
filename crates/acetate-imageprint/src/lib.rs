@@ -227,6 +227,8 @@ struct PixelMetrics {
     ssim: f32,
     p02_ssim: f32,
     mae: f32,
+    mean_chroma: f32,
+    p98_chroma: f32,
 }
 
 fn compute_128x128_metrics(a: &image::RgbImage, b: &image::RgbImage) -> PixelMetrics {
@@ -237,7 +239,9 @@ fn compute_128x128_metrics(a: &image::RgbImage, b: &image::RgbImage) -> PixelMet
     const C2: f32 = 58.5225; // (0.03 * 255)^2
 
     let mut abs_err_sum = 0.0f64;
-    let mut block_ssims = Vec::with_capacity(((W / BLK) * (H / BLK)) as usize);
+    let block_count = ((W / BLK) * (H / BLK)) as usize;
+    let mut block_ssims = Vec::with_capacity(block_count);
+    let mut block_chromas = Vec::with_capacity(block_count);
 
     for by in (0..H).step_by(BLK as usize) {
         for bx in (0..W).step_by(BLK as usize) {
@@ -246,6 +250,7 @@ fn compute_128x128_metrics(a: &image::RgbImage, b: &image::RgbImage) -> PixelMet
             let mut sum_x2 = 0.0f32;
             let mut sum_y2 = 0.0f32;
             let mut sum_xy = 0.0f32;
+            let mut chroma_sum = 0.0f32;
             let n = (BLK * BLK) as f32;
 
             for dy in 0..BLK {
@@ -262,6 +267,13 @@ fn compute_128x128_metrics(a: &image::RgbImage, b: &image::RgbImage) -> PixelMet
                     sum_x2 += la * la;
                     sum_y2 += lb * lb;
                     sum_xy += la * lb;
+
+                    // Chroma vector (R - Y, G - Y, B - Y) catches color-graded or
+                    // re-tinted covers whose luminance SSIM remains high.
+                    let dcr = (pa[0] as f32 - la) - (pb[0] as f32 - lb);
+                    let dcg = (pa[1] as f32 - la) - (pb[1] as f32 - lb);
+                    let dcb = (pa[2] as f32 - la) - (pb[2] as f32 - lb);
+                    chroma_sum += (dcr * dcr + dcg * dcg + dcb * dcb).sqrt();
                 }
             }
 
@@ -275,31 +287,37 @@ fn compute_128x128_metrics(a: &image::RgbImage, b: &image::RgbImage) -> PixelMet
             let den = (mu_x * mu_x + mu_y * mu_y + C1) * (var_x + var_y + C2);
             let ssim = if den > 0.0 { num / den } else { 1.0 };
             block_ssims.push(ssim.clamp(-1.0, 1.0));
+            block_chromas.push(chroma_sum / n);
         }
     }
 
     let ssim_sum: f32 = block_ssims.iter().copied().sum();
     let mean_ssim = ssim_sum / block_ssims.len().max(1) as f32;
+    let chroma_sum: f32 = block_chromas.iter().copied().sum();
+    let mean_chroma = chroma_sum / block_chromas.len().max(1) as f32;
     block_ssims.sort_by(|x, y| x.total_cmp(y));
+    block_chromas.sort_by(|x, y| x.total_cmp(y));
     let p02_idx = ((block_ssims.len() as f32 * 0.02).floor() as usize).min(block_ssims.len().saturating_sub(1));
+    let p98_idx = ((block_chromas.len() as f32 * 0.98).floor() as usize).min(block_chromas.len().saturating_sub(1));
     let p02_ssim = block_ssims[p02_idx];
+    let p98_chroma = block_chromas[p98_idx];
     let mae = (abs_err_sum / (W as f64 * H as f64 * 3.0)) as f32;
 
-    PixelMetrics { ssim: mean_ssim, p02_ssim, mae }
-}
-
-fn center_square_crop(img: &DynamicImage) -> DynamicImage {
-    let (w, h) = img.dimensions();
-    let side = w.min(h);
-    let x = (w - side) / 2;
-    let y = (h - side) / 2;
-    img.crop_imm(x, y, side, side)
+    PixelMetrics {
+        ssim: mean_ssim,
+        p02_ssim,
+        mae,
+        mean_chroma,
+        p98_chroma,
+    }
 }
 
 /// Compares two decoded images directly at 128×128 using area/bilinear downsampling,
 /// mean luminance SSIM, 2nd-percentile block SSIM (to catch localized edits like badges
-/// or different text), and RGB MAE. Intended for targeted same-track / same-album
-/// cleanup where accuracy matters more than O(N²) screening speed.
+/// or different text), RGB MAE, and mean / 98th-percentile block chroma distance (to
+/// reject re-tinted or color-graded covers with matching structure). Only flags exact
+/// visual duplicates (re-encoded, resized, or slightly compressed copies of the same
+/// artwork); distinct variants are intentionally ignored.
 pub fn compare_images(img_a: &DynamicImage, img_b: &DynamicImage) -> Option<ImageMatch> {
     let (wa, ha) = img_a.dimensions();
     let (wb, hb) = img_b.dimensions();
@@ -307,51 +325,29 @@ pub fn compare_images(img_a: &DynamicImage, img_b: &DynamicImage) -> Option<Imag
     let ar_b = (wb as f32) / (hb.max(1) as f32);
     let ar_ratio = ar_a.max(ar_b) / ar_a.min(ar_b).max(0.01);
 
-    let small_a = fast_downsample_32x32_rgb(img_a, 0, 0, wa, ha);
-    let small_b = fast_downsample_32x32_rgb(img_b, 0, 0, wb, hb);
-    let phash_dist = (compute_phash_from_32x32(&small_a) ^ compute_phash_from_32x32(&small_b)).count_ones() as u8;
-    let dhash_dist = (compute_dhash_from_32x32(&small_a) ^ compute_dhash_from_32x32(&small_b)).count_ones() as u8;
-    let color_dist = color_distance(&compute_color_sig_from_32x32(&small_a), &compute_color_sig_from_32x32(&small_b));
-
-    if ar_ratio <= 1.12 {
-        let ra = image::imageops::resize(img_a, 128, 128, image::imageops::FilterType::Triangle);
-        let rb = image::imageops::resize(img_b, 128, 128, image::imageops::FilterType::Triangle);
-        let ra_rgb = DynamicImage::ImageRgba8(ra).to_rgb8();
-        let rb_rgb = DynamicImage::ImageRgba8(rb).to_rgb8();
-        let m = compute_128x128_metrics(&ra_rgb, &rb_rgb);
-
-        if ar_ratio <= 1.06 && m.ssim >= 0.90 && m.p02_ssim >= 0.72 && m.mae <= 10.0 {
-            return Some(ImageMatch {
-                kind: MatchKind::VisualDuplicate,
-                phash_dist,
-                dhash_dist,
-                color_dist,
-            });
-        }
-        if m.ssim >= 0.68 && m.mae <= 24.0 {
-            return Some(ImageMatch {
-                kind: MatchKind::Variant,
-                phash_dist,
-                dhash_dist,
-                color_dist,
-            });
-        }
+    if ar_ratio > 1.06 {
         return None;
     }
 
-    // Different aspect ratio (e.g. 16:9 YouTube thumbnail vs 1:1 square album cover):
-    // compare center squares at 128×128.
-    let ca = center_square_crop(img_a);
-    let cb = center_square_crop(img_b);
-    let ra = image::imageops::resize(&ca, 128, 128, image::imageops::FilterType::Triangle);
-    let rb = image::imageops::resize(&cb, 128, 128, image::imageops::FilterType::Triangle);
+    let ra = image::imageops::resize(img_a, 128, 128, image::imageops::FilterType::Triangle);
+    let rb = image::imageops::resize(img_b, 128, 128, image::imageops::FilterType::Triangle);
     let ra_rgb = DynamicImage::ImageRgba8(ra).to_rgb8();
     let rb_rgb = DynamicImage::ImageRgba8(rb).to_rgb8();
     let m = compute_128x128_metrics(&ra_rgb, &rb_rgb);
 
-    if m.ssim >= 0.80 && m.p02_ssim >= 0.55 && m.mae <= 16.0 {
+    if m.ssim >= 0.94
+        && m.p02_ssim >= 0.80
+        && m.mae <= 8.0
+        && m.mean_chroma <= 12.0
+        && m.p98_chroma <= 35.0
+    {
+        let small_a = fast_downsample_32x32_rgb(img_a, 0, 0, wa, ha);
+        let small_b = fast_downsample_32x32_rgb(img_b, 0, 0, wb, hb);
+        let phash_dist = (compute_phash_from_32x32(&small_a) ^ compute_phash_from_32x32(&small_b)).count_ones() as u8;
+        let dhash_dist = (compute_dhash_from_32x32(&small_a) ^ compute_dhash_from_32x32(&small_b)).count_ones() as u8;
+        let color_dist = color_distance(&compute_color_sig_from_32x32(&small_a), &compute_color_sig_from_32x32(&small_b));
         return Some(ImageMatch {
-            kind: MatchKind::Variant,
+            kind: MatchKind::VisualDuplicate,
             phash_dist,
             dhash_dist,
             color_dist,
@@ -1468,10 +1464,26 @@ mod tests {
     }
 
     #[test]
-    fn compare_images_matches_center_cropped_16_9_as_variant() {
+    fn compare_images_ignores_center_cropped_16_9_variant() {
         let wide = make_realistic_cover(960, 540, false);
-        let sq = center_square_crop(&wide);
-        let m = compare_images(&wide, &sq).expect("center crop should match");
-        assert_eq!(m.kind, MatchKind::Variant);
+        let sq = wide.crop_imm(210, 0, 540, 540);
+        assert!(compare_images(&wide, &sq).is_none());
+    }
+
+    #[test]
+    fn compare_images_rejects_retinted_cover_with_same_structure() {
+        let orig = make_realistic_cover(500, 500, false);
+        let mut retinted = orig.to_rgb8();
+        for p in retinted.pixels_mut() {
+            // Preserve approximate luminance while shifting chroma strongly to red.
+            let y = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+            p[0] = (y * 1.45).clamp(0.0, 255.0) as u8;
+            p[1] = (y * 0.72).clamp(0.0, 255.0) as u8;
+            p[2] = (y * 0.72).clamp(0.0, 255.0) as u8;
+        }
+        assert!(
+            compare_images(&orig, &DynamicImage::ImageRgb8(retinted)).is_none(),
+            "strongly re-tinted cover must not be flagged as a duplicate or variant"
+        );
     }
 }
