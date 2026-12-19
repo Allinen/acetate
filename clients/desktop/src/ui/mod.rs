@@ -91,6 +91,19 @@ pub enum Action {
     /// Opens `a` and `b` for comparing at `at`, ahead of the first play.
     Warm { a: u32, b: u32, at: std::time::Duration },
     Compare { track: u32, other: u32, at: std::time::Duration, follow: bool },
+    /// Opens a server track and a local file on disk for A/B comparison (zero upload).
+    WarmLocal { track: u32, local_id: Uuid, local_path: std::path::PathBuf, at: std::time::Duration },
+    /// Plays a server track or a local file on disk, with the other decoded in step.
+    CompareLocal {
+        track: u32,
+        local_id: Uuid,
+        local_path: std::path::PathBuf,
+        local_title: String,
+        local_duration_ms: Option<i64>,
+        play_local: bool,
+        at: std::time::Duration,
+        follow: bool,
+    },
     /// Queue these tracks by hand: at the end of the queue, or (`next`) at its start.
     Enqueue { tracks: Vec<u32>, next: bool },
     /// Play this track of the queue or the list now.
@@ -1326,6 +1339,39 @@ impl App {
                     let Some(catalog) = self.shell.catalog.value.clone() else { continue };
                     let controller = self.shell.controller.clone();
                     self.shell.runtime.spawn(async move { controller.compare(queue_item(&catalog, track), queue_item(&catalog, other), at, follow).await });
+                }
+                Action::WarmLocal { track, local_id, local_path, at } => {
+                    let Some(catalog) = self.shell.catalog.value.clone() else { continue };
+                    let controller = self.shell.controller.clone();
+                    self.shell.runtime.spawn(async move { controller.warm_local(queue_item(&catalog, track), local_id, local_path, at).await });
+                }
+                Action::CompareLocal {
+                    track,
+                    local_id,
+                    local_path,
+                    local_title,
+                    local_duration_ms,
+                    play_local,
+                    at,
+                    follow,
+                } => {
+                    let Some(catalog) = self.shell.catalog.value.clone() else { continue };
+                    let controller = self.shell.controller.clone();
+                    let local_item = QueueItem {
+                        track_id: local_id,
+                        file_id: local_id,
+                        title: local_title,
+                        artist: "Local file".to_string(),
+                        album: None,
+                        duration_ms: local_duration_ms,
+                        cover: None,
+                        codec: None,
+                        source: crate::playback::AudioSource::NotImported,
+                        sha256: None,
+                    };
+                    self.shell.runtime.spawn(async move {
+                        controller.compare_local(queue_item(&catalog, track), local_item, local_path, play_local, at, follow).await
+                    });
                 }
                 Action::Enqueue { tracks, next } => {
                     let Some(catalog) = self.shell.catalog.value.clone() else { continue };

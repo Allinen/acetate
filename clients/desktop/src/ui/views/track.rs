@@ -51,6 +51,10 @@ pub struct TrackPage {
     merge: Option<super::merge::MergeView>,
     /// "Merge with another track…" asked the palette for the other one.
     picking_merge: bool,
+    /// Comparing this track's file against a local file on disk (before uploading).
+    compare_local: Option<super::compare_local::CompareLocal>,
+    /// Answer from the file dialog opened by "Compare with local file…".
+    compare_pick: Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>,
     /// "Duplicate this track…" was clicked: asking to be sure. Then on its way, and the
     /// server's answer (the copy, or why not).
     duplicate_asked: bool,
@@ -100,6 +104,26 @@ impl TrackPage {
         self.covers.take_pick(shell);
         let cached = shell.track_details.get(id);
         let (detail, refreshing, error, became_extra) = (cached.value.clone(), cached.refreshing, cached.error.clone(), cached.became_extra);
+        if let Some(path) = self.compare_pick.lock().unwrap().pop() {
+            self.compare_local = Some(super::compare_local::CompareLocal::open(shell, id, path));
+        }
+        if let Some(detail) = &detail
+            && let Some(compare) = self.compare_local.as_mut()
+            && compare.track_id == id
+        {
+            match compare.show(ui.ctx(), shell, catalog, detail, player) {
+                Some(super::compare_local::Outcome::Replaced) => {
+                    self.compare_local = None;
+                    shell.track_details.refresh(id);
+                    shell.act(Action::RefreshLibrary);
+                    shell.playlists.notice = Some(("File replaced (the old file is kept).".into(), std::time::Instant::now()));
+                }
+                Some(super::compare_local::Outcome::Closed) => {
+                    self.compare_local = None;
+                }
+                None => {}
+            }
+        }
         // A merged track answers with the one it went into: go there instead.
         if let Some(d) = &detail
             && d.id != id
@@ -533,6 +557,20 @@ impl TrackPage {
         let set = self.set(Reveal::File);
         let shown = section_set(ui, "File", true, set, |ui| {
             file(ui, shell, d);
+            ui.add_space(6.0);
+            if ui
+                .button("Compare with local file…")
+                .on_hover_text("Listen to a file on this computer side by side with this track before uploading or replacing it")
+                .clicked()
+            {
+                crate::ui::files::choose(
+                    shell,
+                    "Compare with local file",
+                    ("Audio files", super::compare_local::AUDIO_EXTENSIONS),
+                    false,
+                    &self.compare_pick,
+                );
+            }
             if shell.edit_mode {
                 self.origin.show(ui, shell, d);
             }

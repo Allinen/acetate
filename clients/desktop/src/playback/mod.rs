@@ -322,6 +322,91 @@ impl Controller {
         }
     }
 
+    /// Reads a local file from disk directly, reusing a cached handle when possible.
+    fn open_local(&self, file_id: Uuid, path: &std::path::Path) -> anyhow::Result<stream::RemoteFile> {
+        let kept = self
+            .kept
+            .lock()
+            .unwrap()
+            .iter()
+            .chain(self.recent.lock().unwrap().iter())
+            .find(|(id, _)| *id == file_id)
+            .map(|(_, f)| f.clone());
+        let file = match kept {
+            Some(file) => file,
+            None => stream::RemoteFile::local(path)?,
+        };
+        let mut recent = self.recent.lock().unwrap();
+        recent.retain(|(id, _)| *id != file_id);
+        recent.push((file_id, file.clone()));
+        if recent.len() > 2 {
+            recent.remove(0);
+        }
+        Ok(file)
+    }
+
+    /// Opens a server track and a local file side by side for instant A/B comparison,
+    /// without uploading the local file.
+    pub async fn warm_local(&self, track: QueueItem, local_id: Uuid, local_path: std::path::PathBuf, at: Duration) {
+        self.prepare(vec![track.file_id]).await;
+        let server_file = self.fetch(track.file_id, self.path_of(&track)).await;
+        let local_file = self.open_local(local_id, &local_path);
+        if let (Ok(x), Ok(y)) = (server_file, local_file) {
+            let (a, b) = if track.file_id > local_id {
+                ((local_id, y), (track.file_id, x))
+            } else {
+                ((track.file_id, x), (local_id, y))
+            };
+            self.send(Command::Warm { a, b, at });
+        }
+    }
+
+    /// Compares a server track with a local file from disk: plays `play_local` or the
+    /// server track, with the other decoded in step beside it.
+    pub async fn compare_local(
+        self: &Arc<Self>,
+        track: QueueItem,
+        local: QueueItem,
+        local_path: std::path::PathBuf,
+        play_local: bool,
+        at: Duration,
+        follow: bool,
+    ) {
+        let active = if play_local { local.clone() } else { track.clone() };
+        let item = self.state.lock().await.queue.play_list(vec![active], 0, self.shuffle.load(Relaxed));
+        let Some(_) = item else { return };
+        let generation = {
+            let mut state = self.state.lock().await;
+            state.generation += 1;
+            state.appended = None;
+            state.fetching = false;
+            state.next_asked += 1;
+            *self.pending_seek.lock().unwrap() = None;
+            state.generation
+        };
+        let server_file = self.fetch(track.file_id, self.path_of(&track)).await;
+        let local_file = self.open_local(local.file_id, &local_path);
+        let mut state = self.state.lock().await;
+        if state.generation == generation {
+            match (server_file, local_file) {
+                (Ok(s), Ok(l)) => {
+                    let swapped = track.file_id > local.file_id;
+                    let (a, b) = if swapped {
+                        ((local.file_id, l), (track.file_id, s))
+                    } else {
+                        ((track.file_id, s), (local.file_id, l))
+                    };
+                    let side_b = if swapped { !play_local } else { play_local };
+                    self.send(Command::Compare { a, b, side_b, at, follow });
+                }
+                (Err(err), _) | (_, Err(err)) => self.report(format!("{err:#}")),
+            }
+            state.handed = generation;
+        }
+        drop(state);
+        self.ctx.request_repaint();
+    }
+
     /// Downloads these files ahead and keeps them (until the next call), so playing them
     /// starts at once, anywhere in them: comparing two files, switching back and forth.
     /// `prepare(vec![])` lets them go.

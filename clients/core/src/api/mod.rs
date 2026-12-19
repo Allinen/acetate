@@ -511,8 +511,35 @@ impl Api {
     /// extras' files. A big one is sent ahead in chunks (`/api/uploads`), under proxies'
     /// caps on a request's body (Cloudflare: 100 MB), and the form names it.
     pub async fn upload<T: DeserializeOwned>(&self, path: &str, bytes: Vec<u8>, file_name: &str) -> Result<T, ApiError> {
+        let part = self.upload_part(bytes).await?;
+        let (request, server) = self.request(reqwest::Method::POST, path)?;
+        let request = request.multipart(reqwest::multipart::Form::new().part("file", part.file_name(file_name.to_string())));
+        read_json(self.go(request, &server).await?).await
+    }
+
+    /// Replaces a track's audio file (`POST /api/tracks/{id}/file`). The old file is kept
+    /// by the server. `origin_json` is a JSON source snapshot (sent before the file field).
+    pub async fn replace_file<T: DeserializeOwned>(
+        &self,
+        track_id: Uuid,
+        bytes: Vec<u8>,
+        file_name: &str,
+        origin_json: &str,
+        reason: &str,
+    ) -> Result<T, ApiError> {
+        let part = self.upload_part(bytes).await?;
+        let mut form = reqwest::multipart::Form::new().text("origin", origin_json.to_string());
+        if !reason.is_empty() {
+            form = form.text("reason", reason.to_string());
+        }
+        form = form.part("file", part.file_name(file_name.to_string()));
+        let (request, server) = self.request(reqwest::Method::POST, &format!("/api/tracks/{track_id}/file"))?;
+        read_json(self.go(request.multipart(form), &server).await?).await
+    }
+
+    async fn upload_part(&self, bytes: Vec<u8>) -> Result<reqwest::multipart::Part, ApiError> {
         const CHUNK_BYTES: usize = 50_000_000;
-        let part = if bytes.len() > CHUNK_BYTES {
+        if bytes.len() > CHUNK_BYTES {
             #[derive(Deserialize)]
             struct Started {
                 id: Uuid,
@@ -522,13 +549,10 @@ impl Api {
                 let (request, server) = self.request(reqwest::Method::PUT, &format!("/api/uploads/{upload}?offset={}", n * CHUNK_BYTES))?;
                 self.go(request.body(chunk.to_vec()), &server).await?;
             }
-            reqwest::multipart::Part::text(upload.to_string()).mime_str("application/vnd.acetate.upload").expect("a valid type")
+            Ok(reqwest::multipart::Part::text(upload.to_string()).mime_str("application/vnd.acetate.upload").expect("a valid type"))
         } else {
-            reqwest::multipart::Part::bytes(bytes)
-        };
-        let (request, server) = self.request(reqwest::Method::POST, path)?;
-        let request = request.multipart(reqwest::multipart::Form::new().part("file", part.file_name(file_name.to_string())));
-        read_json(self.go(request, &server).await?).await
+            Ok(reqwest::multipart::Part::bytes(bytes))
+        }
     }
 
     /// Stars or unstars a track, album or artist (`kind`: "tracks", "albums", "artists").

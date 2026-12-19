@@ -209,6 +209,158 @@ fn is_degenerate_phash(h: u64) -> bool {
     h.count_ones() < 12
 }
 
+/// Decodes raw image bytes with the same dimension and allocation limits as `analyze_bytes`.
+pub fn decode_bytes(bytes: &[u8]) -> Result<DynamicImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .context("detecting image format")?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    reader.limits(limits);
+    reader.decode().context("decoding image")
+}
+
+/// High-resolution visual comparison result computed from properly downsampled 128×128 RGB frames.
+struct PixelMetrics {
+    ssim: f32,
+    p02_ssim: f32,
+    mae: f32,
+}
+
+fn compute_128x128_metrics(a: &image::RgbImage, b: &image::RgbImage) -> PixelMetrics {
+    const W: u32 = 128;
+    const H: u32 = 128;
+    const BLK: u32 = 8;
+    const C1: f32 = 6.5025; // (0.01 * 255)^2
+    const C2: f32 = 58.5225; // (0.03 * 255)^2
+
+    let mut abs_err_sum = 0.0f64;
+    let mut block_ssims = Vec::with_capacity(((W / BLK) * (H / BLK)) as usize);
+
+    for by in (0..H).step_by(BLK as usize) {
+        for bx in (0..W).step_by(BLK as usize) {
+            let mut sum_x = 0.0f32;
+            let mut sum_y = 0.0f32;
+            let mut sum_x2 = 0.0f32;
+            let mut sum_y2 = 0.0f32;
+            let mut sum_xy = 0.0f32;
+            let n = (BLK * BLK) as f32;
+
+            for dy in 0..BLK {
+                for dx in 0..BLK {
+                    let pa = a.get_pixel(bx + dx, by + dy);
+                    let pb = b.get_pixel(bx + dx, by + dy);
+                    abs_err_sum += (pa[0] as f32 - pb[0] as f32).abs() as f64
+                        + (pa[1] as f32 - pb[1] as f32).abs() as f64
+                        + (pa[2] as f32 - pb[2] as f32).abs() as f64;
+                    let la = rgb_to_luma(pa[0], pa[1], pa[2]);
+                    let lb = rgb_to_luma(pb[0], pb[1], pb[2]);
+                    sum_x += la;
+                    sum_y += lb;
+                    sum_x2 += la * la;
+                    sum_y2 += lb * lb;
+                    sum_xy += la * lb;
+                }
+            }
+
+            let mu_x = sum_x / n;
+            let mu_y = sum_y / n;
+            let var_x = (sum_x2 / n - mu_x * mu_x).max(0.0);
+            let var_y = (sum_y2 / n - mu_y * mu_y).max(0.0);
+            let cov_xy = sum_xy / n - mu_x * mu_y;
+
+            let num = (2.0 * mu_x * mu_y + C1) * (2.0 * cov_xy + C2);
+            let den = (mu_x * mu_x + mu_y * mu_y + C1) * (var_x + var_y + C2);
+            let ssim = if den > 0.0 { num / den } else { 1.0 };
+            block_ssims.push(ssim.clamp(-1.0, 1.0));
+        }
+    }
+
+    let ssim_sum: f32 = block_ssims.iter().copied().sum();
+    let mean_ssim = ssim_sum / block_ssims.len().max(1) as f32;
+    block_ssims.sort_by(|x, y| x.total_cmp(y));
+    let p02_idx = ((block_ssims.len() as f32 * 0.02).floor() as usize).min(block_ssims.len().saturating_sub(1));
+    let p02_ssim = block_ssims[p02_idx];
+    let mae = (abs_err_sum / (W as f64 * H as f64 * 3.0)) as f32;
+
+    PixelMetrics { ssim: mean_ssim, p02_ssim, mae }
+}
+
+fn center_square_crop(img: &DynamicImage) -> DynamicImage {
+    let (w, h) = img.dimensions();
+    let side = w.min(h);
+    let x = (w - side) / 2;
+    let y = (h - side) / 2;
+    img.crop_imm(x, y, side, side)
+}
+
+/// Compares two decoded images directly at 128×128 using area/bilinear downsampling,
+/// mean luminance SSIM, 2nd-percentile block SSIM (to catch localized edits like badges
+/// or different text), and RGB MAE. Intended for targeted same-track / same-album
+/// cleanup where accuracy matters more than O(N²) screening speed.
+pub fn compare_images(img_a: &DynamicImage, img_b: &DynamicImage) -> Option<ImageMatch> {
+    let (wa, ha) = img_a.dimensions();
+    let (wb, hb) = img_b.dimensions();
+    let ar_a = (wa as f32) / (ha.max(1) as f32);
+    let ar_b = (wb as f32) / (hb.max(1) as f32);
+    let ar_ratio = ar_a.max(ar_b) / ar_a.min(ar_b).max(0.01);
+
+    let small_a = fast_downsample_32x32_rgb(img_a, 0, 0, wa, ha);
+    let small_b = fast_downsample_32x32_rgb(img_b, 0, 0, wb, hb);
+    let phash_dist = (compute_phash_from_32x32(&small_a) ^ compute_phash_from_32x32(&small_b)).count_ones() as u8;
+    let dhash_dist = (compute_dhash_from_32x32(&small_a) ^ compute_dhash_from_32x32(&small_b)).count_ones() as u8;
+    let color_dist = color_distance(&compute_color_sig_from_32x32(&small_a), &compute_color_sig_from_32x32(&small_b));
+
+    if ar_ratio <= 1.12 {
+        let ra = image::imageops::resize(img_a, 128, 128, image::imageops::FilterType::Triangle);
+        let rb = image::imageops::resize(img_b, 128, 128, image::imageops::FilterType::Triangle);
+        let ra_rgb = DynamicImage::ImageRgba8(ra).to_rgb8();
+        let rb_rgb = DynamicImage::ImageRgba8(rb).to_rgb8();
+        let m = compute_128x128_metrics(&ra_rgb, &rb_rgb);
+
+        if ar_ratio <= 1.06 && m.ssim >= 0.90 && m.p02_ssim >= 0.72 && m.mae <= 10.0 {
+            return Some(ImageMatch {
+                kind: MatchKind::VisualDuplicate,
+                phash_dist,
+                dhash_dist,
+                color_dist,
+            });
+        }
+        if m.ssim >= 0.68 && m.mae <= 24.0 {
+            return Some(ImageMatch {
+                kind: MatchKind::Variant,
+                phash_dist,
+                dhash_dist,
+                color_dist,
+            });
+        }
+        return None;
+    }
+
+    // Different aspect ratio (e.g. 16:9 YouTube thumbnail vs 1:1 square album cover):
+    // compare center squares at 128×128.
+    let ca = center_square_crop(img_a);
+    let cb = center_square_crop(img_b);
+    let ra = image::imageops::resize(&ca, 128, 128, image::imageops::FilterType::Triangle);
+    let rb = image::imageops::resize(&cb, 128, 128, image::imageops::FilterType::Triangle);
+    let ra_rgb = DynamicImage::ImageRgba8(ra).to_rgb8();
+    let rb_rgb = DynamicImage::ImageRgba8(rb).to_rgb8();
+    let m = compute_128x128_metrics(&ra_rgb, &rb_rgb);
+
+    if m.ssim >= 0.80 && m.p02_ssim >= 0.55 && m.mae <= 16.0 {
+        return Some(ImageMatch {
+            kind: MatchKind::Variant,
+            phash_dist,
+            dhash_dist,
+            color_dist,
+        });
+    }
+
+    None
+}
+
 /// Compares two prints and returns a match if they are visually duplicate or variants.
 pub fn compare(a: &ImagePrint, b: &ImagePrint) -> Option<ImageMatch> {
     let phash_dist = (a.phash ^ b.phash).count_ones() as u8;
@@ -996,7 +1148,7 @@ mod tests {
 
         let eff_3k = p_3k.effective_side.unwrap();
         assert!(
-            eff_3k >= 1000 && eff_3k <= 2200,
+            (1000..=2200).contains(&eff_3k),
             "expected 3000px upscaled from 1500px to estimate ~1500px effective, got {eff_3k}"
         );
         assert!(
@@ -1271,5 +1423,55 @@ mod tests {
                 quality_score(&p_thumb, false),
             );
         }
+    }
+
+    #[test]
+    fn compare_images_matches_reencoded_and_resized_as_visual_duplicate() {
+        let orig = make_realistic_cover(800, 800, false);
+        let small = orig.resize_exact(320, 320, FilterType::Lanczos3);
+        let jpg_bytes = encode_jpeg(&small, 75);
+        let jpg_img = decode_bytes(&jpg_bytes).unwrap();
+
+        let m = compare_images(&orig, &jpg_img).expect("expected duplicate match");
+        assert_eq!(m.kind, MatchKind::VisualDuplicate);
+    }
+
+    #[test]
+    fn compare_images_downgrades_localized_badge_edit_from_visual_duplicate() {
+        let orig = make_realistic_cover(600, 600, false);
+        let mut with_badge = orig.to_rgb8();
+        // Stamp a high-contrast Parental-Advisory-sized badge in the bottom-right corner.
+        for y in 470..560 {
+            for x in 430..565 {
+                let c = if (x + y) % 12 < 6 { 250 } else { 10 };
+                with_badge.put_pixel(x, y, Rgb([c, c, c]));
+            }
+        }
+        let edited = DynamicImage::ImageRgb8(with_badge);
+        let m = compare_images(&orig, &edited);
+        assert_ne!(
+            m.as_ref().map(|x| x.kind),
+            Some(MatchKind::VisualDuplicate),
+            "localized badge edit must not be called VisualDuplicate"
+        );
+    }
+
+    #[test]
+    fn compare_images_rejects_different_covers_and_solid_colors() {
+        let a = make_realistic_cover(500, 500, false);
+        let b = make_pattern(500, 500);
+        assert!(compare_images(&a, &b).is_none());
+
+        let black = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(500, 500, Rgb([5, 5, 5])));
+        let dark_red = DynamicImage::ImageRgb8(ImageBuffer::from_pixel(500, 500, Rgb([40, 5, 5])));
+        assert!(compare_images(&black, &dark_red).is_none());
+    }
+
+    #[test]
+    fn compare_images_matches_center_cropped_16_9_as_variant() {
+        let wide = make_realistic_cover(960, 540, false);
+        let sq = center_square_crop(&wide);
+        let m = compare_images(&wide, &sq).expect("center crop should match");
+        assert_eq!(m.kind, MatchKind::Variant);
     }
 }

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT\n            LEAST(c1.blob_sha256, c2.blob_sha256) AS \"blob_a!\",\n            GREATEST(c1.blob_sha256, c2.blob_sha256) AS \"blob_b!\"\n        FROM covers c1\n        JOIN covers c2\n          ON c1.blob_sha256 < c2.blob_sha256\n         AND c1.trashed_at IS NULL\n         AND c2.trashed_at IS NULL\n         AND (\n             (c1.track_id IS NOT NULL AND c1.track_id = c2.track_id)\n             OR (c1.album_id IS NOT NULL AND c1.album_id = c2.album_id)\n         )\n        ORDER BY 1, 2\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "blob_a!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "blob_b!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "bf614347470ed59580054da28db2ed3793511224c44a02dc92c391ba5d55bc60"
+}

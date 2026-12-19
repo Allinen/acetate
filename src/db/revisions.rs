@@ -1072,6 +1072,7 @@ fn pick_release_date(left: Option<&str>, right: Option<&str>) -> Side {
 /// * status: whichever is not the default `"released"` (if neither or both, left)
 /// * file: original (OG) file first, then better format rank, then larger size
 /// * covers: left (all covers are merged regardless)
+///
 /// Ties always stay on the left.
 pub fn smart_merge_picks(left: &MergeSide<'_>, right: &MergeSide<'_>) -> MergePicks {
     let len = |s: &str| s.trim().chars().count();
@@ -3095,6 +3096,7 @@ async fn check_album_kind(conn: &mut PgConnection, kind: &str) -> anyhow::Result
 mod tests {
     use super::*;
 
+    #[allow(clippy::too_many_arguments)]
     fn side<'a>(
         title: &'a str,
         credits_count: usize,

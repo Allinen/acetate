@@ -79,7 +79,7 @@ pub const CHECKS: &[CheckInfo] = &[
     CheckInfo {
         id: "duplicate-covers",
         title: "Duplicate covers",
-        description: "Analyzes cover images for perceptual similarity and quality signals (upscaling, JPEG blockiness, compression) to flag visually duplicate covers for review and merging.",
+        description: "Compares covers within the same track or album at 128×128 (SSIM, local block SSIM, RGB MAE) to flag duplicate covers for cleanup.",
         heavy: true,
     },
 ];

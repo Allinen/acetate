@@ -67,6 +67,32 @@ pub async fn upsert_print(conn: &mut PgConnection, blob_sha256: &str, p: &ImageP
     Ok(())
 }
 
+/// Distinct canonical `(blob_a, blob_b)` pairs (`blob_a < blob_b`) where two live covers
+/// belong to the same track or the same album. Used to scope duplicate cover detection to
+/// cleanup on a single track or album rather than cross-artist library-wide comparisons.
+pub async fn same_owner_pairs(conn: &mut PgConnection) -> sqlx::Result<Vec<(String, String)>> {
+    let rows = sqlx::query!(
+        r#"
+        SELECT DISTINCT
+            LEAST(c1.blob_sha256, c2.blob_sha256) AS "blob_a!",
+            GREATEST(c1.blob_sha256, c2.blob_sha256) AS "blob_b!"
+        FROM covers c1
+        JOIN covers c2
+          ON c1.blob_sha256 < c2.blob_sha256
+         AND c1.trashed_at IS NULL
+         AND c2.trashed_at IS NULL
+         AND (
+             (c1.track_id IS NOT NULL AND c1.track_id = c2.track_id)
+             OR (c1.album_id IS NOT NULL AND c1.album_id = c2.album_id)
+         )
+        ORDER BY 1, 2
+        "#
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows.into_iter().map(|r| (r.blob_a, r.blob_b)).collect())
+}
+
 /// Distinct live cover blobs that do not yet have a current row in `cover_prints`
 /// (either missing or predating multi-scale `effective_side` analysis), with their
 /// blob store volume (if registered).
@@ -84,49 +110,6 @@ pub async fn unprinted_live_blobs(conn: &mut PgConnection) -> sqlx::Result<Vec<(
     .fetch_all(conn)
     .await?;
     Ok(rows.into_iter().map(|r| (r.blob_sha256, r.volume)).collect())
-}
-
-/// Loads all prints for currently live cover blobs.
-pub async fn load_live_prints(conn: &mut PgConnection) -> sqlx::Result<Vec<(String, ImagePrint)>> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT DISTINCT cp.blob_sha256, cp.width, cp.height, cp.size_bytes, cp.mime,
-               cp.phash, cp.dhash, cp.crop_phash, cp.color_sig, cp.bpp,
-               cp.jpeg_quality, cp.chroma_subsampling, cp.hf_ratio, cp.effective_side,
-               cp.blockiness, cp.likely_upscaled, cp.has_jpeg_artifacts
-        FROM cover_prints cp
-        JOIN covers c ON c.blob_sha256 = cp.blob_sha256 AND c.trashed_at IS NULL
-        ORDER BY cp.blob_sha256
-        "#
-    )
-    .fetch_all(conn)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| {
-            (
-                r.blob_sha256,
-                ImagePrint {
-                    width: r.width as u32,
-                    height: r.height as u32,
-                    size_bytes: r.size_bytes as u64,
-                    mime: r.mime,
-                    phash: r.phash as u64,
-                    dhash: r.dhash as u64,
-                    crop_phash: r.crop_phash.map(|v| v as u64),
-                    color_sig: r.color_sig,
-                    bpp: r.bpp,
-                    jpeg_quality: r.jpeg_quality.map(|q| q as u8),
-                    chroma_subsampling: r.chroma_subsampling,
-                    hf_ratio: r.hf_ratio,
-                    effective_side: r.effective_side.map(|s| s as u32),
-                    blockiness: r.blockiness,
-                    likely_upscaled: r.likely_upscaled,
-                    has_jpeg_artifacts: r.has_jpeg_artifacts,
-                },
-            )
-        })
-        .collect())
 }
 
 /// All `(blob_a, blob_b)` pairs already recorded in `cover_duplicates` (open or resolved).

@@ -11,6 +11,7 @@ pub mod artist;
 pub mod artist_commands;
 pub mod artist_merge;
 pub mod artists;
+pub mod compare_local;
 pub mod grouping;
 pub mod incompatible;
 pub mod groupings;

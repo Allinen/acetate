@@ -1,13 +1,15 @@
-//! Whole-library duplicate cover sweep for Settings → Health.
+//! Same-owner duplicate cover sweep for Settings → Health.
 //!
-//! Computes perceptual hashes and quality telemetry (`acetate-imageprint`) for any live
-//! cover blobs not yet printed, then compares all live cover blobs pairwise to flag
-//! visually duplicate covers and cropped variants for review.
+//! Finds distinct cover blob pairs that share a track or an album (typically created
+//! when tracks are merged), computes quality telemetry (`acetate-imageprint`) only for
+//! blobs participating in those pairs, and compares each pair directly at 128×128 using
+//! SSIM + 2nd-percentile block SSIM + RGB MAE rather than library-wide hash screening.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use acetate_imageprint::{FastKey, ImageMatch, ImagePrint, analyze_bytes, compare};
+use acetate_imageprint::{ImageMatch, ImagePrint, analyze_bytes, compare_images, decode_bytes};
 
 use crate::db;
 
@@ -21,21 +23,37 @@ pub(super) async fn check_with_summary(ctx: &Context) -> anyhow::Result<(Vec<Fin
     let mut findings = Vec::new();
     let mut err_count = 0usize;
 
-    // 1. Print any live cover blobs missing from `cover_prints`.
-    let unprinted = {
+    // 1. Load candidate pairs sharing the same track or album, minus pairs already recorded.
+    ctx.progress.step("finding shared-owner covers", 1);
+    let (candidate_pairs, unprinted_set) = {
         let mut tx = db::begin(&ctx.pool, None).await?;
         let system = db::as_system(&mut tx).await?;
-        let list = db::cover_duplicates::unprinted_live_blobs(&mut tx).await?;
+        let shared = db::cover_duplicates::same_owner_pairs(&mut tx).await?;
+        let existing = db::cover_duplicates::existing_pairs(&mut tx).await?;
+        let unprinted = db::cover_duplicates::unprinted_live_blobs(&mut tx).await?;
         system.end(&mut tx).await?;
-        list
-    };
 
-    if !unprinted.is_empty() {
-        ctx.progress.step("analyzing cover images", unprinted.len() as u64);
+        let candidates: Vec<(String, String)> = shared.into_iter().filter(|p| !existing.contains(p)).collect();
+        let needed: BTreeSet<String> = candidates
+            .iter()
+            .flat_map(|(a, b)| [a.clone(), b.clone()])
+            .collect();
+        let unprinted_needed: Vec<(String, Option<String>)> =
+            unprinted.into_iter().filter(|(sha, _)| needed.contains(sha)).collect();
+        (candidates, unprinted_needed)
+    };
+    ctx.progress.set_done(1);
+
+    if candidate_pairs.is_empty() {
+        return Ok((findings, None));
+    }
+
+    // 2. Print any candidate blobs missing from `cover_prints` (only those in shared-owner pairs).
+    if !unprinted_set.is_empty() {
+        ctx.progress.step("analyzing cover images", unprinted_set.len() as u64);
         let workers = sweep_workers();
 
-        // Process and persist in chunks of 500 so progress is saved incrementally and memory stays bounded.
-        for chunk in unprinted.chunks(500) {
+        for chunk in unprinted_set.chunks(250) {
             let mut resolved = Vec::with_capacity(chunk.len());
             for (sha, _volume) in chunk {
                 let path = ctx.store.path_for(sha).await;
@@ -91,82 +109,80 @@ pub(super) async fn check_with_summary(ctx: &Context) -> anyhow::Result<(Vec<Fin
             system.end(&mut tx).await?;
             tx.commit().await?;
         }
-        if err_count > 0 {
-            findings.push(Finding::note(format!("Skipped {err_count} unreadable cover image(s).")));
-        }
     }
 
-    // 2. Pairwise comparison of all live cover prints.
-    ctx.progress.step("loading cover prints", 1);
-    let (prints, existing) = {
-        let mut tx = db::begin(&ctx.pool, None).await?;
-        let system = db::as_system(&mut tx).await?;
-        let p = db::cover_duplicates::load_live_prints(&mut tx).await?;
-        let e = db::cover_duplicates::existing_pairs(&mut tx).await?;
-        system.end(&mut tx).await?;
-        (p, e)
-    };
-    ctx.progress.set_done(1);
-
-    let n = prints.len();
-    if n < 2 {
-        let summary = if err_count > 0 {
-            Some(format!("no new pairs ({err_count} unreadable)"))
-        } else {
-            None
-        };
-        return Ok((findings, summary));
+    // 3. Compare each same-owner pair directly at 128×128 (SSIM + p02 block SSIM + MAE).
+    let unique_shas: BTreeSet<String> = candidate_pairs
+        .iter()
+        .flat_map(|(a, b)| [a.clone(), b.clone()])
+        .collect();
+    let mut sha_paths = std::collections::HashMap::with_capacity(unique_shas.len());
+    for sha in unique_shas {
+        let path = ctx.store.path_for(&sha).await;
+        sha_paths.insert(sha, path);
     }
 
-    ctx.progress.step("comparing cover prints", n as u64);
+    ctx.progress.step("comparing same-owner covers", candidate_pairs.len() as u64);
     let workers = sweep_workers();
     let progress = ctx.progress.clone();
-    let fast_keys: Arc<Vec<FastKey>> = Arc::new(prints.iter().map(|(_, p)| FastKey::from_print(p)).collect());
-    let prints_arc = Arc::new(prints);
-    let existing_arc = Arc::new(existing);
+    let pairs_arc = Arc::new(candidate_pairs);
+    let paths_arc = Arc::new(sha_paths);
 
-    let matches: Vec<(String, String, ImageMatch)> = tokio::task::spawn_blocking(move || {
+    type MatchedPair = (String, String, ImageMatch);
+    let (matches, cmp_errs): (Vec<MatchedPair>, usize) = tokio::task::spawn_blocking(move || {
         let next_idx = AtomicUsize::new(0);
-        let parts: Vec<Vec<(String, String, ImageMatch)>> = std::thread::scope(|scope| {
+        let parts: Vec<(Vec<MatchedPair>, usize)> = std::thread::scope(|scope| {
             let mut handles = Vec::with_capacity(workers);
             for _ in 0..workers {
                 let next_idx = &next_idx;
-                let keys = &fast_keys;
-                let prints = &prints_arc;
-                let existing = &existing_arc;
+                let pairs = &pairs_arc;
+                let paths = &paths_arc;
                 let progress = &progress;
                 handles.push(scope.spawn(move || {
                     let mut out = Vec::new();
+                    let mut errs = 0usize;
                     loop {
-                        let start = next_idx.fetch_add(64, Relaxed);
-                        if start >= n {
+                        let i = next_idx.fetch_add(1, Relaxed);
+                        if i >= pairs.len() {
                             break;
                         }
-                        let end = (start + 64).min(n);
-                        for i in start..end {
-                            let ka = keys[i];
-                            for j in (i + 1)..n {
-                                if ka.is_candidate(keys[j]) {
-                                    let (sha_a, pa) = &prints[i];
-                                    let (sha_b, pb) = &prints[j];
-                                    if let Some(m) = compare(pa, pb)
-                                        && !existing.contains(&(sha_a.clone(), sha_b.clone()))
-                                    {
-                                        out.push((sha_a.clone(), sha_b.clone(), m));
-                                    }
-                                }
+                        let (sha_a, sha_b) = &pairs[i];
+                        let res = (|| -> anyhow::Result<Option<ImageMatch>> {
+                            let bytes_a = std::fs::read(&paths[sha_a])?;
+                            let bytes_b = std::fs::read(&paths[sha_b])?;
+                            let img_a = decode_bytes(&bytes_a)?;
+                            let img_b = decode_bytes(&bytes_b)?;
+                            Ok(compare_images(&img_a, &img_b))
+                        })();
+                        match res {
+                            Ok(Some(m)) => out.push((sha_a.clone(), sha_b.clone(), m)),
+                            Ok(None) => {}
+                            Err(err) => {
+                                tracing::warn!("cover comparison skipped for ({sha_a}, {sha_b}): {err:#}");
+                                errs += 1;
                             }
-                            progress.inc();
                         }
+                        progress.inc();
                     }
-                    out
+                    (out, errs)
                 }));
             }
             handles.into_iter().map(|h| h.join().unwrap_or_default()).collect()
         });
-        parts.into_iter().flatten().collect()
+        let mut all_matches = Vec::new();
+        let mut total_errs = 0usize;
+        for (m, e) in parts {
+            all_matches.extend(m);
+            total_errs += e;
+        }
+        (all_matches, total_errs)
     })
     .await?;
+    err_count += cmp_errs;
+
+    if err_count > 0 {
+        findings.push(Finding::note(format!("Skipped {err_count} unreadable cover image(s) or pair(s).")));
+    }
 
     let mut inserted = 0usize;
     if !matches.is_empty() {
@@ -183,7 +199,7 @@ pub(super) async fn check_with_summary(ctx: &Context) -> anyhow::Result<(Vec<Fin
 
     if inserted > 0 {
         findings.push(Finding::note(format!(
-            "Found {inserted} new duplicate cover pair(s) for review."
+            "Found {inserted} new duplicate cover pair(s) on tracks/albums for review."
         )));
     }
 
