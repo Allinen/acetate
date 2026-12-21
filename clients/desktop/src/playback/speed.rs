@@ -139,7 +139,7 @@ impl<S: Source> Speed<S> {
         let rate = self.rate.max(8_000) as f32;
         // ~32 ms Hann window (even length so syn_hop = win_frames / 2 gives exact COLA = 1.0).
         let mut win_frames = ((rate * 0.032).round() as usize).max(64);
-        if win_frames % 2 != 0 {
+        if !win_frames.is_multiple_of(2) {
             win_frames += 1;
         }
         let syn_hop = win_frames / 2;
