@@ -6,7 +6,7 @@ use acetate_imageprint::{
     ImageMatch, ImagePrint, PixelMetrics, is_practically_identical, pick_identical_winner, quality_score,
 };
 use chrono::{DateTime, Utc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -259,6 +259,8 @@ pub struct DuplicateCoverItem {
 #[derive(Debug, Serialize)]
 pub struct DuplicateCoversPage {
     pub total: i64,
+    pub identical_total: i64,
+    pub recommended_total: i64,
     pub items: Vec<DuplicateCoverItem>,
 }
 
@@ -387,24 +389,26 @@ async fn blobs_for_text_query(conn: &mut PgConnection, text_q: &str) -> sqlx::Re
     .await
 }
 
-/// Lists open duplicate cover pairs visible to the current user, with full quality
-/// telemetry, usage counts, artists, comments, and sources for both sides, plus the total open count.
-pub async fn list_open(
+struct ResolvedFilterBlobs {
+    artist_id_blobs: Option<Vec<String>>,
+    artist_q_blobs: Option<Vec<String>>,
+    text_q_blobs: Option<Vec<String>>,
+}
+
+/// Precomputes matching blob sets for any active artist/text filters once up front.
+/// Returns `Ok(None)` when an active filter matches zero blobs.
+async fn resolve_filter_blobs(
     conn: &mut PgConnection,
-    limit: i64,
-    offset: i64,
     filter: &ListOpenFilter<'_>,
-) -> sqlx::Result<DuplicateCoversPage> {
+) -> sqlx::Result<Option<ResolvedFilterBlobs>> {
     let artist_q = filter.artist.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
     let text_q = filter.q.map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
 
-    // Precompute matching blob sets for any active artist/text filters once up front,
-    // avoiding per-pair subqueries and COALESCE joins against `artists`.
     let artist_id_blobs = match filter.artist_id {
         Some(aid) => {
             let blobs = blobs_for_artist_id(&mut *conn, aid).await?;
             if blobs.is_empty() {
-                return Ok(DuplicateCoversPage { total: 0, items: Vec::new() });
+                return Ok(None);
             }
             Some(blobs)
         }
@@ -414,7 +418,7 @@ pub async fn list_open(
         Some(q) => {
             let blobs = blobs_for_artist_query(&mut *conn, q).await?;
             if blobs.is_empty() {
-                return Ok(DuplicateCoversPage { total: 0, items: Vec::new() });
+                return Ok(None);
             }
             Some(blobs)
         }
@@ -424,12 +428,179 @@ pub async fn list_open(
         Some(q) => {
             let blobs = blobs_for_text_query(&mut *conn, q).await?;
             if blobs.is_empty() {
-                return Ok(DuplicateCoversPage { total: 0, items: Vec::new() });
+                return Ok(None);
             }
             Some(blobs)
         }
         None => None,
     };
+
+    Ok(Some(ResolvedFilterBlobs { artist_id_blobs, artist_q_blobs, text_q_blobs }))
+}
+
+async fn load_prints(conn: &mut PgConnection, shas: &[String]) -> sqlx::Result<HashMap<String, ImagePrint>> {
+    if shas.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let prints = sqlx::query!(
+        r#"
+        SELECT blob_sha256, width, height, size_bytes, mime, phash, dhash, crop_phash,
+               color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, effective_side,
+               blockiness, likely_upscaled, has_jpeg_artifacts
+        FROM cover_prints
+        WHERE blob_sha256 = ANY($1)
+        "#,
+        shas
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut print_by_sha: HashMap<String, ImagePrint> = HashMap::with_capacity(prints.len());
+    for r in prints {
+        print_by_sha.insert(
+            r.blob_sha256,
+            ImagePrint {
+                width: r.width as u32,
+                height: r.height as u32,
+                size_bytes: r.size_bytes as u64,
+                mime: r.mime,
+                phash: r.phash as u64,
+                dhash: r.dhash as u64,
+                crop_phash: r.crop_phash.map(|v| v as u64),
+                color_sig: r.color_sig,
+                bpp: r.bpp,
+                jpeg_quality: r.jpeg_quality.map(|q| q as u8),
+                chroma_subsampling: r.chroma_subsampling,
+                hf_ratio: r.hf_ratio,
+                effective_side: r.effective_side.map(|s| s as u32),
+                blockiness: r.blockiness,
+                likely_upscaled: r.likely_upscaled,
+                has_jpeg_artifacts: r.has_jpeg_artifacts,
+            },
+        );
+    }
+    Ok(print_by_sha)
+}
+
+async fn load_sourced_blobs(conn: &mut PgConnection, shas: &[String]) -> sqlx::Result<HashSet<String>> {
+    if shas.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let sourced: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT c.blob_sha256 FROM covers c JOIN sources s ON s.cover_id = c.id WHERE c.trashed_at IS NULL AND c.blob_sha256 = ANY($1)",
+    )
+    .bind(shas)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(sourced.into_iter().collect())
+}
+
+async fn load_blob_usage_counts(conn: &mut PgConnection, shas: &[String]) -> sqlx::Result<HashMap<String, u64>> {
+    if shas.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT blob_sha256, COUNT(*) FROM covers WHERE trashed_at IS NULL AND blob_sha256 = ANY($1) GROUP BY blob_sha256",
+    )
+    .bind(shas)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows.into_iter().map(|(sha, n)| (sha, n.max(0) as u64)).collect())
+}
+
+async fn load_open_pairs_page(
+    conn: &mut PgConnection,
+    filter: &ListOpenFilter<'_>,
+    blobs: &ResolvedFilterBlobs,
+    limit: i64,
+    offset: i64,
+) -> sqlx::Result<Vec<OpenPairRow>> {
+    sqlx::query_as!(
+        OpenPairRow,
+        r#"
+            SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist,
+                   cd.ssim, cd.p02_ssim, cd.mae, cd.mean_chroma, cd.p98_chroma, cd.created_at,
+                   COUNT(*) OVER () AS "total!"
+            FROM cover_duplicates cd
+            WHERE cd.resolved_at IS NULL
+              AND ($1::text IS NULL OR cd.match_kind = $1)
+              AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))
+              AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))
+              AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))
+            ORDER BY
+                cd.match_kind = 'visual_duplicate' DESC,
+                cd.phash_dist ASC,
+                cd.created_at DESC,
+                cd.id ASC
+            LIMIT $5 OFFSET $6
+            "#,
+        filter.match_kind,
+        blobs.artist_id_blobs.as_deref(),
+        blobs.artist_q_blobs.as_deref(),
+        blobs.text_q_blobs.as_deref(),
+        limit,
+        offset,
+    )
+    .fetch_all(&mut *conn)
+    .await
+}
+
+async fn load_matching_open_pairs(
+    conn: &mut PgConnection,
+    filter: &ListOpenFilter<'_>,
+    blobs: &ResolvedFilterBlobs,
+) -> sqlx::Result<Vec<OpenPairRow>> {
+    load_open_pairs_page(&mut *conn, filter, blobs, i64::MAX, 0).await
+}
+
+async fn count_actionable(
+    conn: &mut PgConnection,
+    filter: &ListOpenFilter<'_>,
+    blobs: &ResolvedFilterBlobs,
+) -> sqlx::Result<(i64, i64)> {
+    let all_pairs = load_matching_open_pairs(&mut *conn, filter, blobs).await?;
+    if all_pairs.is_empty() {
+        return Ok((0, 0));
+    }
+    let mut shas: Vec<String> = all_pairs.iter().flat_map(|p| [p.blob_a.clone(), p.blob_b.clone()]).collect();
+    shas.sort();
+    shas.dedup();
+    let print_by_sha = load_prints(&mut *conn, &shas).await?;
+    let sourced = load_sourced_blobs(&mut *conn, &shas).await?;
+
+    let mut identical_total = 0i64;
+    let mut recommended_total = 0i64;
+    for pair in &all_pairs {
+        let (Some(pa), Some(pb)) = (print_by_sha.get(&pair.blob_a), print_by_sha.get(&pair.blob_b)) else {
+            continue;
+        };
+        if let (Some(ssim), Some(p02_ssim), Some(mae), Some(mean_chroma), Some(p98_chroma)) =
+            (pair.ssim, pair.p02_ssim, pair.mae, pair.mean_chroma, pair.p98_chroma)
+            && is_practically_identical(pa, pb, &PixelMetrics { ssim, p02_ssim, mae, mean_chroma, p98_chroma })
+        {
+            identical_total += 1;
+        }
+        let rec = recommend_side(pa, sourced.contains(&pair.blob_a), pb, sourced.contains(&pair.blob_b));
+        if rec == "a" || rec == "b" {
+            recommended_total += 1;
+        }
+    }
+    Ok((identical_total, recommended_total))
+}
+
+/// Lists open duplicate cover pairs visible to the current user, with full quality
+/// telemetry, usage counts, artists, comments, and sources for both sides, plus the total open count.
+pub async fn list_open(
+    conn: &mut PgConnection,
+    limit: i64,
+    offset: i64,
+    filter: &ListOpenFilter<'_>,
+) -> sqlx::Result<DuplicateCoversPage> {
+    let Some(blobs) = resolve_filter_blobs(&mut *conn, filter).await? else {
+        return Ok(DuplicateCoversPage { total: 0, identical_total: 0, recommended_total: 0, items: Vec::new() });
+    };
+    let artist_id_blobs = blobs.artist_id_blobs.as_deref();
+    let artist_q_blobs = blobs.artist_q_blobs.as_deref();
+    let text_q_blobs = blobs.text_q_blobs.as_deref();
 
     let pairs = if filter.sort_by_artist {
         // Compute the primary artist once per distinct involved blob rather than via a
@@ -502,50 +673,23 @@ pub async fn list_open(
             LIMIT $5 OFFSET $6
             "#,
             filter.match_kind,
-            artist_id_blobs.as_deref(),
-            artist_q_blobs.as_deref(),
-            text_q_blobs.as_deref(),
+            artist_id_blobs,
+            artist_q_blobs,
+            text_q_blobs,
             limit,
             offset,
         )
         .fetch_all(&mut *conn)
         .await?
     } else {
-        sqlx::query_as!(
-            OpenPairRow,
-            r#"
-            SELECT cd.id, cd.blob_a, cd.blob_b, cd.match_kind, cd.phash_dist, cd.dhash_dist, cd.color_dist,
-                   cd.ssim, cd.p02_ssim, cd.mae, cd.mean_chroma, cd.p98_chroma, cd.created_at,
-                   COUNT(*) OVER () AS "total!"
-            FROM cover_duplicates cd
-            WHERE cd.resolved_at IS NULL
-              AND ($1::text IS NULL OR cd.match_kind = $1)
-              AND ($2::text[] IS NULL OR cd.blob_a = ANY($2) OR cd.blob_b = ANY($2))
-              AND ($3::text[] IS NULL OR cd.blob_a = ANY($3) OR cd.blob_b = ANY($3))
-              AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))
-            ORDER BY
-                cd.match_kind = 'visual_duplicate' DESC,
-                cd.phash_dist ASC,
-                cd.created_at DESC,
-                cd.id ASC
-            LIMIT $5 OFFSET $6
-            "#,
-            filter.match_kind,
-            artist_id_blobs.as_deref(),
-            artist_q_blobs.as_deref(),
-            text_q_blobs.as_deref(),
-            limit,
-            offset,
-        )
-        .fetch_all(&mut *conn)
-        .await?
+        load_open_pairs_page(&mut *conn, filter, &blobs, limit, offset).await?
     };
 
     if pairs.is_empty() {
-        let total = if offset == 0 {
-            0
+        let (total, identical_total, recommended_total) = if offset == 0 {
+            (0, 0, 0)
         } else {
-            sqlx::query_scalar!(
+            let total = sqlx::query_scalar!(
                 r#"
                 SELECT COUNT(*) AS "count!"
                 FROM cover_duplicates cd
@@ -556,59 +700,27 @@ pub async fn list_open(
                   AND ($4::text[] IS NULL OR cd.blob_a = ANY($4) OR cd.blob_b = ANY($4))
                 "#,
                 filter.match_kind,
-                artist_id_blobs.as_deref(),
-                artist_q_blobs.as_deref(),
-                text_q_blobs.as_deref(),
+                artist_id_blobs,
+                artist_q_blobs,
+                text_q_blobs,
             )
             .fetch_one(&mut *conn)
-            .await?
+            .await?;
+            let (id_t, rec_t) = count_actionable(&mut *conn, filter, &blobs).await?;
+            (total, id_t, rec_t)
         };
-        return Ok(DuplicateCoversPage { total, items: Vec::new() });
+        return Ok(DuplicateCoversPage { total, identical_total, recommended_total, items: Vec::new() });
     }
 
     let total = pairs[0].total;
+    let (identical_total, recommended_total) = count_actionable(&mut *conn, filter, &blobs).await?;
 
     let mut shas: Vec<String> = pairs.iter().flat_map(|p| [p.blob_a.clone(), p.blob_b.clone()]).collect();
     shas.sort();
     shas.dedup();
 
     // Load prints for all involved blobs.
-    let prints = sqlx::query!(
-        r#"
-        SELECT blob_sha256, width, height, size_bytes, mime, phash, dhash, crop_phash,
-               color_sig, bpp, jpeg_quality, chroma_subsampling, hf_ratio, effective_side,
-               blockiness, likely_upscaled, has_jpeg_artifacts
-        FROM cover_prints
-        WHERE blob_sha256 = ANY($1)
-        "#,
-        &shas
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut print_by_sha: HashMap<String, ImagePrint> = HashMap::new();
-    for r in prints {
-        print_by_sha.insert(
-            r.blob_sha256,
-            ImagePrint {
-                width: r.width as u32,
-                height: r.height as u32,
-                size_bytes: r.size_bytes as u64,
-                mime: r.mime,
-                phash: r.phash as u64,
-                dhash: r.dhash as u64,
-                crop_phash: r.crop_phash.map(|v| v as u64),
-                color_sig: r.color_sig,
-                bpp: r.bpp,
-                jpeg_quality: r.jpeg_quality.map(|q| q as u8),
-                chroma_subsampling: r.chroma_subsampling,
-                hf_ratio: r.hf_ratio,
-                effective_side: r.effective_side.map(|s| s as u32),
-                blockiness: r.blockiness,
-                likely_upscaled: r.likely_upscaled,
-                has_jpeg_artifacts: r.has_jpeg_artifacts,
-            },
-        );
-    }
+    let print_by_sha = load_prints(&mut *conn, &shas).await?;
 
     // Load all live cover rows for these blobs (respecting RLS).
     let covers = sqlx::query!(
@@ -826,7 +938,7 @@ pub async fn list_open(
             b: build_info(&pair.blob_b, pb, agg_b),
         });
     }
-    Ok(DuplicateCoversPage { total, items: out })
+    Ok(DuplicateCoversPage { total, identical_total, recommended_total, items: out })
 }
 
 /// Marks a duplicate cover pair as not duplicates so future sweeps skip it.
@@ -992,6 +1104,142 @@ pub async fn bulk_merge(
     }
 
     Ok(BulkMergeCoverOutcome { merged, skipped, failed })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkMergeMode {
+    /// Merge every matching open pair where [`is_practically_identical`] is true,
+    /// choosing the winner with [`pick_identical_winner`].
+    Identical,
+    /// Merge every matching open pair where [`recommend_side`] picks `"a"` or `"b"`,
+    /// skipping ties.
+    Recommended,
+}
+
+#[derive(Debug, Serialize)]
+pub struct BulkMergeAllOutcome {
+    pub merged: usize,
+    pub auto_resolved: usize,
+    pub skipped: usize,
+    pub updated_covers: usize,
+    pub trashed_covers: usize,
+}
+
+/// Merges all open duplicate cover pairs matching `filter` according to `mode` in one pass.
+///
+/// Tracks loser blobs resolved during this pass so pairs that were auto-resolved by an
+/// earlier merge in the same batch are skipped without extra lock queries. Ties (for
+/// `Recommended`), non-identical pairs (for `Identical`), and pairs missing prints are
+/// counted in `skipped`.
+pub async fn bulk_merge_all(
+    conn: &mut PgConnection,
+    mode: BulkMergeMode,
+    filter: &ListOpenFilter<'_>,
+) -> anyhow::Result<BulkMergeAllOutcome> {
+    let Some(blobs) = resolve_filter_blobs(&mut *conn, filter).await? else {
+        return Ok(BulkMergeAllOutcome {
+            merged: 0,
+            auto_resolved: 0,
+            skipped: 0,
+            updated_covers: 0,
+            trashed_covers: 0,
+        });
+    };
+
+    let pairs = load_matching_open_pairs(&mut *conn, filter, &blobs).await?;
+    if pairs.is_empty() {
+        return Ok(BulkMergeAllOutcome {
+            merged: 0,
+            auto_resolved: 0,
+            skipped: 0,
+            updated_covers: 0,
+            trashed_covers: 0,
+        });
+    }
+
+    let mut shas: Vec<String> = pairs.iter().flat_map(|p| [p.blob_a.clone(), p.blob_b.clone()]).collect();
+    shas.sort();
+    shas.dedup();
+
+    let print_by_sha = load_prints(&mut *conn, &shas).await?;
+    let usage_by_sha = match mode {
+        BulkMergeMode::Identical => load_blob_usage_counts(&mut *conn, &shas).await?,
+        BulkMergeMode::Recommended => HashMap::new(),
+    };
+    let sourced_blobs = match mode {
+        BulkMergeMode::Identical => HashSet::new(),
+        BulkMergeMode::Recommended => load_sourced_blobs(&mut *conn, &shas).await?,
+    };
+
+    let mut resolved_losers: HashSet<String> = HashSet::new();
+    let mut merged = 0usize;
+    let mut auto_resolved = 0usize;
+    let mut skipped = 0usize;
+    let mut updated_covers = 0usize;
+    let mut trashed_covers = 0usize;
+
+    for pair in pairs {
+        if resolved_losers.contains(&pair.blob_a) || resolved_losers.contains(&pair.blob_b) {
+            continue;
+        }
+        let (Some(pa), Some(pb)) = (print_by_sha.get(&pair.blob_a), print_by_sha.get(&pair.blob_b)) else {
+            skipped += 1;
+            continue;
+        };
+
+        let winner_sha256 = match mode {
+            BulkMergeMode::Identical => {
+                let (Some(ssim), Some(p02_ssim), Some(mae), Some(mean_chroma), Some(p98_chroma)) =
+                    (pair.ssim, pair.p02_ssim, pair.mae, pair.mean_chroma, pair.p98_chroma)
+                else {
+                    skipped += 1;
+                    continue;
+                };
+                if !is_practically_identical(pa, pb, &PixelMetrics { ssim, p02_ssim, mae, mean_chroma, p98_chroma }) {
+                    skipped += 1;
+                    continue;
+                }
+                let a_uses = usage_by_sha.get(&pair.blob_a).copied().unwrap_or(0);
+                let b_uses = usage_by_sha.get(&pair.blob_b).copied().unwrap_or(0);
+                match pick_identical_winner(pa, a_uses, pb, b_uses) {
+                    std::cmp::Ordering::Less => &pair.blob_b,
+                    std::cmp::Ordering::Greater | std::cmp::Ordering::Equal => &pair.blob_a,
+                }
+            }
+            BulkMergeMode::Recommended => {
+                let a_has_sources = sourced_blobs.contains(&pair.blob_a);
+                let b_has_sources = sourced_blobs.contains(&pair.blob_b);
+                match recommend_side(pa, a_has_sources, pb, b_has_sources) {
+                    "a" => &pair.blob_a,
+                    "b" => &pair.blob_b,
+                    _ => {
+                        skipped += 1;
+                        continue;
+                    }
+                }
+            }
+        };
+
+        match merge(&mut *conn, pair.id, winner_sha256, None).await {
+            Ok(outcome) => {
+                resolved_losers.insert(outcome.loser_sha256);
+                merged += 1;
+                auto_resolved += outcome.auto_resolved;
+                updated_covers += outcome.updated_covers;
+                trashed_covers += outcome.trashed_covers;
+            }
+            Err(err) => {
+                if matches!(err.downcast_ref::<EditRejected>(), Some(EditRejected::NotFound(_))) {
+                    skipped += 1;
+                } else {
+                    return Err(err);
+                }
+            }
+        }
+    }
+
+    Ok(BulkMergeAllOutcome { merged, auto_resolved, skipped, updated_covers, trashed_covers })
 }
 
 #[derive(Debug, Serialize)]

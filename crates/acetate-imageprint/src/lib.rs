@@ -390,7 +390,7 @@ pub fn compare_images(img_a: &DynamicImage, img_b: &DynamicImage) -> Option<Imag
     let m = compute_128x128_metrics(&ra_rgb, &rb_rgb);
 
     if m.ssim >= 0.94
-        && m.p02_ssim >= 0.80
+        && m.p02_ssim >= 0.85
         && m.mae <= 8.0
         && m.mean_chroma <= 12.0
         && m.p98_chroma <= 35.0

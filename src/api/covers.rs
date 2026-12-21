@@ -377,6 +377,51 @@ pub async fn bulk_merge_duplicates(
 }
 
 #[derive(Debug, Deserialize)]
+pub struct BulkMergeAllDuplicates {
+    mode: db::cover_duplicates::BulkMergeMode,
+    #[serde(default)]
+    match_kind: Option<String>,
+    #[serde(default)]
+    artist_id: Option<Uuid>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+/// `POST /api/covers/duplicates/bulk-merge-all`,
+/// JSON `{"mode": "identical" | "recommended", "match_kind"?: ..., "artist_id"?: ..., "artist"?: ..., "q"?: ..., "dry_run"?: bool}`:
+/// merges all open duplicate cover pairs matching the filter in a single transaction.
+pub async fn bulk_merge_all_duplicates(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(body): Json<BulkMergeAllDuplicates>,
+) -> Result<Json<db::cover_duplicates::BulkMergeAllOutcome>, AppError> {
+    let match_kind = match body.match_kind.as_deref() {
+        Some("visual_duplicate") => Some("visual_duplicate"),
+        Some("variant") => Some("variant"),
+        _ => None,
+    };
+    let filter = db::cover_duplicates::ListOpenFilter {
+        match_kind,
+        artist_id: body.artist_id,
+        artist: body.artist.as_deref(),
+        q: body.q.as_deref(),
+        sort_by_artist: false,
+    };
+    let mut tx = state.db(&user).await?;
+    let outcome = db::cover_duplicates::bulk_merge_all(&mut tx, body.mode, &filter).await?;
+    if body.dry_run {
+        tx.rollback().await?;
+    } else {
+        tx.commit().await?;
+    }
+    Ok(Json(outcome))
+}
+
+#[derive(Debug, Deserialize)]
 pub struct BulkDismissDuplicates {
     ids: Vec<Uuid>,
 }

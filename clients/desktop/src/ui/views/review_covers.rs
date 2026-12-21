@@ -18,7 +18,7 @@ use crate::details::Source;
 use crate::ui::covers::Original;
 use crate::ui::selection::Selection;
 use crate::ui::theme::{font, medium, semibold, PALETTE as P};
-use crate::ui::{widgets, Action, Page, Shell};
+use crate::ui::{modal, widgets, Action, Page, Shell};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CoverOwnerSummary {
@@ -144,6 +144,10 @@ impl DuplicateCoverItem {
 #[derive(Debug, Clone, Deserialize)]
 struct DuplicateCoversPage {
     total: i64,
+    #[serde(default)]
+    identical_total: i64,
+    #[serde(default)]
+    recommended_total: i64,
     items: Vec<DuplicateCoverItem>,
 }
 
@@ -171,6 +175,19 @@ struct BulkMergeCoverOutcome {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+struct BulkMergeAllOutcome {
+    merged: usize,
+    #[serde(default)]
+    auto_resolved: usize,
+    #[serde(default)]
+    skipped: usize,
+    #[serde(default)]
+    updated_covers: usize,
+    #[serde(default)]
+    trashed_covers: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 struct BulkDismissOutcome {
     dismissed: usize,
 }
@@ -179,6 +196,7 @@ enum ActionDone {
     Merged { id: Uuid, loser_sha256: String, auto_resolved: usize, msg: String },
     Dismissed { id: Uuid, msg: String },
     BulkMerged { ids: Vec<Uuid>, losers: HashSet<String>, auto_resolved: usize, msg: String },
+    BulkMergedAll { msg: String },
     BulkDismissed { ids: Vec<Uuid>, count: usize, msg: String },
 }
 
@@ -239,6 +257,8 @@ enum ConfirmMerge {
 pub struct DuplicateCovers {
     items: Vec<DuplicateCoverItem>,
     total: i64,
+    identical_total: i64,
+    recommended_total: i64,
     applied_filter: String,
     applied_sort_artist: bool,
     pending_filter: Option<(String, Instant)>,
@@ -251,6 +271,7 @@ pub struct DuplicateCovers {
     last_bar_identical: usize,
     last_bar_all: usize,
     confirm_bulk_merge: Option<ConfirmMerge>,
+    confirm_merge_all: Option<ConfirmMerge>,
     loading: bool,
     loaded: Arc<Mutex<Option<PageLoad>>>,
     busy: bool,
@@ -342,6 +363,8 @@ impl DuplicateCovers {
             match load.result {
                 Ok(page) => {
                     self.total = page.total;
+                    self.identical_total = page.identical_total;
+                    self.recommended_total = page.recommended_total;
                     if load.append {
                         for item in page.items {
                             if !self.items.iter().any(|existing| existing.id == item.id) {
@@ -368,6 +391,7 @@ impl DuplicateCovers {
         if let Some(res) = action {
             self.busy = false;
             self.confirm_bulk_merge = None;
+            self.confirm_merge_all = None;
             match res {
                 Ok(ActionDone::Merged { id, loser_sha256, auto_resolved, msg }) => {
                     let pos = self.items.iter().position(|i| i.id == id).unwrap_or(0);
@@ -417,6 +441,16 @@ impl DuplicateCovers {
                     // Refill from offset 0 so newly surfaced recommended pairs are immediately
                     // available for bulk merging and `total` reflects the exact server count.
                     self.fetch_page(shell, 0, prev_len.clamp(PAGE_SIZE, MAX_PAGE_SIZE), false);
+                }
+                Ok(ActionDone::BulkMergedAll { msg }) => {
+                    self.items.clear();
+                    self.marked.clear();
+                    self.selected = None;
+                    self.comment.clear();
+                    self.swapped = false;
+                    self.status = Some(Ok(msg));
+                    shell.act(Action::RefreshLibrary);
+                    self.fetch_page(shell, 0, PAGE_SIZE, false);
                 }
                 Ok(ActionDone::BulkDismissed { ids, count, msg }) => {
                     let prev_len = self.items.len();
@@ -478,6 +512,7 @@ impl DuplicateCovers {
             self.selected = None;
             self.marked.clear();
             self.confirm_bulk_merge = None;
+            self.confirm_merge_all = None;
             self.fetch_page(shell, 0, PAGE_SIZE, false);
         }
     }
@@ -498,6 +533,7 @@ impl DuplicateCovers {
                 self.selected = None;
                 self.marked.clear();
                 self.confirm_bulk_merge = None;
+                self.confirm_merge_all = None;
                 self.refresh(shell);
             }
             ui.separator();
@@ -528,6 +564,31 @@ impl DuplicateCovers {
             {
                 self.marked.set(id_ids);
                 self.confirm_bulk_merge = None;
+            }
+            if shell.account.can("edit_metadata") {
+                ui.separator();
+                let id_total = self.identical_total.max(0) as usize;
+                let rec_total = self.recommended_total.max(0) as usize;
+                if ui
+                    .add_enabled(
+                        !self.busy && id_total > 0,
+                        egui::Button::new(format!("Merge all identical ({})", crate::ui::thousands(id_total))).small(),
+                    )
+                    .on_hover_text("Merge all practically identical duplicate pairs across the current view / whole library")
+                    .clicked()
+                {
+                    self.confirm_merge_all = Some(ConfirmMerge::Identical);
+                }
+                if ui
+                    .add_enabled(
+                        !self.busy && rec_total > 0,
+                        egui::Button::new(format!("Merge all recommended ({})", crate::ui::thousands(rec_total))).small(),
+                    )
+                    .on_hover_text("Merge all duplicate pairs with a recommended winner (ties skipped) across the current view / whole library")
+                    .clicked()
+                {
+                    self.confirm_merge_all = Some(ConfirmMerge::Recommended);
+                }
             }
             if self.total > 0 {
                 ui.add_space(6.0);
@@ -612,6 +673,7 @@ impl DuplicateCovers {
 
         // Bulk action bar (glides down/up like Review's marking bar).
         self.show_bulk_bar(ui, shell);
+        self.show_merge_all_modal(ui.ctx(), shell);
 
         let rest = ui.available_rect_before_wrap();
         let list_w = 320.0f32.min(rest.width() * 0.28);
@@ -1263,6 +1325,112 @@ impl DuplicateCovers {
                     msg: format!("{}.", parts.join(", ")),
                 })
             };
+            *out.lock().unwrap() = Some(res);
+            ctx.request_repaint();
+        });
+    }
+
+    fn show_merge_all_modal(&mut self, ctx: &egui::Context, shell: &mut Shell) {
+        let Some(kind) = self.confirm_merge_all else {
+            return;
+        };
+        shell.modal_open = true;
+        let filtered = !self.applied_filter.trim().is_empty();
+        let (title, count, rule) = match kind {
+            ConfirmMerge::Identical => (
+                "Merge all identical covers",
+                self.identical_total.max(0) as usize,
+                "Keeps the native image over upscaled copies, then lossless over lossy formats, then the smaller file (most-used on ties).",
+            ),
+            ConfirmMerge::Recommended => (
+                "Merge all recommended covers",
+                self.recommended_total.max(0) as usize,
+                "Keeps the higher-scoring cover based on quality, resolution, artifacts, and sources. Ties are left open for manual review.",
+            ),
+        };
+        let scope = if filtered {
+            format!("Matching filter “{}”", self.applied_filter.trim())
+        } else {
+            "Across the entire library".to_string()
+        };
+        let mut start_merge = false;
+        let mut cancel = false;
+        let closed = modal::show(ctx, "dup-covers-merge-all", title, Vec2::new(460.0, 210.0), |ui| {
+            ui.label(
+                RichText::new(format!("{scope}: up to {} duplicate pair(s) will be merged in one transaction.", crate::ui::thousands(count)))
+                    .color(P.text),
+            );
+            ui.add_space(6.0);
+            ui.label(RichText::new(rule).color(P.muted).small());
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Pairs auto-resolved by an earlier merge in the same batch are skipped. When an owner has both covers, the losing cover is moved to Trash.")
+                    .color(P.faint)
+                    .small(),
+            );
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                let btn = if self.busy {
+                    "Merging…".to_string()
+                } else {
+                    format!("Merge {} pair(s)", crate::ui::thousands(count))
+                };
+                if ui
+                    .add_enabled(!self.busy && count > 0 && shell.account.can("edit_metadata"), egui::Button::new(btn))
+                    .clicked()
+                {
+                    start_merge = true;
+                }
+                if ui.add_enabled(!self.busy, egui::Button::new("Cancel")).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if start_merge {
+            self.send_bulk_merge_all(shell, kind);
+        } else if (closed || cancel) && !self.busy {
+            self.confirm_merge_all = None;
+        }
+    }
+
+    fn send_bulk_merge_all(&mut self, shell: &Shell, kind: ConfirmMerge) {
+        self.busy = true;
+        self.status = None;
+        let mode = match kind {
+            ConfirmMerge::Identical => "identical",
+            ConfirmMerge::Recommended => "recommended",
+        };
+        let (artist, q) = parse_filter_params(&self.applied_filter);
+        let mut body = json!({ "mode": mode });
+        if let Some(artist) = artist {
+            body["artist"] = json!(artist);
+        }
+        if let Some(q) = q {
+            body["q"] = json!(q);
+        }
+        let (api, out, ctx) = (shell.api.clone(), self.action_result.clone(), shell.ctx.clone());
+        shell.runtime.spawn(async move {
+            let res = api
+                .send_json::<BulkMergeAllOutcome>(reqwest::Method::POST, "/api/covers/duplicates/bulk-merge-all", Some(body))
+                .await
+                .map(|o| {
+                    let mut parts = vec![format!("Merged {} pair(s)", crate::ui::thousands(o.merged))];
+                    if o.auto_resolved > 0 {
+                        parts.push(format!("auto-resolved {}", crate::ui::thousands(o.auto_resolved)));
+                    }
+                    if o.skipped > 0 {
+                        parts.push(format!("skipped {}", crate::ui::thousands(o.skipped)));
+                    }
+                    if o.updated_covers > 0 || o.trashed_covers > 0 {
+                        parts.push(format!(
+                            "updated {} / trashed {} cover(s)",
+                            crate::ui::thousands(o.updated_covers),
+                            crate::ui::thousands(o.trashed_covers)
+                        ));
+                    }
+                    ActionDone::BulkMergedAll { msg: format!("{}.", parts.join(", ")) }
+                })
+                .map_err(|e| e.message);
             *out.lock().unwrap() = Some(res);
             ctx.request_repaint();
         });
