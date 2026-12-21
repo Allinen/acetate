@@ -75,6 +75,8 @@ struct State {
     position: Duration,
     /// When `position` was reported.
     at: Instant,
+    /// Playback speed rate (1.0 = normal), used to advance `PlayerView::position_now`.
+    speed: f32,
     playing: bool,
     paused: bool,
     listen: Listen,
@@ -108,6 +110,7 @@ impl Player {
                 quality: None,
                 position: Duration::ZERO,
                 at: Instant::now(),
+                speed: 1.0,
                 playing: false,
                 paused: false,
                 listen: Listen::default(),
@@ -297,6 +300,20 @@ impl Player {
 
     pub fn seek(&self, to: Duration) {
         self.change(|s, out| s.seek(to, out));
+    }
+
+    /// Updates the playback speed rate used to interpolate `PlayerView::position_now`
+    /// between platform position reports.
+    pub fn set_speed(&self, speed: f32) {
+        let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
+        let mut s = self.state.lock().unwrap();
+        let now = Instant::now();
+        if s.playing && !s.paused {
+            let delta = now.saturating_duration_since(s.at).mul_f32(s.speed);
+            s.position += delta;
+        }
+        s.at = now;
+        s.speed = speed;
     }
 
     /// Stops and empties the list and the queue.
@@ -562,7 +579,7 @@ impl State {
             history: q.history.clone(),
             position: self.position,
             at: self.at,
-            rate: 1.0,
+            rate: self.speed,
             paused: self.paused,
             playing: self.playing,
             repeat: self.repeat,
@@ -851,6 +868,7 @@ mod tests {
             quality: None,
             position: Duration::ZERO,
             at: Instant::now(),
+            speed: 1.0,
             playing: false,
             paused: false,
             listen: Listen::default(),
@@ -947,5 +965,20 @@ mod tests {
         assert_eq!(current(&r.player), "10");
         r.player.next();
         assert_eq!(current(&r.player), "7");
+    }
+
+    #[test]
+    fn playback_speed_sets_view_rate() {
+        let r = rig();
+        r.player.play_list(items(&[1]), 0);
+        assert_eq!(r.player.view().rate, 1.0);
+        r.player.set_speed(0.5);
+        assert_eq!(r.player.view().rate, 0.5);
+        r.player.set_speed(1.5);
+        assert_eq!(r.player.view().rate, 1.5);
+        r.player.set_speed(0.0);
+        assert_eq!(r.player.view().rate, 1.0, "non-positive speed falls back to 1x");
+        r.player.set_speed(f32::NAN);
+        assert_eq!(r.player.view().rate, 1.0, "NaN speed falls back to 1x");
     }
 }

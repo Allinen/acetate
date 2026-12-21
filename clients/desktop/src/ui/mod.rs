@@ -141,6 +141,8 @@ pub enum Action {
     TogglePreservePitch,
     /// Lyrics timing: whether Bluetooth is in use, and the Bluetooth and other audio delays (ms).
     SetLyricsTiming { bluetooth: bool, bluetooth_delay_ms: u32, other_delay_ms: u32 },
+    /// Lyrics sync lead-in when jumping just before a line (`g`), in playback milliseconds.
+    SetLyricsLeadIn(u32),
     /// Switch between the Bluetooth and other lyrics timing delays.
     ToggleLyricsBluetooth,
     /// Loop the current track (or stop looping it).
@@ -1482,6 +1484,10 @@ impl App {
                     self.shell.settings.lyrics_bluetooth = bluetooth;
                     self.shell.settings.lyrics_bluetooth_delay_ms = bluetooth_delay_ms;
                     self.shell.settings.lyrics_other_delay_ms = other_delay_ms;
+                    self.settings_changed = Some(Instant::now());
+                }
+                Action::SetLyricsLeadIn(lead_in_ms) => {
+                    self.shell.settings.lyrics_lead_in_ms = lead_in_ms.min(crate::settings::MAX_LYRICS_LEAD_IN_MS);
                     self.settings_changed = Some(Instant::now());
                 }
                 Action::ToggleLyricsBluetooth => {

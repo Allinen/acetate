@@ -268,6 +268,7 @@ impl SoundTab {
         let mut bluetooth = shell.settings.lyrics_bluetooth;
         let mut bluetooth_ms = shell.settings.lyrics_bluetooth_delay_ms;
         let mut other_ms = shell.settings.lyrics_other_delay_ms;
+        let mut lead_in_ms = shell.settings.lyrics_lead_in_ms;
         let mut open_calibrator = false;
         egui::Grid::new("lyrics-timing").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
             ui.label(RichText::new("In use").color(P.muted));
@@ -292,13 +293,35 @@ impl SoundTab {
                 });
                 ui.end_row();
             }
+
+            ui.label(RichText::new("Sync lead-in").color(P.muted));
+            ui.horizontal(|ui| {
+                use crate::settings::{DEFAULT_LYRICS_LEAD_IN_MS, MAX_LYRICS_LEAD_IN_MS};
+                let mut secs = lead_in_ms as f32 / 1000.0;
+                let max_secs = MAX_LYRICS_LEAD_IN_MS as f32 / 1000.0;
+                let slider = egui::Slider::new(&mut secs, 0.0..=max_secs).step_by(0.1).show_value(false);
+                let resp = ui.add_sized([240.0, 20.0], slider);
+                if resp.double_clicked() {
+                    lead_in_ms = DEFAULT_LYRICS_LEAD_IN_MS;
+                } else if resp.changed() {
+                    lead_in_ms = ((secs * 10.0).round() as u32 * 100).min(MAX_LYRICS_LEAD_IN_MS);
+                }
+                ui.label(RichText::new(format!("{:.1} s", lead_in_ms as f32 / 1000.0)).color(P.muted));
+                if lead_in_ms != DEFAULT_LYRICS_LEAD_IN_MS && ui.button("Default").clicked() {
+                    lead_in_ms = DEFAULT_LYRICS_LEAD_IN_MS;
+                }
+            });
+            ui.end_row();
         });
         hint(
             ui,
-            "How much the sound is delayed on its way to your ears: delays synced lyrics by this much so a line lights up as it is sung (and counts when timing lyrics too). Double-click a slider for 0 ms.",
+            "How much the sound is delayed on its way to your ears: delays synced lyrics by this much so a line lights up as it is sung (and counts when timing lyrics too). Sync lead-in is how many playback seconds before a line g jumps in the lyrics sync editor.",
         );
         if (bluetooth, bluetooth_ms, other_ms) != (shell.settings.lyrics_bluetooth, shell.settings.lyrics_bluetooth_delay_ms, shell.settings.lyrics_other_delay_ms) {
             shell.act(Action::SetLyricsTiming { bluetooth, bluetooth_delay_ms: bluetooth_ms, other_delay_ms: other_ms });
+        }
+        if lead_in_ms != shell.settings.lyrics_lead_in_ms {
+            shell.act(Action::SetLyricsLeadIn(lead_in_ms));
         }
         if open_calibrator && self.calibrator.is_none() {
             if player.playing && !player.paused {

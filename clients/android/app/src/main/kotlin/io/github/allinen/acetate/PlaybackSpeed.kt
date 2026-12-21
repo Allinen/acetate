@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
+import uniffi.acetate_ffi.Playback
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -24,6 +25,7 @@ object PlaybackSpeed {
 
     private var prefs: android.content.SharedPreferences? = null
     private var player: ExoPlayer? = null
+    private var playback: Playback? = null
 
     var speed by mutableFloatStateOf(DEFAULT_SPEED)
         private set
@@ -39,6 +41,7 @@ object PlaybackSpeed {
     fun chooseSpeed(value: Float) {
         speed = ((value.coerceIn(MIN_SPEED, MAX_SPEED) * 20f).roundToInt() / 20f)
         prefs?.edit()?.putFloat("speed", speed)?.apply()
+        playback?.setSpeed(speed)
         apply()
     }
 
@@ -49,6 +52,12 @@ object PlaybackSpeed {
     }
 
     fun reset() = chooseSpeed(DEFAULT_SPEED)
+
+    /** The core playback controller; kept in sync so position interpolation matches [speed]. */
+    fun attachCore(playback: Playback) {
+        this.playback = playback
+        playback.setSpeed(speed)
+    }
 
     /** The service's player (null: it's gone). Must be called on the main thread. */
     fun attach(player: ExoPlayer?) {

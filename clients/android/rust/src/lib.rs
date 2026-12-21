@@ -2026,6 +2026,11 @@ impl Playback {
         self.player().set_quality(kbps);
     }
 
+    /// Updates the playback speed rate used to interpolate `position_ms` between position reports.
+    pub fn set_speed(&self, speed: f32) {
+        self.player().set_speed(speed);
+    }
+
     // ---- What the platform's player tells ----
 
     /// It went on to the next item by itself (not by a skip or a replace the core asked for).

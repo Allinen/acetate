@@ -6,6 +6,7 @@ import android.media.AudioManager
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToLong
 
 /**
  * How far to move the lyrics from the player's position, in milliseconds (positive:
@@ -14,6 +15,9 @@ import androidx.compose.runtime.setValue
  * is connected and one for everything else.
  */
 object LyricsTiming {
+    const val DEFAULT_LEAD_IN_MS = 1500
+    const val MAX_LEAD_IN_MS = 5000
+
     private var prefs: android.content.SharedPreferences? = null
     private var audio: AudioManager? = null
 
@@ -21,12 +25,16 @@ object LyricsTiming {
         private set
     var otherMs by mutableIntStateOf(0)
         private set
+    /** Lead-in when jumping just before a line in the lyrics sync screen, in playback ms. */
+    var leadInMs by mutableIntStateOf(DEFAULT_LEAD_IN_MS)
+        private set
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences("lyrics", Context.MODE_PRIVATE)
         audio = context.getSystemService(AudioManager::class.java)
         bluetoothMs = prefs?.getInt("bluetooth_ms", 0) ?: 0
         otherMs = prefs?.getInt("other_ms", 0) ?: 0
+        leadInMs = (prefs?.getInt("lead_in_ms", DEFAULT_LEAD_IN_MS) ?: DEFAULT_LEAD_IN_MS).coerceIn(0, MAX_LEAD_IN_MS)
     }
 
     fun setBluetooth(ms: Int) {
@@ -39,6 +47,11 @@ object LyricsTiming {
         prefs?.edit()?.putInt("other_ms", ms)?.apply()
     }
 
+    fun setLeadIn(ms: Int) {
+        leadInMs = ms.coerceIn(0, MAX_LEAD_IN_MS)
+        prefs?.edit()?.putInt("lead_in_ms", leadInMs)?.apply()
+    }
+
     /** Whether a Bluetooth headset or speaker is connected for music. */
     fun bluetoothConnected(): Boolean =
         audio?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.any {
@@ -48,4 +61,16 @@ object LyricsTiming {
 
     /** The offset for the way it's listened to now. */
     fun offsetMs(): Int = if (bluetoothConnected()) bluetoothMs else otherMs
+
+    /** The offset converted from real-time milliseconds into track milliseconds at [speed]. */
+    fun offsetMsAtSpeed(speed: Float): Long {
+        val rate = if (speed.isFinite() && speed > 0f) speed.toDouble() else 1.0
+        return (offsetMs() * rate).roundToLong()
+    }
+
+    /** The sync lead-in converted from playback milliseconds into track milliseconds at [speed]. */
+    fun leadInTrackMs(speed: Float): Long {
+        val rate = if (speed.isFinite() && speed > 0f) speed.toDouble() else 1.0
+        return (leadInMs * rate).roundToLong().coerceAtLeast(0L)
+    }
 }

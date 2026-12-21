@@ -196,6 +196,13 @@ pub fn current(lines: &[Line], position: Duration) -> Option<usize> {
     lines.partition_point(|l| l.at <= position).checked_sub(1)
 }
 
+/// Converts a real-time (wall-clock) duration in milliseconds (such as audio output
+/// latency or a sync lead-in) into track milliseconds at playback rate `speed`.
+pub fn delay_at_speed(delay_ms: u32, speed: f32) -> u32 {
+    let speed = if speed.is_finite() && speed > 0.0 { speed } else { 1.0 };
+    ((delay_ms as f64) * (speed as f64)).round().clamp(0.0, u32::MAX as f64) as u32
+}
+
 /// The line sung at `position`, when sound reaches the listener `delay_ms` after the
 /// player plays it.
 pub fn current_with_delay(lines: &[Line], position: Duration, delay_ms: u32) -> Option<usize> {
@@ -224,6 +231,15 @@ mod tests {
         assert_eq!(current_with_delay(&zero, Duration::from_millis(300), 300), Some(0));
         assert_eq!(current_with_delay(&zero, Duration::from_millis(2200), 300), Some(0));
         assert_eq!(current_with_delay(&zero, Duration::from_millis(2300), 300), Some(1));
+
+        // Real-time audio delay scales into track time with playback speed.
+        assert_eq!(delay_at_speed(300, 1.0), 300);
+        assert_eq!(delay_at_speed(300, 0.5), 150);
+        assert_eq!(delay_at_speed(300, 2.0), 600);
+        assert_eq!(delay_at_speed(1500, 0.5), 750);
+        assert_eq!(delay_at_speed(1500, 1.5), 2250);
+        assert_eq!(delay_at_speed(300, 0.0), 300, "invalid speed falls back to 1x");
+        assert_eq!(delay_at_speed(300, f32::NAN), 300, "NaN speed falls back to 1x");
     }
 
     #[test]

@@ -931,7 +931,8 @@ pub fn lyrics_lines(
         return;
     }
     let current = if is_playing {
-        lyrics::current_with_delay(&lines, player.position_now(), shell.settings.lyrics_delay_ms())
+        let delay_ms = lyrics::delay_at_speed(shell.settings.lyrics_delay_ms(), shell.settings.playback_speed);
+        lyrics::current_with_delay(&lines, player.position_now(), delay_ms)
     } else {
         None
     };

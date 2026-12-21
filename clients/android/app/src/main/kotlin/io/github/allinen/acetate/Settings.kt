@@ -94,6 +94,22 @@ private fun SoundTab(model: Model) {
     Slider(LyricsTiming.bluetoothMs.toFloat(), { LyricsTiming.setBluetooth((it / 50).toInt() * 50) }, valueRange = -500f..2000f)
     Text("Other: ${LyricsTiming.otherMs} ms", style = MaterialTheme.typography.labelLarge)
     Slider(LyricsTiming.otherMs.toFloat(), { LyricsTiming.setOther((it / 50).toInt() * 50) }, valueRange = -500f..2000f)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Sync lead-in: %.1f s".format(LyricsTiming.leadInMs / 1000f),
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            { LyricsTiming.setLeadIn(LyricsTiming.DEFAULT_LEAD_IN_MS) },
+            enabled = LyricsTiming.leadInMs != LyricsTiming.DEFAULT_LEAD_IN_MS,
+        ) { Text("Default") }
+    }
+    Slider(
+        LyricsTiming.leadInMs.toFloat(),
+        { LyricsTiming.setLeadIn(kotlin.math.round(it / 100f).toInt() * 100) },
+        valueRange = 0f..LyricsTiming.MAX_LEAD_IN_MS.toFloat(),
+    )
     Spacer(Modifier.height(20.dp))
 
     EqualizerSection()

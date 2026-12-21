@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Default lead-in when jumping just before a line in the lyrics sync editor (`g`), in
+/// playback (wall-clock) milliseconds.
+pub const DEFAULT_LYRICS_LEAD_IN_MS: u32 = 1500;
+/// Maximum configurable lyrics sync lead-in, in milliseconds.
+pub const MAX_LYRICS_LEAD_IN_MS: u32 = 5000;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -51,6 +57,9 @@ pub struct Settings {
     pub lyrics_bluetooth_delay_ms: u32,
     /// Audio delay to compensate for in synced lyrics otherwise, in milliseconds.
     pub lyrics_other_delay_ms: u32,
+    /// Lead-in when jumping just before a line in the lyrics sync editor (`g`), in
+    /// playback (wall-clock) milliseconds (0..=5000).
+    pub lyrics_lead_in_ms: u32,
 }
 
 impl Default for Settings {
@@ -76,6 +85,7 @@ impl Default for Settings {
             lyrics_bluetooth: false,
             lyrics_bluetooth_delay_ms: 0,
             lyrics_other_delay_ms: 0,
+            lyrics_lead_in_ms: DEFAULT_LYRICS_LEAD_IN_MS,
         }
     }
 }
@@ -128,6 +138,7 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"volume": 0.3}"#).unwrap();
         assert_eq!(s, Settings { volume: 0.3, ..Settings::default() });
         assert_eq!(s.lyrics_delay_ms(), 0);
+        assert_eq!(s.lyrics_lead_in_ms, DEFAULT_LYRICS_LEAD_IN_MS);
     }
 
     #[test]

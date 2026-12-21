@@ -150,7 +150,7 @@ private fun SyncScreen(model: Model, track: String, body: String, done: (String?
     val lines = remember(version) { draft.lines() }
     val cursor = remember(version) { draft.cursor().toInt() }
     var position by remember(track) { mutableLongStateOf(0L) }
-    var offset by remember(track) { mutableIntStateOf(LyricsTiming.offsetMs()) }
+    var offset by remember(track) { mutableLongStateOf(LyricsTiming.offsetMsAtSpeed(PlaybackSpeed.speed)) }
     var menu by remember(track) { mutableStateOf<Int?>(null) }
     var editing by remember(track) { mutableStateOf<Int?>(null) }
     var leaving by remember(track) { mutableStateOf(false) }
@@ -162,7 +162,7 @@ private fun SyncScreen(model: Model, track: String, body: String, done: (String?
         if (model.player.current?.id != track) model.playback.playTracks(listOf(track), 0uL)
         var asked = 0
         while (true) {
-            if (asked++ % 10 == 0) offset = LyricsTiming.offsetMs()
+            if (asked++ % 10 == 0) offset = LyricsTiming.offsetMsAtSpeed(PlaybackSpeed.speed)
             position = model.playback.state().positionMs.toLong()
             delay(100)
         }
@@ -208,7 +208,11 @@ private fun SyncScreen(model: Model, track: String, body: String, done: (String?
                         DropdownMenu(menu == i, { menu = null }) {
                             if (!line.tag && !line.heading) {
                                 DropdownMenuItem({ Text("Start here (tapping times this line next)") }, { draft.setCursor(i.toUInt()); changed(); menu = null })
-                                if (line.showsMs != null) DropdownMenuItem({ Text("Play from just before it") }, { model.playback.seek(((line.showsMs ?: 0L) - 2000L).coerceAtLeast(0L).toULong()); menu = null })
+                                if (line.showsMs != null) DropdownMenuItem({ Text("Play from just before it") }, {
+                                    val leadIn = LyricsTiming.leadInTrackMs(PlaybackSpeed.speed)
+                                    model.playback.seek(((line.showsMs ?: 0L) - leadIn).coerceAtLeast(0L).toULong())
+                                    menu = null
+                                })
                                 DropdownMenuItem({ Text("0.1 s earlier") }, { draft.nudge(i.toUInt(), -100L, heard); changed() })
                                 DropdownMenuItem({ Text("0.1 s later") }, { draft.nudge(i.toUInt(), 100L, heard); changed() })
                                 if (line.showsMs != null) DropdownMenuItem({ Text("No time") }, { draft.clearTime(i.toUInt()); changed(); menu = null })

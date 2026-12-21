@@ -361,10 +361,10 @@ private fun LyricsScreen(
     // Read often (a line is on time within a tenth of a second), moved by the timing setting.
     var heard by remember { mutableStateOf(position) }
     LaunchedEffect(state.current?.id, state.playing, state.paused) {
-        var offset = LyricsTiming.offsetMs()
+        var offset = LyricsTiming.offsetMsAtSpeed(PlaybackSpeed.speed)
         var asked = 0
         while (true) {
-            if (asked++ % 10 == 0) offset = LyricsTiming.offsetMs()
+            if (asked++ % 10 == 0) offset = LyricsTiming.offsetMsAtSpeed(PlaybackSpeed.speed)
             heard = model.playback.state().positionMs.toLong() + offset
             delay(100)
         }

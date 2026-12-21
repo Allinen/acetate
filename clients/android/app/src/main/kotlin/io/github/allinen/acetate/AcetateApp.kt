@@ -36,6 +36,7 @@ class AcetateApp : Application() {
         Themes.init(this)
         model = Model(filesDir.path)
         model.context = this
+        PlaybackSpeed.attachCore(model.playback)
         model.quality = Quality(this, model)
         model.playOrder = PlayOrder(this, model)
         // A network coming up may be the way to the server: it's asked at once, not at

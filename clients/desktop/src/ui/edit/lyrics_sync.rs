@@ -36,8 +36,6 @@ use crate::playback::PlayerView;
 use crate::ui::theme::{font, medium, semibold, PALETTE as P};
 use crate::ui::{playing_track, Action, Shell};
 
-/// `g` plays from this long before the line, to hear it coming.
-const LEAD_IN: Duration = Duration::from_secs(2);
 /// ←/→ move a line's time by this much.
 const NUDGE_MS: i64 = 100;
 /// Shift+←/→ seek by this much.
@@ -267,7 +265,10 @@ impl Sync {
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, d: &TrackDetail, player: &PlayerView, language: &str) -> bool {
         let playing_this = playing_track(player) == Some(d.id);
         let position = playing_this.then(|| player.position_now());
-        let delay_ms = shell.settings.lyrics_delay_ms();
+        let speed = shell.settings.playback_speed;
+        let raw_delay_ms = shell.settings.lyrics_delay_ms();
+        let delay_ms = lyrics::delay_at_speed(raw_delay_ms, speed);
+        let lead_in = Duration::from_millis(lyrics::delay_at_speed(shell.settings.lyrics_lead_in_ms, speed) as u64);
         let mut changed = false;
 
         // ---- Keys (outside text fields) ----
@@ -354,7 +355,7 @@ impl Sync {
             if pressed(Modifiers::NONE, Key::G)
                 && let Some(shows) = self.lines.get(self.cursor).and_then(|l| self.shows_at(l))
             {
-                play_from(shell, catalog, d, playing_this, Duration::from_millis(shows as u64).saturating_sub(LEAD_IN));
+                play_from(shell, catalog, d, playing_this, Duration::from_millis(shows as u64).saturating_sub(lead_in));
             }
             if self.languages && pressed(Modifiers::NONE, Key::L) {
                 let typed = self.lines.get(self.cursor).and_then(|l| l.language.clone()).unwrap_or_default();
@@ -387,8 +388,8 @@ impl Sync {
             if self.offset_ms != 0 {
                 ui.label(RichText::new(format!("· offset {:+} ms (taken into account)", self.offset_ms)).color(P.faint));
             }
-            if !shell.settings.lyrics_bluetooth && delay_ms > 0 {
-                ui.label(RichText::new(format!("· {delay_ms} ms delay")).color(P.faint));
+            if !shell.settings.lyrics_bluetooth && raw_delay_ms > 0 {
+                ui.label(RichText::new(format!("· {raw_delay_ms} ms delay")).color(P.faint));
             }
             crate::ui::widgets::lyrics_bluetooth_chip(ui, "sync-lyrics-bt", shell);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -683,5 +684,14 @@ mod tests {
         assert_eq!(sync.sung_at(Duration::from_millis(2200), 300), None, "not heard yet");
         assert_eq!(sync.sung_at(Duration::from_millis(2300), 300), Some(1), "lit as it is heard");
         assert_eq!(sync.sung_at(Duration::from_millis(2000), 0), Some(1), "on time without Bluetooth too");
+
+        // At 0.5x playback speed, 300 ms of real-time audio delay is 150 ms of track time.
+        let mut slow = Sync::new("one\ntwo");
+        let slow_delay = lyrics::delay_at_speed(300, 0.5);
+        assert_eq!(slow_delay, 150);
+        assert!(slow.tap(Some(Duration::from_millis(2150)), slow_delay));
+        assert_eq!(slow.text(), "[00:02.00]one\ntwo");
+        assert_eq!(slow.sung_at(Duration::from_millis(2100), slow_delay), None);
+        assert_eq!(slow.sung_at(Duration::from_millis(2150), slow_delay), Some(0));
     }
 }
