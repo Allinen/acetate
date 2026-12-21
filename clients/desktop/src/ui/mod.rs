@@ -135,6 +135,10 @@ pub enum Action {
     SetLoudness(bool, f32),
     /// Toggle ReplayGain / loudness normalization on or off.
     ToggleLoudness,
+    /// Playback speed (0.5..=2.0) and whether pitch correction is enabled.
+    SetPlaybackSpeed(f32, bool),
+    /// Toggle pitch correction when playback speed differs from 1.0×.
+    TogglePreservePitch,
     /// Lyrics timing: whether Bluetooth is in use, and the Bluetooth and other audio delays (ms).
     SetLyricsTiming { bluetooth: bool, bluetooth_delay_ms: u32, other_delay_ms: u32 },
     /// Switch between the Bluetooth and other lyrics timing delays.
@@ -1126,6 +1130,7 @@ impl App {
         shell.controller.set_equalizer(shell.settings.eq_enabled, shell.settings.eq_gains);
         shell.controller.set_loudness_cache_dir(&shell.data_dir);
         shell.controller.set_loudness(shell.settings.loudness_enabled, shell.settings.loudness_target_lufs);
+        shell.controller.set_speed(shell.settings.playback_speed, shell.settings.playback_preserve_pitch);
         shell.runtime.block_on(shell.controller.set_order(shell.settings.play_order));
         if let Some(output) = shell.settings.output.clone() {
             let c = shell.controller.clone();
@@ -1458,6 +1463,19 @@ impl App {
                     let enabled = !self.shell.settings.loudness_enabled;
                     self.shell.settings.loudness_enabled = enabled;
                     self.shell.controller.set_loudness(enabled, self.shell.settings.loudness_target_lufs);
+                    self.shell.settings.save(&self.shell.data_dir);
+                }
+                Action::SetPlaybackSpeed(speed, preserve_pitch) => {
+                    let speed = crate::playback::speed::clamp_speed(speed);
+                    self.shell.settings.playback_speed = speed;
+                    self.shell.settings.playback_preserve_pitch = preserve_pitch;
+                    self.shell.controller.set_speed(speed, preserve_pitch);
+                    self.settings_changed = Some(Instant::now());
+                }
+                Action::TogglePreservePitch => {
+                    let preserve_pitch = !self.shell.settings.playback_preserve_pitch;
+                    self.shell.settings.playback_preserve_pitch = preserve_pitch;
+                    self.shell.controller.set_speed(self.shell.settings.playback_speed, preserve_pitch);
                     self.shell.settings.save(&self.shell.data_dir);
                 }
                 Action::SetLyricsTiming { bluetooth, bluetooth_delay_ms, other_delay_ms } => {

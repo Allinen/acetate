@@ -146,10 +146,12 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView) {
 
     // Right: the queue position. Messages are a toast above the bar (they can be long).
     toast(ui, shell);
-    // The volume, at the far right; messages to its left.
+    // The volume, at the far right; speed button and messages to its left.
     let volume_rect = Rect::from_min_max(Pos2::new(full.right() - 150.0, full.top()), full.right_bottom());
     volume(ui, shell, player, volume_rect);
-    let messages_right = volume_rect.left() - 16.0;
+    let speed_rect = Rect::from_min_max(Pos2::new(volume_rect.left() - 60.0, full.top()), Pos2::new(volume_rect.left() - 8.0, full.bottom()));
+    speed_button(ui, shell, speed_rect);
+    let messages_right = speed_rect.left() - 12.0;
     let width = (messages_right - bar.right() - 70.0).max(80.0);
     let right_rect = Rect::from_min_max(Pos2::new(messages_right - width, full.top()), Pos2::new(messages_right, full.bottom()));
     if current.is_some() {
@@ -162,6 +164,38 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView) {
         };
         let queued = if player.queued.is_empty() { String::new() } else { format!("  ·  {} queued", player.queued.len()) };
         ui.painter().text(right_rect.right_center(), Align2::RIGHT_CENTER, format!("{place}{queued}"), font(12.0, medium()), P.faint);
+    }
+}
+
+/// A compact speed button beside the volume slider; clicking opens presets, a slider, and
+/// the pitch-correction toggle.
+fn speed_button(ui: &mut egui::Ui, shell: &mut Shell, rect: Rect) {
+    let mut speed = shell.settings.playback_speed;
+    let mut preserve_pitch = shell.settings.playback_preserve_pitch;
+    let modified = (speed - crate::playback::speed::DEFAULT_SPEED).abs() > 0.005;
+    let label = super::settings_sound::format_speed(speed);
+    let btn_rect = Rect::from_center_size(rect.center(), Vec2::new(48.0, 24.0));
+    let response = ui.interact(btn_rect, egui::Id::unique("playback-speed-btn"), Sense::click());
+    let bg = if modified { P.accent_soft } else if response.hovered() { P.surface_hi } else { egui::Color32::TRANSPARENT };
+    let fg = if modified { P.accent } else if response.hovered() { P.text } else { P.muted };
+    ui.painter().rect_filled(btn_rect, 6, bg);
+    ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, &label, font(11.5, semibold()), fg);
+    let tip = if modified {
+        format!("Playback speed {label} ({})", if preserve_pitch { "pitch preserved" } else { "pitch shifted" })
+    } else {
+        "Playback speed (slow down / speed up)".to_string()
+    };
+    let response = response.on_hover_text(tip);
+    egui::Popup::from_toggle_button_response(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(290.0);
+            ui.label(RichText::new("Playback speed").font(font(13.0, semibold())).color(P.text));
+            ui.add_space(6.0);
+            super::settings_sound::speed_controls(ui, &mut speed, &mut preserve_pitch, false);
+        });
+    if (speed - shell.settings.playback_speed).abs() > 1e-4 || preserve_pitch != shell.settings.playback_preserve_pitch {
+        shell.act(Action::SetPlaybackSpeed(speed, preserve_pitch));
     }
 }
 

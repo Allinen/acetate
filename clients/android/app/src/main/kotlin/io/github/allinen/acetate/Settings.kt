@@ -74,6 +74,9 @@ private fun SoundTab(model: Model) {
     PlayOrderSection(model.playOrder)
     Spacer(Modifier.height(20.dp))
 
+    PlaybackSpeedSection()
+    Spacer(Modifier.height(20.dp))
+
     Text(
         if (Output.reduction == 0) "Output level: full" else "Output level: −${Output.reduction} dB",
         style = MaterialTheme.typography.titleSmall,
@@ -158,6 +161,46 @@ private fun <T> Choices(options: List<Pair<T, String>>, chosen: T, choose: (T) -
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { (value, name) -> FilterChip(chosen == value, { choose(value) }, { Text(name) }) }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlaybackSpeedSection() {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Playback speed: ${PlaybackSpeed.format(PlaybackSpeed.speed)}",
+            style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            { PlaybackSpeed.reset() },
+            enabled = kotlin.math.abs(PlaybackSpeed.speed - PlaybackSpeed.DEFAULT_SPEED) > 0.005f,
+        ) { Text("Reset") }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        PlaybackSpeed.PRESETS.forEach { preset ->
+            FilterChip(
+                kotlin.math.abs(PlaybackSpeed.speed - preset) < 0.005f,
+                { PlaybackSpeed.chooseSpeed(preset) },
+                { Text(PlaybackSpeed.format(preset)) },
+            )
+        }
+    }
+    Slider(
+        value = PlaybackSpeed.speed,
+        onValueChange = { PlaybackSpeed.chooseSpeed(it) },
+        valueRange = PlaybackSpeed.MIN_SPEED..PlaybackSpeed.MAX_SPEED,
+        steps = 29,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Preserve pitch (pitch correction)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(PlaybackSpeed.preservePitch, { PlaybackSpeed.choosePreservePitch(it) })
+    }
+    Text(
+        "With pitch correction on, tempo changes without shifting pitch; off plays like tape or vinyl.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

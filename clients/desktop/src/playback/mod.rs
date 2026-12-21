@@ -7,6 +7,7 @@ pub mod eq;
 pub mod loudness;
 pub mod opus;
 pub mod media_keys;
+pub mod speed;
 pub use acetate_core::playback::{AudioSource, PlayerView, QueueItem, queue, queue_item, scrobble};
 pub mod spectrum;
 pub mod stream;
@@ -51,6 +52,8 @@ struct State {
     next_asked: u64,
     /// The engine's switch count last seen (a change: the next track plays now).
     seen_switches: u64,
+    /// The engine's replace count last seen (a change: a new stream was started).
+    seen_replaces: u64,
     /// The fetch for the next slot failed (online) at this `next_asked`: not tried again
     /// until what comes next changes.
     next_failed: Option<u64>,
@@ -79,6 +82,8 @@ pub struct Controller {
     shuffle: std::sync::atomic::AtomicBool,
     /// The volume slider and mute, as the UI and the system's media controls see them.
     volume: Mutex<(f32, bool)>,
+    /// Current playback speed (`f32::to_bits`), used to advance `PlayerView::position_now`.
+    speed: std::sync::atomic::AtomicU32,
     /// Where listens go (the outbox of whoever is logged in).
     outbox: Mutex<Option<Arc<acetate_core::outbox::Outbox>>>,
     /// The quality asked for (kbps, see `set_quality`): None, as the server decides.
@@ -134,6 +139,7 @@ impl Controller {
             repeat: Default::default(),
             shuffle: Default::default(),
             volume: Mutex::new((1.0, false)),
+            speed: std::sync::atomic::AtomicU32::new(speed::DEFAULT_SPEED.to_bits()),
             outbox: Mutex::default(),
             quality: Mutex::new(None),
             kept: Mutex::default(),
@@ -718,6 +724,21 @@ impl Controller {
         self.send(Command::Equalizer(enabled, gains));
     }
 
+    /// Playback speed (0.5..=2.0) and whether pitch is preserved.
+    pub fn set_speed(&self, speed: f32, preserve_pitch: bool) {
+        let speed = speed::clamp_speed(speed);
+        self.speed.store(speed.to_bits(), Relaxed);
+        self.send(Command::Speed(speed, preserve_pitch));
+        let mut view = self.view.lock().unwrap();
+        view.position = view.position_now();
+        view.at = Instant::now();
+        view.rate = speed;
+    }
+
+    fn speed_rate(&self) -> f32 {
+        f32::from_bits(self.speed.load(Relaxed))
+    }
+
     pub fn set_loudness_cache_dir(&self, data_dir: &Path) {
         let path = data_dir.join("loudness.json");
         if let Ok(bytes) = std::fs::read(&path)
@@ -906,12 +927,14 @@ impl Controller {
     }
 
     pub fn seek(&self, position: Duration) {
-        *self.pending_seek.lock().unwrap() = Some((position, Instant::now()));
+        let now = Instant::now();
+        *self.pending_seek.lock().unwrap() = Some((position, now));
         self.send(Command::Seek(position));
         // Show it right away, not at the next report.
         let mut view = self.view.lock().unwrap();
         view.position = position;
-        view.at = Instant::now();
+        view.at = now;
+        view.rate = self.speed_rate();
         if let Some(media) = self.media.get() {
             media.seeked();
         }
@@ -924,8 +947,9 @@ impl Controller {
             tick.tick().await;
             let status = *self.status.lock().unwrap();
             let mut state = self.state.lock().await;
+            let switched = status.switches != state.seen_switches;
             // A track ended and the one in the "next" slot plays now.
-            if status.switches != state.seen_switches {
+            if switched {
                 state.seen_switches = status.switches;
                 if let Some(upcoming) = state.appended.take() {
                     state.queue.advance(upcoming);
@@ -934,38 +958,28 @@ impl Controller {
                     }
                 }
             }
-            // A pending seek: its target, moved on by the time since, until playback is
-            // near it (or it's taking too long to tell).
-            let (position, at) = {
+            let replaced = status.replaces != state.seen_replaces;
+            if replaced {
+                state.seen_replaces = status.replaces;
+            }
+            let speed = self.speed_rate();
+            let now = Instant::now();
+            let (position, at, rate) = {
                 let mut pending = self.pending_seek.lock().unwrap();
                 let shown = self.view.lock().unwrap().clone();
-                match *pending {
-                    Some((target, asked)) => {
-                        let expected = if status.paused { target } else { target + asked.elapsed() };
-                        let near = status.position.abs_diff(expected) < Duration::from_millis(400);
-                        if near || asked.elapsed() > Duration::from_millis(1500) {
-                            *pending = None;
-                            (status.position, Instant::now())
-                        } else {
-                            (target, asked)
-                        }
-                    }
-                    // Never a step back while it plays on: the position played is told in
-                    // chunks, so a report can be a little behind what the UI already
-                    // counted on to (a lyrics line lit would go back to the one before it
-                    // for a moment). A real jump back (a seek, another track) still shows.
-                    None => {
-                        let counted = shown.position_now();
-                        let same_track = shown.current.as_ref().map(|c| c.track_id) == q_current(&state);
-                        let behind = counted.saturating_sub(status.position);
-                        let playing_on = status.playing && !status.paused && shown.playing && !shown.paused;
-                        if same_track && playing_on && status.position < counted && behind < Duration::from_millis(250) {
-                            (counted, Instant::now())
-                        } else {
-                            (status.position, Instant::now())
-                        }
-                    }
-                }
+                let same_track = shown.current.as_ref().map(|c| c.track_id) == q_current(&state);
+                let same_stream = same_track && !switched && !replaced;
+                let playing_on = status.playing && !status.paused && shown.playing && !shown.paused;
+                reconcile_position(
+                    &mut pending,
+                    shown.position_now(),
+                    status.position,
+                    status.paused,
+                    same_stream,
+                    playing_on,
+                    speed,
+                    now,
+                )
             };
             // Read into a local first: a lock taken inside the struct below would be held
             // until the whole statement ends, and a second one would wait on it forever.
@@ -984,6 +998,7 @@ impl Controller {
                 history: q.history.clone(),
                 position,
                 at,
+                rate,
                 paused: status.paused,
                 playing: status.playing,
                 repeat: self.repeat.load(Relaxed),
@@ -1061,6 +1076,59 @@ impl Controller {
                         }
                     }
                 });
+            }
+        }
+    }
+}
+
+/// How far ahead of the last audio report the UI may gently coast before holding steady
+/// to let audio catch up. Small enough that synced lyrics stay tight, large enough that
+/// polling/buffer jitter feels smooth without ever stepping backwards.
+const CATCHUP_WINDOW_SECS: f32 = 0.15;
+
+fn catchup_rate(behind: Duration, speed: f32) -> f32 {
+    let factor = (1.0 - behind.as_secs_f32() / CATCHUP_WINDOW_SECS).clamp(0.0, 1.0);
+    speed * factor
+}
+
+/// Computes `(position, at, rate)` for the next `PlayerView` snapshot.
+///
+/// While the same stream plays on, the displayed position never steps backwards when a
+/// chunked audio report lands behind what the UI already counted to: instead it slows
+/// down (and eventually holds) until the audio catches up, preventing synced lyrics from
+/// flickering back to the previous line.
+#[allow(clippy::too_many_arguments)]
+fn reconcile_position(
+    pending: &mut Option<(Duration, Instant)>,
+    counted: Duration,
+    reported: Duration,
+    status_paused: bool,
+    same_stream: bool,
+    playing_on: bool,
+    speed: f32,
+    now: Instant,
+) -> (Duration, Instant, f32) {
+    match *pending {
+        Some((target, asked)) => {
+            let elapsed = now.saturating_duration_since(asked);
+            let expected = if status_paused { target } else { target + elapsed.mul_f32(speed) };
+            let near = reported.abs_diff(expected) < Duration::from_millis(400);
+            if near || elapsed > Duration::from_millis(1500) {
+                *pending = None;
+                if near && playing_on && reported < counted {
+                    (counted, now, catchup_rate(counted - reported, speed))
+                } else {
+                    (reported, now, speed)
+                }
+            } else {
+                (target, asked, speed)
+            }
+        }
+        None => {
+            if same_stream && playing_on && reported < counted {
+                (counted, now, catchup_rate(counted - reported, speed))
+            } else {
+                (reported, now, speed)
             }
         }
     }
@@ -1149,5 +1217,92 @@ mod tests {
         });
         // UI calls `set_loudness` from the UI thread, outside `runtime.block_on` / `enter`.
         controller.set_loudness(true, DEFAULT_TARGET_LUFS);
+    }
+
+    #[test]
+    fn continuous_playback_never_steps_back_and_converges_after_stall() {
+        let mut pending = None;
+        let mut now = Instant::now();
+        let mut pos = Duration::from_secs(10);
+        let mut at = now;
+        let mut rate = 1.0f32;
+        let mut audio = Duration::from_secs(10);
+
+        // Simulate a 400 ms audio stall while playback continues, then resume normal audio.
+        for step in 0..30 {
+            let dt = Duration::from_millis(50);
+            now += dt;
+            if step >= 8 {
+                audio += dt;
+            }
+            let counted = pos + now.saturating_duration_since(at).mul_f32(rate);
+            let (next_pos, next_at, next_rate) = reconcile_position(&mut pending, counted, audio, false, true, true, 1.0, now);
+            assert!(next_pos >= counted, "step {step}: position stepped back ({next_pos:?} < {counted:?})");
+            pos = next_pos;
+            at = next_at;
+            rate = next_rate;
+        }
+        // Once audio catches up, display converges smoothly to lockstep at full rate.
+        assert!(pos.abs_diff(audio) < Duration::from_millis(1), "pos={pos:?} audio={audio:?}");
+        assert!((rate - 1.0).abs() < 0.01, "rate={rate}");
+    }
+
+    #[test]
+    fn slow_playback_speed_never_snaps_backwards() {
+        let mut pending = None;
+        let mut now = Instant::now();
+        let speed = 0.5f32;
+        let mut pos = Duration::from_secs(5);
+        let mut at = now;
+        let mut rate = speed;
+        let mut audio = Duration::from_secs(5);
+
+        for step in 0..40 {
+            let dt = Duration::from_millis(50);
+            now += dt;
+            // Audio advances in 100 ms wall-clock chunks (50 ms of track time at 0.5x).
+            if step % 2 == 1 {
+                audio += Duration::from_millis(50);
+            }
+            let counted = pos + now.saturating_duration_since(at).mul_f32(rate);
+            let (next_pos, next_at, next_rate) = reconcile_position(&mut pending, counted, audio, false, true, true, speed, now);
+            assert!(next_pos >= counted, "step {step}: stepped back at 0.5x speed");
+            pos = next_pos;
+            at = next_at;
+            rate = next_rate;
+        }
+    }
+
+    #[test]
+    fn stream_switch_or_restart_allows_jump_to_zero() {
+        let mut pending = None;
+        let now = Instant::now();
+        let (pos, _, rate) = reconcile_position(
+            &mut pending,
+            Duration::from_secs(120),
+            Duration::ZERO,
+            false,
+            false,
+            true,
+            1.0,
+            now,
+        );
+        assert_eq!(pos, Duration::ZERO);
+        assert!((rate - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pending_seek_landing_slightly_behind_does_not_flicker_back() {
+        let asked = Instant::now();
+        let target = Duration::from_secs(30);
+        let mut pending = Some((target, asked));
+        let now = asked + Duration::from_millis(50);
+        let counted = target + Duration::from_millis(50);
+        // Decoder landed 60 ms before the requested target (e.g. packet boundary).
+        let reported = target - Duration::from_millis(10);
+        let (pos, _, rate) = reconcile_position(&mut pending, counted, reported, false, true, true, 1.0, now);
+        assert!(pending.is_none());
+        assert_eq!(pos, counted);
+        assert!(rate < 1.0);
     }
 }

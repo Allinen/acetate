@@ -30,6 +30,7 @@ class AcetateApp : Application() {
         // Before the core: its first request checks a certificate.
         Tls.init(this)
         Output.init(this)
+        PlaybackSpeed.init(this)
         Equalizer.init(this)
         LyricsTiming.init(this)
         Themes.init(this)

@@ -33,6 +33,9 @@ pub struct Settings {
     /// ReplayGain / loudness normalization is on, and its target loudness in LUFS.
     pub loudness_enabled: bool,
     pub loudness_target_lufs: f32,
+    /// Playback speed (0.5..=2.0) and whether pitch correction is enabled.
+    pub playback_speed: f32,
+    pub playback_preserve_pitch: bool,
     /// Others may see what plays here (Together).
     pub share_listening: bool,
     /// The color theme's name: a built-in's, or one of `custom_themes`.
@@ -64,6 +67,8 @@ impl Default for Settings {
             eq_gains: [0.0; 10],
             loudness_enabled: false,
             loudness_target_lufs: acetate_core::playback::loudness::DEFAULT_TARGET_LUFS,
+            playback_speed: crate::playback::speed::DEFAULT_SPEED,
+            playback_preserve_pitch: crate::playback::speed::DEFAULT_PRESERVE_PITCH,
             share_listening: false,
             theme: crate::ui::theme::DEFAULT_THEME.to_string(),
             custom_themes: Vec::new(),

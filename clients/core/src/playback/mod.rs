@@ -137,6 +137,9 @@ pub struct PlayerView {
     pub position: Duration,
     /// When `position` was read: the UI moves the progress bar on from there.
     pub at: Instant,
+    /// Rate at which `position_now` advances between reports (normally the playback speed;
+    /// slowed down temporarily while waiting for audio to catch up so display never steps back).
+    pub rate: f32,
     pub paused: bool,
     pub playing: bool,
     /// The current track plays again when it ends.
@@ -162,6 +165,7 @@ impl Default for PlayerView {
             history: Arc::default(),
             position: Duration::ZERO,
             at: Instant::now(),
+            rate: 1.0,
             paused: false,
             playing: false,
             repeat: false,
@@ -187,7 +191,11 @@ impl PlayerView {
 
     /// The position now, moved on smoothly since the last report while playing.
     pub fn position_now(&self) -> Duration {
-        if self.playing && !self.paused { self.position + self.at.elapsed() } else { self.position }
+        if self.playing && !self.paused && self.rate.is_finite() && self.rate > 0.0 {
+            self.position + self.at.elapsed().mul_f32(self.rate)
+        } else {
+            self.position
+        }
     }
 }
 

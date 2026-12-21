@@ -75,6 +75,8 @@ const COMMANDS: &[Command] = &[
     Command { name: "Mute / unmute", word: "mute", page: false, keys: "m", action: || Action::ToggleMute },
     Command { name: "Bluetooth lyrics timing on / off", word: "bluetooth", page: false, keys: "", action: || Action::ToggleLyricsBluetooth },
     Command { name: "Loudness normalization (ReplayGain) on / off", word: "loudness", page: false, keys: "", action: || Action::ToggleLoudness },
+    Command { name: "Reset playback speed to 1×", word: "speed", page: false, keys: "", action: || Action::SetPlaybackSpeed(1.0, true) },
+    Command { name: "Pitch correction on / off", word: "pitch", page: false, keys: "", action: || Action::TogglePreservePitch },
     Command { name: "Log out", word: "logout", page: false, keys: "", action: || Action::LogOut },
 ];
 

@@ -562,6 +562,7 @@ impl State {
             history: q.history.clone(),
             position: self.position,
             at: self.at,
+            rate: 1.0,
             paused: self.paused,
             playing: self.playing,
             repeat: self.repeat,

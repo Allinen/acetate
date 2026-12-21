@@ -102,6 +102,9 @@ impl SoundTab {
         section(ui, "Play order");
         play_order(ui, shell);
 
+        section(ui, "Playback speed");
+        playback_speed(ui, shell);
+
         section(ui, "Lyrics timing");
         self.lyrics_timing(ui, shell, player);
 
@@ -148,6 +151,54 @@ impl SoundTab {
         let headroom = headroom_db(&gains);
         let note = if enabled && headroom < -0.05 { format!(" The sound is lowered by {:.0} dB to make room for the boosts, so they can't clip.", -headroom) } else { String::new() };
         hint(ui, &format!("Gain in dB per band (Hz); double-click a band to flatten it.{note}"));
+    }
+}
+
+fn playback_speed(ui: &mut egui::Ui, shell: &mut Shell) {
+    let (mut speed, mut preserve_pitch) = (shell.settings.playback_speed, shell.settings.playback_preserve_pitch);
+    speed_controls(ui, &mut speed, &mut preserve_pitch, true);
+    if (speed - shell.settings.playback_speed).abs() > 1e-4 || preserve_pitch != shell.settings.playback_preserve_pitch {
+        shell.act(Action::SetPlaybackSpeed(speed, preserve_pitch));
+    }
+    hint(ui, "Slow down or speed up playback (0.5× to 2.0×). With pitch correction on, tempo changes without shifting pitch; off plays like tape or vinyl.");
+}
+
+/// Shared speed slider, preset chips, reset button, and pitch-correction toggle (used in
+/// Settings → Sound and the player bar popup).
+pub(super) fn speed_controls(ui: &mut egui::Ui, speed: &mut f32, preserve_pitch: &mut bool, wide: bool) {
+    use crate::playback::speed::{DEFAULT_SPEED, MAX_SPEED, MIN_SPEED, PRESETS};
+    ui.horizontal_wrapped(|ui| {
+        for preset in PRESETS {
+            let active = (*speed - preset).abs() < 0.005;
+            if widgets::chip(ui, &format_speed(preset), active) {
+                *speed = preset;
+            }
+        }
+    });
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let slider = egui::Slider::new(speed, MIN_SPEED..=MAX_SPEED).step_by(0.05).show_value(false);
+        let width = if wide { 240.0 } else { 180.0 };
+        if ui.add_sized([width, 20.0], slider).double_clicked() {
+            *speed = DEFAULT_SPEED;
+        }
+        ui.label(RichText::new(format_speed(*speed)).color(P.muted));
+        if (*speed - DEFAULT_SPEED).abs() > 0.005 && ui.button("Reset").clicked() {
+            *speed = DEFAULT_SPEED;
+        }
+    });
+    ui.add_space(4.0);
+    ui.checkbox(preserve_pitch, "Preserve pitch (pitch correction)");
+}
+
+pub(super) fn format_speed(speed: f32) -> String {
+    let rounded = (speed * 100.0).round() / 100.0;
+    if (rounded - rounded.round()).abs() < 0.005 {
+        format!("{:.0}×", rounded)
+    } else if (rounded * 10.0 - (rounded * 10.0).round()).abs() < 0.05 {
+        format!("{:.1}×", rounded)
+    } else {
+        format!("{:.2}×", rounded)
     }
 }
 

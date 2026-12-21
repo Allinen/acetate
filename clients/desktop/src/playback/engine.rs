@@ -27,6 +27,7 @@ use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, Player, Sample, SampleRate
 use super::eq::{Equalized, Equalizer, Gains};
 use super::loudness::{LoudnessConfig, Normalized, TrackLoudnessSlot};
 use super::opus::OpusSource;
+use super::speed::{Speed, SpeedConfig};
 use super::stream::RemoteFile;
 
 /// What the audio thread can be told to do.
@@ -62,6 +63,8 @@ pub enum Command {
     Equalizer(bool, Gains),
     /// Loudness normalization: on or off, and target loudness in LUFS. Applies at once.
     Loudness(bool, f32),
+    /// Playback speed (0.5..=2.0) and whether pitch is preserved. Applies at once.
+    Speed(f32, bool),
     /// Start (`Some`) or stop (`None`) the lyrics-timing calibration beat on the mixer.
     Calibrate(Option<Arc<super::calibrate::Shared>>),
 }
@@ -76,6 +79,8 @@ pub struct Status {
     pub paused: bool,
     /// Counts the times playback went on to the track in the "next" slot.
     pub switches: u64,
+    /// Counts explicit stream replacements (starting or restarting a track).
+    pub replaces: u64,
 }
 
 /// The most recent samples played (mono), for the visualizer.
@@ -129,6 +134,7 @@ pub fn start(
         let mut volume = 1.0;
         let mut control: Option<Arc<Control>> = None;
         let mut switches_before = 0; // switches of chains that ended
+        let mut replaces = 0u64;
         // A fade in going on: since when (the volume goes from 0 to `volume`).
         let mut fading_in: Option<std::time::Instant> = None;
         // Two files playing side by side, one heard (see `Command::Compare`).
@@ -138,11 +144,9 @@ pub fn start(
         let mut calibration: Option<(Player, Arc<super::calibrate::Shared>)> = None;
         let equalizer = Arc::new(Equalizer::default());
         let loudness_config = Arc::new(LoudnessConfig::default());
+        let speed_config = Arc::new(SpeedConfig::default());
         let open_track = |file: RemoteFile, slot: Arc<TrackLoudnessSlot>| -> Result<Track, String> {
-            Ok(Box::new(Tap::new(
-                Equalized::new(Normalized::new(decode(file)?, loudness_config.clone(), slot), equalizer.clone()),
-                tap_scope.clone(),
-            )))
+            Ok(Box::new(Equalized::new(Normalized::new(decode(file)?, loudness_config.clone(), slot), equalizer.clone())))
         };
         loop {
             // Short waits while fading in (the volume moves in small steps), else 30 ms.
@@ -153,7 +157,9 @@ pub fn start(
                         pair = None;
                         // Open the new one first, while the old one plays on.
                         let opened = open_track(file, loudness);
-                        replace(&mut player, &mut control, &mut switches_before, &mut fading_in, volume, opened, paused, at, false, fade, follow, &errors);
+                        if replace(&mut player, &mut control, &mut switches_before, &mut fading_in, volume, opened, paused, at, false, fade, follow, &speed_config, &tap_scope, &errors).is_some() {
+                            replaces += 1;
+                        }
                     }
                     Command::Compare { a, b, side_b, at, follow } => {
                         // The same two files already play side by side: just hear the other.
@@ -179,7 +185,7 @@ pub fn start(
                                     let opened = match (decode(a.1), decode(b.1)) {
                                         (Ok(x), Ok(y)) => {
                                             let (x, y) = unify(x, y);
-                                            Ok(Box::new(Tap::new(Equalized::new(Pair::new(x, y, select.clone()), equalizer.clone()), tap_scope.clone())) as Track)
+                                            Ok(Box::new(Equalized::new(Pair::new(x, y, select.clone()), equalizer.clone())) as Track)
                                         }
                                         (Err(err), _) | (_, Err(err)) => Err(err),
                                     };
@@ -187,8 +193,9 @@ pub fn start(
                                 }
                             };
                             // (A warm pair is placed already: it only needs to say where.)
-                            let fresh = replace(&mut player, &mut control, &mut switches_before, &mut fading_in, volume, opened, false, at, was_warm, true, follow, &errors);
+                            let fresh = replace(&mut player, &mut control, &mut switches_before, &mut fading_in, volume, opened, false, at, was_warm, true, follow, &speed_config, &tap_scope, &errors);
                             if let Some(control) = fresh {
+                                replaces += 1;
                                 pair = Some(Pair_ { a: a.0, b: b.0, select, control });
                             }
                         }
@@ -198,7 +205,7 @@ pub fn start(
                         if let (Ok(x), Ok(y)) = (decode(a.1), decode(b.1)) {
                             let (x, y) = unify(x, y);
                             let select = Arc::new(AtomicBool::new(false));
-                            let mut track: Track = Box::new(Tap::new(Equalized::new(Pair::new(x, y, select.clone()), equalizer.clone()), tap_scope.clone()));
+                            let mut track: Track = Box::new(Equalized::new(Pair::new(x, y, select.clone()), equalizer.clone()));
                             // (Seeking is what takes the time: the download is asked to go there.)
                             if at > Duration::ZERO {
                                 let _ = track.try_seek(at);
@@ -221,7 +228,7 @@ pub fn start(
                             (Some(c), Some(track)) if c.ended.load(Relaxed) => {
                                 switches_before += c.switches.load(Relaxed) + 1;
                                 let new = Arc::new(Control::default());
-                                player.append(Chain::new(track, new.clone()));
+                                player.append(Tap::new(Speed::new(Chain::new(track, new.clone()), speed_config.clone()), tap_scope.clone()));
                                 control = Some(new);
                             }
                             (Some(c), track) => *c.next.lock().unwrap() = track,
@@ -253,6 +260,7 @@ pub fn start(
                     }
                     Command::Equalizer(enabled, gains) => equalizer.set(enabled, gains),
                     Command::Loudness(enabled, target_lufs) => loudness_config.set(enabled, target_lufs),
+                    Command::Speed(speed, preserve_pitch) => speed_config.set(speed, preserve_pitch),
                     Command::Calibrate(shared) => {
                         calibration = shared.map(|shared| {
                             let cal = Player::connect_new(device.mixer());
@@ -294,7 +302,7 @@ pub fn start(
                 Some(c) => (!c.ended.load(Relaxed), c.position(), switches_before + c.switches.load(Relaxed)),
                 None => (false, Duration::ZERO, switches_before),
             };
-            *shared.lock().unwrap() = Status { playing, position, paused: player.is_paused(), switches };
+            *shared.lock().unwrap() = Status { playing, position, paused: player.is_paused(), switches, replaces };
         }
     });
     (sender, status, scope)
@@ -331,6 +339,8 @@ fn replace(
     placed: bool,
     fade: bool,
     follow: bool,
+    speed_config: &Arc<SpeedConfig>,
+    tap_scope: &Arc<Mutex<Scope>>,
     errors: &impl Fn(String),
 ) -> Option<Arc<Control>> {
     let track = match opened {
@@ -376,7 +386,7 @@ fn replace(
         player.set_volume(0.0);
         *fading_in = Some(std::time::Instant::now());
     }
-    player.append(chain);
+    player.append(Tap::new(Speed::new(chain, speed_config.clone()), tap_scope.clone()));
     if !paused {
         player.play();
     }
