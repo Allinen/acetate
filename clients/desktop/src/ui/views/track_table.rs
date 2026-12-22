@@ -122,36 +122,39 @@ impl Column {
         }
     }
 
-    /// `width`, `extra` wider (for a column of fixed width; the others have room).
-    fn width_plus(self, extra: f32) -> Width {
+    /// Fixed width in points for non-flexible columns.
+    fn fixed_width(self) -> f32 {
         match self {
-            Column::Position => Width::exact(40.0 + extra),
-            Column::Number => Width::exact(48.0 + extra),
-            Column::Cover => Width::exact(36.0 + extra),
-            Column::Released => Width::exact(104.0 + extra),
-            Column::Plays => Width::exact(44.0 + extra),
-            Column::Format => Width::exact(52.0 + extra),
-            Column::Og => Width::exact(40.0 + extra),
-            Column::Length => Width::exact(56.0 + extra),
-            Column::Added => Width::exact(96.0 + extra),
-            _ => self.width(),
+            Column::Position => 40.0,
+            Column::Number => 48.0,
+            Column::Cover => 36.0,
+            Column::Released => 104.0,
+            Column::Plays => 44.0,
+            Column::Format => 52.0,
+            Column::Og => 40.0,
+            Column::Length => 56.0,
+            Column::Added => 96.0,
+            Column::Title | Column::Artist | Column::Album => 0.0,
         }
     }
 
-    fn width(self) -> Width {
+    /// Relative share of remaining horizontal space for flexible text columns.
+    fn flex_weight(self) -> f32 {
         match self {
-            Column::Position => Width::exact(40.0),
-            Column::Number => Width::exact(48.0),
-            Column::Cover => Width::exact(36.0),
-            Column::Title => Width::remainder().at_least(180.0).clip(true),
-            Column::Artist => Width::initial(155.0).clip(true),
-            Column::Album => Width::initial(145.0).clip(true),
-            Column::Released => Width::exact(104.0),
-            Column::Plays => Width::exact(44.0),
-            Column::Format => Width::exact(52.0),
-            Column::Og => Width::exact(40.0),
-            Column::Length => Width::exact(56.0),
-            Column::Added => Width::exact(96.0),
+            Column::Title => 0.42,
+            Column::Artist => 0.30,
+            Column::Album => 0.28,
+            _ => 0.0,
+        }
+    }
+
+    /// Minimum width in points for flexible text columns.
+    fn flex_min(self) -> f32 {
+        match self {
+            Column::Title => 180.0,
+            Column::Artist => 140.0,
+            Column::Album => 130.0,
+            _ => 0.0,
         }
     }
 }
@@ -473,6 +476,8 @@ impl TrackTable {
         // No gap between rows (it's in `ROW`): the row's background is painted half a gap
         // past each side, and the first row's top half would be cut off by the table's top.
         let spacing = ui.spacing().item_spacing.y;
+        let col_gap = ui.spacing().item_spacing.x;
+        let available_width = ui.available_width();
         ui.spacing_mut().item_spacing.y = 0.0;
         // Each cell's contents centred on the row's height.
         let mut builder = TableBuilder::new(ui)
@@ -488,8 +493,27 @@ impl TrackTable {
         // The marks' boxes are in the first column's cell, which is that much wider (not a
         // column of their own: the gap between columns would jump when it goes).
         let box_room = 30.0 * boxes_open;
+        // Scale Title, Artist and Album proportionally with available width so wide screens
+        // (e.g. 4K) don't dump all extra room into Title while narrow ones still fit.
+        let gaps = col_gap * columns.len().saturating_sub(1) as f32;
+        let fixed_sum: f32 = columns
+            .iter()
+            .enumerate()
+            .map(|(n, c)| c.fixed_width() + if n == 0 && c.flex_weight() == 0.0 { box_room } else { 0.0 })
+            .sum();
+        let flex_total = (available_width - fixed_sum - gaps).max(0.0);
+        let flex_weights: f32 = columns.iter().map(|c| c.flex_weight()).sum();
         for (n, c) in columns.iter().enumerate() {
-            builder = builder.column(if n == 0 { c.width_plus(box_room) } else { c.width() });
+            let extra = if n == 0 { box_room } else { 0.0 };
+            let width = match c {
+                Column::Title => Width::remainder().at_least(c.flex_min() + extra).clip(true),
+                Column::Artist | Column::Album => {
+                    let share = if flex_weights > 0.0 { flex_total * (c.flex_weight() / flex_weights) } else { c.flex_min() };
+                    Width::exact(share.max(c.flex_min()) + extra).clip(true)
+                }
+                _ => Width::exact(c.fixed_width() + extra),
+            };
+            builder = builder.column(width);
         }
         if let Some(row) = self.scroll_to.take() {
             let line = self.lines.iter().position(|l| *l == Line::Track(row)).unwrap_or(row);

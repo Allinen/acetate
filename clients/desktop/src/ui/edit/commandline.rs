@@ -106,9 +106,21 @@ impl CommandLine {
         pressed
     }
 
-    /// The field. A change starts the list from its top.
+    /// The field. A change starts the list from its top. A leading `"/  "` in `hint` is
+    /// rendered as a right-aligned `/` keycap badge when the field is empty and unfocused.
     pub fn field(&mut self, ui: &mut egui::Ui, enabled: bool, hint: &str) -> egui::Response {
-        let response = ui.add_enabled(enabled, field::keeps_esc(egui::TextEdit::singleline(&mut self.text)).id(self.id).hint_text(hint).desired_width(f32::INFINITY));
+        let (hint, slash) = match hint.strip_prefix("/  ") {
+            Some(rest) => (rest, true),
+            None => (hint, false),
+        };
+        let mut edit = field::keeps_esc(egui::TextEdit::singleline(&mut self.text)).id(self.id).hint_text(hint).desired_width(f32::INFINITY);
+        if slash {
+            edit = edit.margin(egui::Margin { left: 8, right: 30, top: 4, bottom: 4 });
+        }
+        let response = ui.add_enabled(enabled, edit);
+        if slash && self.text.is_empty() && !response.has_focus() {
+            crate::ui::widgets::slash_keycap(ui.painter(), response.rect);
+        }
         if response.changed() {
             self.highlighted = 0;
         }

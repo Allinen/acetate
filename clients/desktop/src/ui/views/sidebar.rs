@@ -69,7 +69,7 @@ pub fn show(ui: &mut egui::Ui, shell: &mut Shell, page: Page, username: &str) {
         let hover = ctx.animate_bool_with_time(response.id, response.hovered(), 0.12);
         let color = if Some(n) == active { P.text } else { widgets::lerp(P.muted, P.text, hover) };
         ui.painter().text(rect.left_center() + Vec2::new(16.0 + hover * 2.0, 0.0), Align2::LEFT_CENTER, label, font(14.0, medium()), color);
-        keycap(ui.painter(), rect.right_center() - Vec2::new(8.0, 0.0), key);
+        ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, font(11.0, medium()), P.faint);
         if response.clicked() {
             shell.act(Action::Go(view));
         }
@@ -253,20 +253,11 @@ fn playlist_item(ui: &mut egui::Ui, name: &str, mine: bool, current: bool, liked
     // The key that goes there (Liked songs: 7), as the sections show theirs.
     let right = match key {
         Some(key) => {
-            keycap(ui.painter(), rect.right_center() - Vec2::new(8.0, 0.0), key);
-            rect.right() - 30.0
+            ui.painter().text(rect.right_center() - Vec2::new(10.0, 0.0), Align2::RIGHT_CENTER, key, font(11.0, medium()), P.faint);
+            rect.right() - 26.0
         }
         None => rect.right() - 6.0,
     };
     widgets::text_in(ui.painter(), Rect::from_min_max(Pos2::new(left, rect.top()), Pos2::new(right, rect.bottom())), name, font(13.5, medium()), color);
     response.clicked()
-}
-
-/// Small kbd-style badge for sidebar navigation shortcut hints (1–7) so they don't read
-/// like item counts.
-fn keycap(painter: &egui::Painter, right_center: Pos2, key: &str) {
-    let cap = Rect::from_center_size(Pos2::new(right_center.x - 9.0, right_center.y), Vec2::splat(18.0));
-    painter.rect_filled(cap, 4, P.surface);
-    painter.rect_stroke(cap, 4, egui::Stroke::new(1.0, P.line), egui::StrokeKind::Inside);
-    painter.text(cap.center(), Align2::CENTER_CENTER, key, font(10.5, medium()), P.faint);
 }

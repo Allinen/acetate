@@ -220,13 +220,22 @@ impl Review {
             ui.label(RichText::new("Review").font(font(28.0, bold())));
             ui.add_space(12.0);
             let hint = if self.showing_not_imported {
-                "/  filter: words in the name, folder, reason or tags"
+                "filter: words, folder, reason, tags"
             } else if self.showing_duplicate_covers {
-                "/  filter: artist, title, or artist:…"
+                "filter: artist, title, artist:"
             } else {
-                "/  filter: words, or artist:… album:… year:… status:… flag:…"
+                "filter: title, artist:, album:, flag:"
             };
-            ui.add(egui::TextEdit::singleline(&mut self.filter).id(egui::Id::unique(super::FILTER_ID)).hint_text(hint).desired_width(260.0));
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .id(egui::Id::unique(super::FILTER_ID))
+                    .hint_text(hint)
+                    .desired_width(260.0)
+                    .margin(egui::Margin { left: 8, right: 30, top: 4, bottom: 4 }),
+            );
+            if self.filter.is_empty() && !response.has_focus() {
+                widgets::slash_keycap(ui.painter(), response.rect);
+            }
             egui::ComboBox::from_id_salt("review-group").selected_text(format!("group by {}", self.group.name())).show_ui(ui, |ui| {
                 for group in Group::ALL {
                     ui.selectable_value(&mut self.group, group, group.name());

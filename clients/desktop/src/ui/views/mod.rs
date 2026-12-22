@@ -291,17 +291,6 @@ pub(super) struct FilterPins {
     cached_rows: Option<(usize, crate::catalog::suggest::FilterScope, String, Vec<crate::commandline::schema::Row>)>,
 }
 
-/// Draws a small right-aligned `/` keycap badge inside an unfocused, empty filter input.
-fn paint_filter_keycap(painter: &egui::Painter, rect: egui::Rect) {
-    let cap = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 15.0, rect.center().y),
-        egui::vec2(18.0, 18.0),
-    );
-    painter.rect_filled(cap, 4, P.surface_hi);
-    painter.rect_stroke(cap, 4, egui::Stroke::new(1.0, P.line), egui::StrokeKind::Inside);
-    painter.text(cap.center(), egui::Align2::CENTER_CENTER, "/", theme::font(11.0, theme::medium()), P.faint);
-}
-
 /// The filter field. Esc and Backspace as in any field (`ui::field`); Enter or ↓ leave it
 /// too, and the list under it sees them (it moves on to its first row). Arriving on a page
 /// puts the cursor here. Returns whether the text changed.
@@ -316,7 +305,7 @@ fn filter(ui: &mut egui::Ui, text: &mut String, hint: &str) -> bool {
             .margin(egui::Margin { left: 12, right: 30, top: 8, bottom: 8 }),
     );
     if text.is_empty() && !response.has_focus() {
-        paint_filter_keycap(ui.painter(), response.rect);
+        crate::ui::widgets::slash_keycap(ui.painter(), response.rect);
     }
     // Not drawn last pass means the page was just opened. (Keyed by the hint: every page
     // shares the field's id, so going from one page to another has no gap in it.)
@@ -426,7 +415,7 @@ fn filter_field_scoped(
             }),
     );
     if auto_focus && text.is_empty() && !response.has_focus() {
-        paint_filter_keycap(ui.painter(), response.rect);
+        crate::ui::widgets::slash_keycap(ui.painter(), response.rect);
     }
     if auto_focus {
         let pass = ctx.cumulative_pass_nr();

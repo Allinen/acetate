@@ -495,6 +495,17 @@ pub fn appear(ctx: &egui::Context, id: egui::Id, secs: f32) -> f32 {
     crate::ui::covers::ease_out(t)
 }
 
+/// Draws a small right-aligned `/` keycap badge inside an unfocused, empty input field.
+pub fn slash_keycap(painter: &egui::Painter, rect: egui::Rect) {
+    let cap = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 15.0, rect.center().y),
+        egui::vec2(18.0, 18.0),
+    );
+    painter.rect_filled(cap, 4, P.surface_hi);
+    painter.rect_stroke(cap, 4, Stroke::new(1.0, P.line), egui::StrokeKind::Inside);
+    painter.text(cap.center(), egui::Align2::CENTER_CENTER, "/", super::theme::font(11.0, super::theme::medium()), P.faint);
+}
+
 /// A small pill button with text; `active` fills it with the accent's soft color (fading
 /// between the two).
 pub fn chip(ui: &mut egui::Ui, text: &str, active: bool) -> bool {
