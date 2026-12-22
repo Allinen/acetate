@@ -63,7 +63,7 @@ impl Albums {
                 }
             }
         });
-        ui.add_space(14.0);
+        ui.add_space(4.0);
         if remake {
             self.list = catalog.album_list_pinned(&self.filter, self.sort, Some(&self.filter_pins.pins));
             self.made_for = Some(shell.generation);
@@ -74,10 +74,12 @@ impl Albums {
         }
 
         let gap = 22.0;
+        let lift = 5.0;
+        let top_pad = lift + 5.0; // Hover lift + selection outline (3px expand + 2px outside stroke).
         let width = ui.available_width() - 8.0;
         let columns = (((width + gap) / (180.0 + gap)).floor() as usize).max(1);
         let card = ((width - gap * (columns - 1) as f32) / columns as f32).min(240.0);
-        let row_height = card + 58.0;
+        let row_height = card + 58.0 + top_pad;
         let rows = self.list.len().div_ceil(columns);
         let visible_rows = ((ui.available_height() / row_height) as usize).max(1);
 
@@ -110,7 +112,7 @@ impl Albums {
                         let album = catalog.album_at(index);
                         let (rect, response) = ui.allocate_exact_size(Vec2::new(card, row_height - 8.0), Sense::click());
                         let hover = ctx.animate_bool_with_time(response.id, response.hovered(), 0.16);
-                        let cover_rect = Rect::from_min_size(rect.min - Vec2::new(0.0, hover * 5.0), Vec2::splat(card));
+                        let cover_rect = Rect::from_min_size(rect.min + Vec2::new(0.0, top_pad - hover * lift), Vec2::splat(card));
                         shell.cover(ui, album.cover(), album.id(), cover_rect, 10, hover);
                         let star = ctx.animate_bool_with_time(egui::Id::unique(("album-star", album.id())), shell.mark(album.id()).starred, 0.18);
                         if star > 0.0 {
@@ -122,7 +124,7 @@ impl Albums {
                             ui.painter().rect_stroke(cover_rect.expand(3.0), 12, Stroke::new(2.0, P.accent), StrokeKind::Outside);
                         }
                         let over_button = play_badge(ui, &response, cover_rect, hover);
-                        let text_top = cover_rect.bottom() + 10.0 + hover * 5.0;
+                        let text_top = cover_rect.bottom() + 10.0 + hover * lift;
                         widgets::text_in(ui.painter(), Rect::from_min_size(Pos2::new(rect.left(), text_top), Vec2::new(card, 18.0)), album.title(), font(13.5, semibold()), P.text);
                         let sub = match album.year() {
                             Some(year) => format!("{} · {year}", album.artist_display()),
