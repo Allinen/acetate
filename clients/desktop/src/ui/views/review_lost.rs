@@ -15,8 +15,8 @@ use crate::ui::{Action, Page, Shell};
 
 #[derive(Default)]
 pub struct LostFound {
-    /// An answer sent: (the flag, the track, what it says when done, the server's answer).
-    sent: Task<(Uuid, Uuid, &'static str, Result<serde_json::Value, String>)>,
+    /// Answers sent (one slot per flag, so quick answers don't drop each other).
+    sent: Vec<(Uuid, Task<(Uuid, Uuid, &'static str, Result<serde_json::Value, String>)>)>,
     /// The last one's error, per flag.
     error: Option<(Uuid, String)>,
 }
@@ -26,7 +26,14 @@ impl LostFound {
     /// was answered.
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, flag: &Flag) -> Option<String> {
         let mut notice = None;
-        if let Some((id, track, done, answer)) = self.sent.poll() {
+        let mut finished = Vec::new();
+        for (i, (_, task)) in self.sent.iter_mut().enumerate() {
+            if let Some(done) = task.poll() {
+                finished.push((i, done));
+            }
+        }
+        for (i, (id, track, done, answer)) in finished.into_iter().rev() {
+            self.sent.remove(i);
             match answer {
                 Ok(_) => {
                     shell.flags.take_out(&[id]);
@@ -62,23 +69,27 @@ impl LostFound {
             facts.extend(lost.release_date.clone());
             ui.label(RichText::new(facts.join("  ·  ")).color(P.faint).small());
         }
-        let busy = self.sent.is_running();
+        let busy = self.sent.iter().any(|(id, task)| *id == flag.id && task.is_running());
         ui.horizontal(|ui| {
             let (id, track) = (flag.id, flag.track_id);
             if ui.add_enabled(!busy && known.is_some(), egui::Button::new("It's this song")).on_hover_text("The track gets the lost song's sources, and the lost song is taken off (kept)").clicked() {
                 self.error = None;
-                self.sent.send_with(shell, |api| async move {
+                let mut task = Task::default();
+                task.send_with(shell, |api| async move {
                     let answer = api.send_json::<serde_json::Value>(reqwest::Method::POST, &format!("/api/review/{id}/found"), Some(serde_json::json!({}))).await.map_err(|e| e.message);
                     (id, track, "Found: the lost song is taken off.", answer)
                 });
+                self.sent.push((id, task));
             }
             if ui.add_enabled(!busy, egui::Button::new("Not this song")).clicked() {
                 self.error = None;
-                self.sent.send_with(shell, |api| async move {
+                let mut task = Task::default();
+                task.send_with(shell, |api| async move {
                     let body = serde_json::json!({ "resolution": "not this song" });
                     let answer = api.send_json::<serde_json::Value>(reqwest::Method::POST, &format!("/api/review/{id}/resolve"), Some(body)).await.map_err(|e| e.message);
                     (id, track, "Not that song: settled.", answer)
                 });
+                self.sent.push((id, task));
             }
         });
         if let Some((id, err)) = &self.error
@@ -154,7 +165,9 @@ impl ProposedLost {
         egui::CollapsingHeader::new(RichText::new(format!("Proposed lost songs ({})", songs.len())).font(font(14.0, semibold()))).id_salt("review-proposed-lost").show(ui, |ui| {
             ui.label(RichText::new("Songs a tool found that aren't here: mark them to accept or take off together, or open one to look closer.").color(P.faint).small());
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by title or artist").desired_width(220.0));
+                let filter_id = egui::Id::unique("review-proposed-lost-filter");
+                let _ = crate::ui::field::keys(ui.ctx(), filter_id, &self.filter, crate::ui::field::Rules::default());
+                ui.add(crate::ui::field::keeps_esc(egui::TextEdit::singleline(&mut self.filter).id(filter_id).hint_text("Filter by title or artist").desired_width(220.0)));
                 let shown_ids: Vec<Uuid> = shown.iter().map(|(e, _)| e.id).collect();
                 let all_marked = !shown_ids.is_empty() && shown_ids.iter().all(|id| self.marked.contains(id));
                 let label = if words.is_empty() { format!("Mark all {}", shown_ids.len()) } else { format!("Mark the {} shown", shown_ids.len()) };

@@ -135,7 +135,9 @@ impl ProposalsFromTools {
                 }
             });
             ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter by artist, title, account or tool").desired_width(240.0));
+                let filter_id = egui::Id::unique("review-proposals-filter");
+                let _ = crate::ui::field::keys(ui.ctx(), filter_id, &self.filter, crate::ui::field::Rules::default());
+                ui.add(crate::ui::field::keeps_esc(egui::TextEdit::singleline(&mut self.filter).id(filter_id).hint_text("Filter by artist, title, account or tool").desired_width(240.0)));
                 let shown_ids: Vec<Uuid> = shown.iter().map(|&i| self.items[i].id).collect();
                 let all_marked = !shown_ids.is_empty() && shown_ids.iter().all(|id| self.marked.contains(id));
                 let label = if words.is_empty() && self.kind.is_none() { format!("Mark all {}", shown_ids.len()) } else { format!("Mark the {} shown", shown_ids.len()) };
@@ -153,7 +155,9 @@ impl ProposalsFromTools {
                 if ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Adopt {count} marked"))).on_hover_text("Each makes its change, as it would adopted alone").clicked() {
                     self.adopt(shell, visible_marked.clone());
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.marked_reason).hint_text("why they're wrong (the tools read this)").desired_width(260.0));
+                let reason_id = egui::Id::unique("review-proposals-marked-reason");
+                let _ = crate::ui::field::keys(ui.ctx(), reason_id, &self.marked_reason, crate::ui::field::Rules::default());
+                ui.add(crate::ui::field::keeps_esc(egui::TextEdit::singleline(&mut self.marked_reason).id(reason_id).hint_text("why they're wrong (the tools read this)").desired_width(260.0)));
                 let has_reason = !self.marked_reason.trim().is_empty();
                 let wait = if !has_reason { "Give a reason first" } else if n == 0 { "Mark proposals first" } else { "Wait for the current action to finish" };
                 if ui.add_enabled(!busy && n > 0 && has_reason, egui::Button::new(format!("Reject {count} marked"))).on_disabled_hover_text(wait).clicked() {
@@ -283,7 +287,9 @@ impl ProposalsFromTools {
                 self.adopt(shell, vec![id]);
             }
             let reason = self.reasons.entry(id).or_default();
-            ui.add(egui::TextEdit::singleline(reason).hint_text("why it's wrong (the tool reads this)").desired_width(260.0));
+            let reason_id = egui::Id::unique(("review-proposals-reason", id));
+            let _ = crate::ui::field::keys(ui.ctx(), reason_id, reason, crate::ui::field::Rules::default());
+            ui.add(crate::ui::field::keeps_esc(egui::TextEdit::singleline(reason).id(reason_id).hint_text("why it's wrong (the tool reads this)").desired_width(260.0)));
             let has_reason = !reason.trim().is_empty();
             let wait = if !has_reason { "Give a reason first" } else { "Wait for the current action to finish" };
             if ui.add_enabled(!busy && has_reason, egui::Button::new("Reject")).on_disabled_hover_text(wait).clicked() {
