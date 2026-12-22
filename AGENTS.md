@@ -2,10 +2,11 @@
 
 ## Git & Commits
 
-You may commit completed work. Prefer a few complete commits over many small ones.
+Commit completed work. Prefer a few complete commits over many small ones.
 
 ## Comments & Commit Messages
 
+Commit messages follow conventional commits.
 Write code comments and commit messages for a third-party reader, not in direct conversation with the user.
 
 ## API_VERSION & CATALOG_FORMAT
