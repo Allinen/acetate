@@ -846,6 +846,7 @@ pub async fn accounts(conn: &mut PgConnection, platform: &str, ids: Option<&[Str
         LEFT JOIN artists a ON a.id = s.artist_id
         LEFT JOIN groupings g ON g.id = s.grouping_id
         WHERE s.platform = $1 AND s.external_id IS NOT NULL AND ($2::text[] IS NULL OR s.external_id = ANY($2)) AND s.trashed_at IS NULL
+          AND (s.artist_id IS NOT NULL OR s.grouping_id IS NOT NULL)
           AND (a.id IS NOT NULL OR g.id IS NOT NULL)
         ORDER BY s.id
         "#,
@@ -892,6 +893,7 @@ pub async fn accounts_without_id(conn: &mut PgConnection, platform: &str) -> sql
         LEFT JOIN artists a ON a.id = s.artist_id
         LEFT JOIN groupings g ON g.id = s.grouping_id
         WHERE s.platform = $1 AND s.external_id IS NULL AND s.trashed_at IS NULL
+          AND (s.artist_id IS NOT NULL OR s.grouping_id IS NOT NULL)
           AND (a.id IS NOT NULL OR g.id IS NOT NULL)
         ORDER BY s.id
         "#,
