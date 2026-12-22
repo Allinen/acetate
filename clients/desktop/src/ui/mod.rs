@@ -21,6 +21,7 @@ pub mod messages;
 pub mod modal;
 pub mod selection;
 pub mod share;
+pub mod shots;
 pub mod task;
 pub mod theme;
 pub mod widgets;
@@ -1027,6 +1028,8 @@ pub struct App {
     share_answer: task::Task<Result<String, String>>,
     /// The share link popup, while it's open (see `share`).
     share_dialog: Option<share::ShareDialog>,
+    /// The dev-only screenshot run (see `shots`), if `ACETATE_SHOT` is set.
+    shots: shots::Runner,
 }
 
 impl App {
@@ -1157,6 +1160,7 @@ impl App {
             pending_link: link.as_deref().and_then(crate::links::parse),
             share_answer: task::Task::default(),
             share_dialog: None,
+            shots: shots::Runner::from_env(),
         }
     }
 
@@ -1850,6 +1854,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(Frame::NONE.fill(P.bg))
                 .show(ui, |ui| self.pages.login.show(ui, &mut self.shell));
+            self.run_shots(&ctx);
             self.apply(&ctx);
             return;
         };
@@ -1969,9 +1974,22 @@ impl eframe::App for App {
         self.show_share(&ctx);
         keymap::overlay(&ctx, &mut self.keys_open);
         self.shell.messages.show(&ctx);
+        self.run_shots(&ctx);
         self.apply(&ctx);
         // (A text field's: a button can have the focus too, after Tab.)
         self.focus_before = ctx.memory(|m| m.focused()).filter(|&id| egui::text_edit::TextEditState::load(&ctx, id).is_some());
+    }
+}
+
+impl App {
+    /// The dev-only screenshot run (see `shots`), if `ACETATE_SHOT` is set.
+    fn run_shots(&mut self, ctx: &egui::Context) {
+        for effect in self.shots.frame(ctx, &mut self.shell) {
+            match effect {
+                shots::Effect::Keys => self.keys_open = true,
+                shots::Effect::Palette => self.pages.palette.toggle(ctx),
+            }
+        }
     }
 }
 
