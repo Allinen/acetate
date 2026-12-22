@@ -82,8 +82,8 @@ pub struct Controller {
     shuffle: std::sync::atomic::AtomicBool,
     /// The volume slider and mute, as the UI and the system's media controls see them.
     volume: Mutex<(f32, bool)>,
-    /// Current playback speed (`f32::to_bits`), used to advance `PlayerView::position_now`.
-    speed: std::sync::atomic::AtomicU32,
+    /// Shared playback speed settings, updated atomically for the audio thread.
+    speed_config: Arc<speed::SpeedConfig>,
     /// Where listens go (the outbox of whoever is logged in).
     outbox: Mutex<Option<Arc<acetate_core::outbox::Outbox>>>,
     /// The quality asked for (kbps, see `set_quality`): None, as the server decides.
@@ -121,7 +121,7 @@ impl Controller {
         // Errors from the audio thread and from here land in the same place.
         let error = Arc::new(Mutex::new(None));
         let (errors, error_ctx) = (error.clone(), ctx.clone());
-        let (audio, status, scope) = engine::start(move |err| {
+        let (audio, status, scope, speed_config) = engine::start(move |err| {
             *errors.lock().unwrap() = Some((err, Instant::now()));
             error_ctx.request_repaint();
         });
@@ -139,7 +139,7 @@ impl Controller {
             repeat: Default::default(),
             shuffle: Default::default(),
             volume: Mutex::new((1.0, false)),
-            speed: std::sync::atomic::AtomicU32::new(speed::DEFAULT_SPEED.to_bits()),
+            speed_config,
             outbox: Mutex::default(),
             quality: Mutex::new(None),
             kept: Mutex::default(),
@@ -727,8 +727,7 @@ impl Controller {
     /// Playback speed (0.5..=2.0) and whether pitch is preserved.
     pub fn set_speed(&self, speed: f32, preserve_pitch: bool) {
         let speed = speed::clamp_speed(speed);
-        self.speed.store(speed.to_bits(), Relaxed);
-        self.send(Command::Speed(speed, preserve_pitch));
+        self.speed_config.set(speed, preserve_pitch);
         let mut view = self.view.lock().unwrap();
         view.position = view.position_now();
         view.at = Instant::now();
@@ -736,7 +735,7 @@ impl Controller {
     }
 
     fn speed_rate(&self) -> f32 {
-        f32::from_bits(self.speed.load(Relaxed))
+        self.speed_config.read().0
     }
 
     pub fn set_loudness_cache_dir(&self, data_dir: &Path) {

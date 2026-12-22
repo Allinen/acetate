@@ -137,6 +137,8 @@ pub enum Action {
     ToggleLoudness,
     /// Playback speed (0.5..=2.0) and whether pitch correction is enabled.
     SetPlaybackSpeed(f32, bool),
+    /// Reset playback speed to 1.0× without changing the pitch-correction preference.
+    ResetPlaybackSpeed,
     /// Toggle pitch correction when playback speed differs from 1.0×.
     TogglePreservePitch,
     /// Lyrics timing: whether Bluetooth is in use, and the Bluetooth and other audio delays (ms).
@@ -1473,6 +1475,12 @@ impl App {
                     self.shell.settings.playback_preserve_pitch = preserve_pitch;
                     self.shell.controller.set_speed(speed, preserve_pitch);
                     self.settings_changed = Some(Instant::now());
+                }
+                Action::ResetPlaybackSpeed => {
+                    let speed = crate::playback::speed::DEFAULT_SPEED;
+                    self.shell.settings.playback_speed = speed;
+                    self.shell.controller.set_speed(speed, self.shell.settings.playback_preserve_pitch);
+                    self.shell.settings.save(&self.shell.data_dir);
                 }
                 Action::TogglePreservePitch => {
                     let preserve_pitch = !self.shell.settings.playback_preserve_pitch;

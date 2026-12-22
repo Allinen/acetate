@@ -63,8 +63,6 @@ pub enum Command {
     Equalizer(bool, Gains),
     /// Loudness normalization: on or off, and target loudness in LUFS. Applies at once.
     Loudness(bool, f32),
-    /// Playback speed (0.5..=2.0) and whether pitch is preserved. Applies at once.
-    Speed(f32, bool),
     /// Start (`Some`) or stop (`None`) the lyrics-timing calibration beat on the mixer.
     Calibrate(Option<Arc<super::calibrate::Shared>>),
 }
@@ -123,11 +121,12 @@ impl Control {
 /// reported through `errors`.
 pub fn start(
     errors: impl Fn(String) + Send + 'static,
-) -> (mpsc::Sender<Command>, Arc<Mutex<Status>>, Arc<Mutex<Scope>>) {
+) -> (mpsc::Sender<Command>, Arc<Mutex<Status>>, Arc<Mutex<Scope>>, Arc<SpeedConfig>) {
     let (sender, receiver) = mpsc::channel::<Command>();
     let status = Arc::new(Mutex::new(Status::default()));
     let scope = Arc::new(Mutex::new(Scope::default()));
-    let (shared, tap_scope) = (status.clone(), scope.clone());
+    let speed_config = Arc::new(SpeedConfig::default());
+    let (shared, tap_scope, engine_speed) = (status.clone(), scope.clone(), speed_config.clone());
     std::thread::spawn(move || {
         let Some(mut device) = open_output(None, &errors) else { return };
         let mut player = Player::connect_new(device.mixer());
@@ -144,7 +143,7 @@ pub fn start(
         let mut calibration: Option<(Player, Arc<super::calibrate::Shared>)> = None;
         let equalizer = Arc::new(Equalizer::default());
         let loudness_config = Arc::new(LoudnessConfig::default());
-        let speed_config = Arc::new(SpeedConfig::default());
+        let speed_config = engine_speed;
         let open_track = |file: RemoteFile, slot: Arc<TrackLoudnessSlot>| -> Result<Track, String> {
             Ok(Box::new(Equalized::new(Normalized::new(decode(file)?, loudness_config.clone(), slot), equalizer.clone())))
         };
@@ -228,7 +227,7 @@ pub fn start(
                             (Some(c), Some(track)) if c.ended.load(Relaxed) => {
                                 switches_before += c.switches.load(Relaxed) + 1;
                                 let new = Arc::new(Control::default());
-                                player.append(Tap::new(Speed::new(Chain::new(track, new.clone()), speed_config.clone()), tap_scope.clone()));
+                                player.append(Tap::new(Chain::new(track, new.clone(), speed_config.clone()), tap_scope.clone()));
                                 control = Some(new);
                             }
                             (Some(c), track) => *c.next.lock().unwrap() = track,
@@ -260,7 +259,6 @@ pub fn start(
                     }
                     Command::Equalizer(enabled, gains) => equalizer.set(enabled, gains),
                     Command::Loudness(enabled, target_lufs) => loudness_config.set(enabled, target_lufs),
-                    Command::Speed(speed, preserve_pitch) => speed_config.set(speed, preserve_pitch),
                     Command::Calibrate(shared) => {
                         calibration = shared.map(|shared| {
                             let cal = Player::connect_new(device.mixer());
@@ -305,7 +303,7 @@ pub fn start(
             *shared.lock().unwrap() = Status { playing, position, paused: player.is_paused(), switches, replaces };
         }
     });
-    (sender, status, scope)
+    (sender, status, scope, speed_config)
 }
 
 /// What `Command::Compare` set going: which files, which one is heard, and the chain.
@@ -351,7 +349,7 @@ fn replace(
         }
     };
     let new = Arc::new(Control::default());
-    let mut chain = Chain::new(track, new.clone());
+    let mut chain = Chain::new(track, new.clone(), speed_config.clone());
     let started = std::time::Instant::now();
     let from = match (&*control, follow) {
         (Some(old), true) if !player.empty() => old.position(),
@@ -364,7 +362,8 @@ fn replace(
         if let (true, false, Some(old)) = (follow, player.is_paused(), &*control) {
             // Seeking took time, in which the old one played on: seek again (quick now),
             // to where it is.
-            let _ = chain.try_seek(old.position() + started.elapsed() / 4);
+            let rate = speed_config.read().0;
+            let _ = chain.try_seek(old.position() + started.elapsed().mul_f32(rate) / 4);
         }
     }
     if fade && !player.is_paused() && !player.empty() {
@@ -386,7 +385,7 @@ fn replace(
         player.set_volume(0.0);
         *fading_in = Some(std::time::Instant::now());
     }
-    player.append(Tap::new(Speed::new(chain, speed_config.clone()), tap_scope.clone()));
+    player.append(Tap::new(chain, tap_scope.clone()));
     if !paused {
         player.play();
     }
@@ -509,41 +508,85 @@ fn open_output(name: Option<&str>, errors: &impl Fn(String)) -> Option<rodio::Mi
     }
 }
 
+/// Counts input samples consumed from a track (in track-time, before `Speed` stretches
+/// or resamples it) so `Chain` can report exact playback position at any speed.
+struct Counted {
+    inner: Track,
+    consumed: u64,
+}
+
+impl Iterator for Counted {
+    type Item = Sample;
+
+    fn next(&mut self) -> Option<Sample> {
+        let s = self.inner.next()?;
+        self.consumed += 1;
+        Some(s)
+    }
+}
+
+impl Source for Counted {
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+    fn channels(&self) -> ChannelCount {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> SampleRate {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<Duration> {
+        self.inner.total_duration()
+    }
+    fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
+        self.inner.try_seek(position)
+    }
+}
+
 /// Plays the current track, then (gaplessly) the one in the control's "next" slot, and
-/// so on. Like rodio's queue, a change of track is also a span boundary, so a different
-/// sample rate or channel count is picked up; and a track that ends mid-frame is padded
-/// with silence, so channels don't get swapped.
+/// so on. Each track gets its own `Speed` wrapper so track boundaries never mix formats
+/// or carry buffered audio across songs. Like rodio's queue, a change of track is also a
+/// span boundary, so a different sample rate or channel count is picked up; and a track
+/// that ends mid-frame is padded with silence, so channels don't get swapped.
 struct Chain {
-    current: Track,
+    current: Speed<Counted>,
+    speed_config: Arc<SpeedConfig>,
     control: Arc<Control>,
     /// Samples of the current span given out so far.
     in_span: usize,
     padding: usize,
-    /// Samples played of the current track, published every so often.
-    played: u64,
+    /// Output samples emitted since last publishing `control.played`.
+    since_publish: u64,
 }
 
 impl Chain {
-    fn new(track: Track, control: Arc<Control>) -> Chain {
+    fn new(track: Track, control: Arc<Control>, speed_config: Arc<SpeedConfig>) -> Chain {
         control.per_second.store(per_second(&track), Relaxed);
         control.played.store(0, Relaxed);
-        Chain { current: track, control, in_span: 0, padding: 0, played: 0 }
+        let current = Speed::new(Counted { inner: track, consumed: 0 }, speed_config.clone());
+        Chain { current, speed_config, control, in_span: 0, padding: 0, since_publish: 0 }
     }
 
     /// The track is at `position` already (seeked before it was handed over): the position
     /// shown counts from there.
     fn placed_at(&mut self, position: Duration) {
-        self.played = (position.as_secs_f64() * per_second(&self.current) as f64) as u64;
-        self.control.played.store(self.played, Relaxed);
+        let offset = (position.as_secs_f64() * per_second(&self.current.inner().inner) as f64) as u64;
+        self.current.inner_mut().consumed = offset;
+        self.control.played.store(offset, Relaxed);
+    }
+
+    /// Track-time input samples played so far (excluding lookahead samples buffered in `Speed`).
+    fn current_played(&self) -> u64 {
+        self.current.inner().consumed.saturating_sub(self.current.buffered_input_samples() as u64)
     }
 
     /// Goes on with the next track; false if there is none.
     fn go_next(&mut self) -> bool {
         let Some(next) = self.control.next.lock().unwrap().take() else { return false };
-        self.current = next;
-        self.played = 0;
         self.control.played.store(0, Relaxed);
-        self.control.per_second.store(per_second(&self.current), Relaxed);
+        self.control.per_second.store(per_second(&next), Relaxed);
+        self.current = Speed::new(Counted { inner: next, consumed: 0 }, self.speed_config.clone());
+        self.since_publish = 0;
         self.control.switches.fetch_add(1, Relaxed);
         true
     }
@@ -564,9 +607,10 @@ impl Iterator for Chain {
             }
             if let Some(sample) = self.current.next() {
                 self.in_span += 1;
-                self.played += 1;
-                if self.played.is_multiple_of(1024) {
-                    self.control.played.store(self.played, Relaxed);
+                self.since_publish += 1;
+                if self.since_publish >= 1024 {
+                    self.since_publish = 0;
+                    self.control.played.store(self.current_played(), Relaxed);
                 }
                 return Some(sample);
             }
@@ -579,6 +623,7 @@ impl Iterator for Chain {
                 continue;
             }
             if !self.go_next() {
+                self.control.played.store(self.current_played(), Relaxed);
                 self.control.ended.store(true, Relaxed);
                 return None;
             }
@@ -588,9 +633,12 @@ impl Iterator for Chain {
 
 impl Source for Chain {
     fn current_span_len(&self) -> Option<usize> {
-        // The end of a track must end a span too: when the track doesn't say how long
-        // its span is, say how much of it is left (or a short, frame-aligned span).
-        if let Some(len) = self.current.current_span_len() {
+        // The end of a track must end a span too: never return None (which permanently
+        // locks rodio's UniformSourceIterator to one sample rate / channel count), and
+        // never return Some(0) while more tracks may follow.
+        if let Some(len) = self.current.current_span_len()
+            && len > 0
+        {
             return Some(len);
         }
         let (left, _) = self.current.size_hint();
@@ -611,8 +659,10 @@ impl Source for Chain {
     }
     fn try_seek(&mut self, position: Duration) -> Result<(), SeekError> {
         self.current.try_seek(position)?;
-        self.played = (position.as_secs_f64() * per_second(&self.current) as f64) as u64;
-        self.control.played.store(self.played, Relaxed);
+        let offset = (position.as_secs_f64() * per_second(&self.current.inner().inner) as f64) as u64;
+        self.current.inner_mut().consumed = offset;
+        self.since_publish = 0;
+        self.control.played.store(offset, Relaxed);
         Ok(())
     }
 }
@@ -722,10 +772,29 @@ mod tests {
         assert_eq!(pair.by_ref().count(), 2000);
     }
 
+    fn sine_track(channels: u16, rate: u32, hz: f32, seconds: f32) -> Track {
+        let frames = (rate as f32 * seconds) as usize;
+        let mut samples = Vec::with_capacity(frames * channels as usize);
+        for i in 0..frames {
+            let v = (2.0 * std::f32::consts::PI * hz * i as f32 / rate as f32).sin() * 0.5;
+            for _ in 0..channels {
+                samples.push(v);
+            }
+        }
+        Box::new(SamplesBuffer::new(NonZero::new(channels).unwrap(), NonZero::new(rate).unwrap(), samples))
+    }
+
+    fn estimate_hz_channel0(interleaved: &[f32], channels: usize, rate: u32) -> f32 {
+        let ch0: Vec<f32> = interleaved.iter().copied().step_by(channels).collect();
+        let crossings = ch0.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        crossings as f32 * rate as f32 / ch0.len() as f32
+    }
+
     #[test]
     fn the_next_slot_can_change_until_the_last_sample() {
         let control = Arc::new(Control::default());
-        let mut chain = Chain::new(track(1, &[1.0, 1.0, 1.0]), control.clone());
+        let speed = Arc::new(SpeedConfig::default());
+        let mut chain = Chain::new(track(1, &[1.0, 1.0, 1.0]), control.clone(), speed);
         *control.next.lock().unwrap() = Some(track(1, &[2.0]));
         assert_eq!(chain.next(), Some(1.0));
         assert_eq!(chain.next(), Some(1.0));
@@ -744,11 +813,108 @@ mod tests {
     #[test]
     fn a_track_cut_off_mid_frame_is_padded() {
         let control = Arc::new(Control::default());
+        let speed = Arc::new(SpeedConfig::default());
         // Stereo, but ends mid-frame (3 samples): one silent sample completes the frame.
-        let chain = Chain::new(track(2, &[1.0, 1.0, 1.0]), control.clone());
+        let chain = Chain::new(track(2, &[1.0, 1.0, 1.0]), control.clone(), speed);
         *control.next.lock().unwrap() = Some(track(2, &[2.0, 2.0]));
         assert_eq!(chain.collect::<Vec<f32>>(), [1.0, 1.0, 1.0, 0.0, 2.0, 2.0]);
         assert_eq!(control.switches.load(Relaxed), 1);
         assert!(control.ended.load(Relaxed));
+    }
+
+    /// Playing a slowed track followed by a different-sample-rate track at 1x through
+    /// rodio's mixer (`UniformSourceIterator`) must play the second track at normal speed
+    /// and pitch (not stay locked to the first track's sample rate).
+    #[test]
+    fn slowed_track_then_next_track_at_unity_keeps_correct_sample_rate_in_mixer() {
+        let out_rate = 48_000u32;
+        let (mixer, mut mixer_out) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(out_rate).unwrap());
+        let player = Player::connect_new(&mixer);
+        let speed = Arc::new(SpeedConfig::default());
+        let scope = Arc::new(Mutex::new(Scope::default()));
+
+        // Song 1: 44.1 kHz stereo, played slowed at 0.5x.
+        speed.set(0.5, true);
+        let c1 = Arc::new(Control::default());
+        player.append(Tap::new(Chain::new(sine_track(2, 44_100, 440.0, 1.0), c1, speed.clone()), scope.clone()));
+        player.play();
+
+        // Pull 0.25 s of slowed audio through the mixer so UniformSourceIterator is active.
+        for _ in 0..(out_rate as usize * 2 / 4) {
+            mixer_out.next().unwrap();
+        }
+
+        // Switch back to 1.0x and replace with Song 2 at 96 kHz stereo (440 Hz tone).
+        // Drive the mixer from a helper thread while `player.clear()` waits for the old
+        // source to skip out.
+        speed.set(1.0, true);
+        let done_clearing = Arc::new(AtomicBool::new(false));
+        let flag = done_clearing.clone();
+        let puller = std::thread::spawn(move || {
+            while !flag.load(Relaxed) {
+                for _ in 0..256 {
+                    mixer_out.next();
+                }
+            }
+            mixer_out
+        });
+        player.clear();
+        done_clearing.store(true, Relaxed);
+        let mut mixer_out = puller.join().unwrap();
+
+        let c2 = Arc::new(Control::default());
+        player.append(Tap::new(Chain::new(sine_track(2, 96_000, 440.0, 0.5), c2, speed.clone()), scope));
+        player.play();
+
+        // Collect 0.4 s of Song 2 output; after the brief initial transition span, the
+        // measured frequency must be ~440 Hz (not 44.1/96 * 440 ≈ 202 Hz).
+        let out: Vec<f32> = (0..(out_rate as usize * 2 * 4 / 10)).map(|_| mixer_out.next().unwrap()).collect();
+        let steady = &out[(out_rate as usize * 2 / 10)..];
+        let hz = estimate_hz_channel0(steady, 2, out_rate);
+        assert!((hz - 440.0).abs() < 15.0, "expected ~440 Hz at 1x, got {hz} Hz");
+    }
+
+    #[test]
+    fn gapless_chain_across_sample_rates_while_slowed_preserves_pitch() {
+        let out_rate = 48_000u32;
+        let speed = Arc::new(SpeedConfig::default());
+        speed.set(0.75, true);
+        let control = Arc::new(Control::default());
+        let chain = Chain::new(sine_track(1, 44_100, 440.0, 0.25), control.clone(), speed.clone());
+        *control.next.lock().unwrap() = Some(sine_track(2, 96_000, 440.0, 0.4));
+
+        let mut uniform = rodio::source::UniformSourceIterator::new(chain, NonZero::new(2).unwrap(), NonZero::new(out_rate).unwrap());
+        let out: Vec<f32> = uniform.by_ref().collect();
+        assert_eq!(control.switches.load(Relaxed), 1);
+
+        // Second half of output comes strictly from Track 2 (96 kHz stereo at 0.75x WSOLA):
+        // pitch must stay ~440 Hz.
+        let tail = &out[(out.len() * 6 / 10)..(out.len() * 9 / 10)];
+        let hz = estimate_hz_channel0(tail, 2, out_rate);
+        assert!((hz - 440.0).abs() < 25.0, "track 2 pitch drifted after gapless switch: {hz} Hz");
+    }
+
+    #[test]
+    fn position_tracks_source_time_accurately_when_slowed() {
+        let speed = Arc::new(SpeedConfig::default());
+        speed.set(0.5, true);
+        let control = Arc::new(Control::default());
+        let mut chain = Chain::new(sine_track(2, 48_000, 440.0, 2.0), control.clone(), speed);
+
+        // First 2048 output samples (~21 ms real time = ~10.7 ms track time at 0.5x) must
+        // NOT jump ahead by the ~50 ms WSOLA lookahead buffer.
+        for _ in 0..2048 {
+            chain.next().unwrap();
+        }
+        let early = control.position();
+        assert!(early < Duration::from_millis(25), "position jumped ahead on startup: {early:?}");
+
+        // After 1.0 s of real-time output (96_000 stereo samples) at 0.5x, track position
+        // should be ~0.5 s.
+        for _ in 0..(48_000 * 2 - 2048) {
+            chain.next().unwrap();
+        }
+        let mid = control.position();
+        assert!(mid.abs_diff(Duration::from_millis(500)) < Duration::from_millis(40), "expected ~500 ms at 0.5x, got {mid:?}");
     }
 }
