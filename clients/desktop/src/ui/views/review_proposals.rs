@@ -98,10 +98,21 @@ impl ProposalsFromTools {
         if let Some((verb, answer)) = self.sent.poll() {
             self.answered(shell, verb, answer);
         }
-        if let Some(err) = &self.load_error {
-            ui.label(RichText::new(format!("Couldn't load the proposals from tools: {err}")).color(P.danger).small());
+        if let Some(err) = self.load_error.as_deref() {
+            let mut retry = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Couldn't load the proposals from tools: {err}")).color(P.danger).small());
+                retry = ui.small_button("Try again").clicked();
+            });
+            if retry {
+                self.load_error = None;
+                self.asked = false;
+            }
         }
         if self.items.is_empty() {
+            if self.loaded.is_running() {
+                ui.label(RichText::new("Loading proposals from tools…").color(P.faint).small());
+            }
             return;
         }
         let words = proposals::words(&self.filter);
@@ -143,7 +154,9 @@ impl ProposalsFromTools {
                     self.adopt(shell, visible_marked.clone());
                 }
                 ui.add(egui::TextEdit::singleline(&mut self.marked_reason).hint_text("why they're wrong (the tools read this)").desired_width(260.0));
-                if ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Reject {count} marked"))).clicked() {
+                let has_reason = !self.marked_reason.trim().is_empty();
+                let wait = if !has_reason { "Give a reason first" } else if n == 0 { "Mark proposals first" } else { "Wait for the current action to finish" };
+                if ui.add_enabled(!busy && n > 0 && has_reason, egui::Button::new(format!("Reject {count} marked"))).on_disabled_hover_text(wait).clicked() {
                     let reason = self.marked_reason.clone();
                     self.reject(shell, visible_marked, reason);
                 }
@@ -271,7 +284,9 @@ impl ProposalsFromTools {
             }
             let reason = self.reasons.entry(id).or_default();
             ui.add(egui::TextEdit::singleline(reason).hint_text("why it's wrong (the tool reads this)").desired_width(260.0));
-            if ui.add_enabled(!busy, egui::Button::new("Reject")).clicked() {
+            let has_reason = !reason.trim().is_empty();
+            let wait = if !has_reason { "Give a reason first" } else { "Wait for the current action to finish" };
+            if ui.add_enabled(!busy && has_reason, egui::Button::new("Reject")).on_disabled_hover_text(wait).clicked() {
                 let reason = reason.clone();
                 self.reject(shell, vec![id], reason);
             }

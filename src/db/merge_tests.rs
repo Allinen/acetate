@@ -687,6 +687,7 @@ async fn merging_settles_relation_only_proposals_for_merged_track(_: PgPoolOptio
         albums: Vec::new(),
         single: false,
         relations: vec![Relation { kind: "alternate".into(), track_id: target }],
+        reason: None,
         evidence: Vec::new(),
     };
     assert!(db::review::propose(&mut tx, lib.v, &proposal("audio_rel:alternate:d", None, d)).await?);

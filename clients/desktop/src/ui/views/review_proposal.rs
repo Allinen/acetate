@@ -128,6 +128,9 @@ impl Proposals {
         let related = &flag.related;
         let agent = related.get("agent").and_then(|a| a.as_str()).unwrap_or("?");
         ui.label(RichText::new(format!("Proposed by {agent}")).font(font(13.0, semibold())).color(P.text));
+        if let Some(reason) = related.get("reason").and_then(|r| r.as_str()).filter(|r| !r.trim().is_empty()) {
+            ui.label(RichText::new(reason).color(P.muted).small());
+        }
 
         // Each field, as the version has it now and as proposed.
         let variant = related.get("variant_id").and_then(|v| v.as_str()).and_then(|v| v.parse::<Uuid>().ok());
@@ -140,8 +143,12 @@ impl Proposals {
             egui::Grid::new(("proposal-fields", flag.id)).num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
                 for (field, proposed) in patch {
                     ui.label(RichText::new(field_name(field)).color(P.muted));
-                    let now = current.and_then(|v| v.data.get(field)).cloned().unwrap_or(serde_json::Value::Null);
-                    ui.label(RichText::new(shown(shell, &now)).color(P.faint).strikethrough());
+                    if detail.is_none() {
+                        ui.label(RichText::new("Loading…").color(P.faint));
+                    } else {
+                        let now = current.and_then(|v| v.data.get(field)).cloned().unwrap_or(serde_json::Value::Null);
+                        ui.label(RichText::new(shown(shell, &now)).color(P.faint).strikethrough());
+                    }
                     ui.label(RichText::new(shown(shell, proposed)).color(P.text));
                     ui.end_row();
                 }
@@ -370,11 +377,19 @@ impl Proposals {
             && shell.account.can("edit_relations")
             && detail.is_some_and(|d| d.external_revision_id.is_some())
             && shell.account.vocab.as_ref().is_some_and(|v| v.relation_kinds.len() > 1);
+        let can_adopt = !busy && detail.is_some();
+        let adopt_wait = if detail.is_none() { "Waiting for the track to load" } else { "Wait for the current action to finish" };
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!busy, egui::Button::new("Adopt")).clicked() {
+            if ui.add_enabled(can_adopt, egui::Button::new("Adopt")).on_disabled_hover_text(adopt_wait).clicked() {
                 self.adopt(shell, flag, false);
             }
-            if new_version && ui.add_enabled(!busy, egui::Button::new("Adopt and show it")).on_hover_text("The new version becomes the one shown").clicked() {
+            if new_version
+                && ui
+                    .add_enabled(can_adopt, egui::Button::new("Adopt and show it"))
+                    .on_hover_text("The new version becomes the one shown")
+                    .on_disabled_hover_text(adopt_wait)
+                    .clicked()
+            {
                 self.adopt(shell, flag, true);
             }
             if alt_targets.len() == 1 {

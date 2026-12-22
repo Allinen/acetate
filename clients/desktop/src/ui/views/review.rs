@@ -288,7 +288,7 @@ impl Review {
                 }
                 ui.add_space(8.0);
             }
-            if files > 0 || self.showing_not_imported {
+            if files > 0 || self.showing_not_imported || self.not_imported.error.is_some() {
                 if widgets::chip(ui, &format!("Didn't import {}", crate::ui::thousands(files)), self.showing_not_imported) {
                     self.showing_unlinked = false;
                     self.showing_unused = false;
@@ -369,6 +369,11 @@ impl Review {
         let id_at = |n: usize| entries.get(n).map(|e| (catalog.track_at(e.track).id(), 0));
         self.marking.bar(ui, shell, catalog, entries.len(), id_at, "review");
 
+        if let Some(notice) = &self.notice {
+            ui.label(RichText::new(notice).color(P.muted));
+            ui.add_space(4.0);
+        }
+
         // ---- The list, and the selected track ----
         let rest = ui.available_rect_before_wrap();
         let list_rect = egui::Rect::from_min_size(rest.min, Vec2::new(LIST_WIDTH, rest.height()));
@@ -390,7 +395,11 @@ impl Review {
     fn build(&mut self, shell: &Shell, catalog: &Catalog) {
         let flags = shell.flags.list.clone();
         let vocab = shell.account.vocab.clone().unwrap_or_default();
-        let key = format!("{:?}|{:?}|{}|{}|{}", self.group, self.only, self.filter, self.merged_away.len(), self.not_same.len());
+        let mut merged_ids: Vec<Uuid> = self.merged_away.iter().copied().collect();
+        merged_ids.sort_unstable();
+        let mut not_same_ids: Vec<(Uuid, Uuid)> = self.not_same.iter().copied().collect();
+        not_same_ids.sort_unstable();
+        let key = format!("{:?}|{:?}|{}|{:?}|{:?}", self.group, self.only, self.filter, merged_ids, not_same_ids);
         let built_for = (shell.generation, shell.flags.version, key);
         if self.built_for.as_ref() == Some(&built_for) {
             return;
@@ -545,6 +554,12 @@ impl Review {
             shell.act(Action::RefreshLibrary);
             self.done += 1;
             self.build(shell, catalog);
+        } else {
+            let vocab = shell.account.vocab.clone().unwrap_or_default();
+            self.notice = Some(match &kind {
+                Some(k) => format!("No “{}” flags on this track.", vocab.review_kind_name(k)),
+                None => "No open flags on this track.".to_string(),
+            });
         }
         if self.selected == Some(track) && self.position(catalog, track).is_some() {
             self.step(shell, catalog, 1);
@@ -772,6 +787,13 @@ impl Review {
 
     fn list(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, player: &PlayerView, vocab: &Vocab) {
         if self.rows.is_empty() {
+            if let Some(err) = &shell.flags.error {
+                ui.label(RichText::new(format!("Couldn't load the flags: {err}")).color(P.danger));
+                if ui.button("Try again").clicked() {
+                    shell.flags.refresh(&shell.api, shell.runtime.handle(), &shell.waker);
+                }
+                return;
+            }
             let text = if shell.flags.list.is_empty() && shell.flags.loading {
                 "Loading the flags…".to_string()
             } else {
@@ -1083,9 +1105,6 @@ impl Review {
             } else {
                 let names: Vec<&str> = missing.iter().map(|k| vocab.review_kind_name(k)).collect();
                 ui.label(RichText::new(names.join(" · ")).font(font(15.0, semibold())).color(P.danger));
-            }
-            if let Some(notice) = &self.notice {
-                ui.label(RichText::new(notice).color(P.muted));
             }
             ui.label(RichText::new("Ctrl+Enter apply and next · Ctrl+↓/↑ next/previous · Esc leaves the commandline; then j/k, Space play, u skip, d done").color(P.faint).small());
             ui.add_space(8.0);

@@ -158,11 +158,14 @@ take (`artist:`, `cover:`, `go:`…) is in [Commands](commands.md) (the overlay'
 | `Ctrl+↓ / Ctrl+↑` | next / previous track (in a field too) |
 | `j / k  or  ↓ ↑` | next / previous track |
 | `Space` | play the track (or pause it) |
+| `Shift+Space` | play the alternate version (on a proposal) |
 | `u` | skip it |
-| `d` | mark its flags done (the chip's kind, or all) |
+| `d  (Ctrl+D in a field too)` | mark its flags done (the chip's kind, or all) |
 | `Ctrl+M` | compare with its possible duplicate, to merge (again: close) |
 | `c  on the artist` | ambiguous artist: credit the next candidate |
 | `Ctrl+V` | paste an image: a new cover (a change, applied with the rest) |
+| `Ctrl+V  in input field` | paste a YouTube link or SoundCloud metadata |
+| `b` | bulk tools for the marked tracks, else what's shown |
 
 ## Duplicate covers (Review)
 

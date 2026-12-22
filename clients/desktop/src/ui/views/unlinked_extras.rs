@@ -105,6 +105,8 @@ pub struct UnlinkedExtras {
     preview: Task<Result<MergeReport, String>>,
     /// Making tracks: these extras (and their names), the editor over their drafts.
     drafts: Option<(Vec<(Uuid, String)>, ExtraDrafts)>,
+    /// Asking before throwing away staged drafts.
+    confirm_leave_drafts: bool,
 }
 
 impl Default for UnlinkedExtras {
@@ -124,6 +126,7 @@ impl Default for UnlinkedExtras {
             pending: None,
             preview: Task::default(),
             drafts: None,
+            confirm_leave_drafts: false,
         }
     }
 }
@@ -209,16 +212,13 @@ impl UnlinkedExtras {
     }
 
     fn keys(&mut self, ctx: &egui::Context, shell: &mut Shell, shown: &[&Extra], id_at: impl Fn(usize) -> Option<Uuid> + Copy) {
-        if shell.palette_open || shell.modal_open {
+        if shell.palette_open || shell.modal_open || ctx.egui_wants_keyboard_input() {
             return;
         }
         let page = ((self.view.1 / ROW) as usize).max(1);
         let moved = self.marking.move_cursor(ctx, &mut self.cursor, shown.len(), page, id_at);
         if moved.moved {
             self.scroll_to = true;
-        }
-        if ctx.egui_wants_keyboard_input() {
-            return;
         }
         self.marking.keys(ctx, self.cursor, shown.len(), id_at, true);
         let info = ctx.input_mut(|i| i.key_pressed(egui::Key::I) && i.modifiers.is_none());
@@ -373,8 +373,21 @@ impl UnlinkedExtras {
     /// The editor over the drafts, in place of the list.
     fn drafts_ui(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>) {
         let busy = self.drafts.as_ref().is_some_and(|(_, d)| d.busy());
-        if ui.add_enabled(!busy, egui::Button::new("← Back to the list")).clicked() {
-            self.drafts = None;
+        ui.horizontal(|ui| {
+            if self.confirm_leave_drafts {
+                ui.label(RichText::new("Discard these drafts?").color(P.danger));
+                if ui.button("Discard").clicked() {
+                    self.drafts = None;
+                    self.confirm_leave_drafts = false;
+                }
+                if ui.button("Keep editing").clicked() {
+                    self.confirm_leave_drafts = false;
+                }
+            } else if ui.add_enabled(!busy, egui::Button::new("← Back to the list")).clicked() {
+                self.confirm_leave_drafts = true;
+            }
+        });
+        if self.drafts.is_none() {
             return;
         }
         let Some((extras, drafts)) = self.drafts.as_mut() else { return };

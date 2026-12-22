@@ -366,7 +366,9 @@ impl ReviewBulk {
                         *adopt = Some((n, false));
                     }
                     let text = format!("Reject {}", thousands(batch.flags.len()));
-                    if ui.add_enabled(!self.sending && !done && !self.reject_why.trim().is_empty(), egui::Button::new(text)).clicked() {
+                    let has_reason = !self.reject_why.trim().is_empty();
+                    let reject_hint = if !has_reason { "Give a reason first" } else { "Wait for the current action to finish" };
+                    if ui.add_enabled(!self.sending && !done && has_reason, egui::Button::new(text)).on_disabled_hover_text(reject_hint).clicked() {
                         *reject = Some(n);
                     }
                 });

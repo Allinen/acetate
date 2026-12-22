@@ -251,6 +251,7 @@ fn parse_filter_params(filter: &str) -> (Option<String>, Option<String>) {
 enum ConfirmMerge {
     Recommended,
     Identical,
+    Dismiss,
 }
 
 #[derive(Default)]
@@ -531,7 +532,6 @@ impl DuplicateCovers {
                 self.applied_sort_artist = *group_by_artist;
                 self.items.clear();
                 self.selected = None;
-                self.marked.clear();
                 self.confirm_bulk_merge = None;
                 self.confirm_merge_all = None;
                 self.refresh(shell);
@@ -1054,19 +1054,26 @@ impl DuplicateCovers {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&summary).font(font(13.0, semibold())).color(P.accent));
                 if let Some(kind) = self.confirm_bulk_merge {
-                    let (prompt, pairs) = match kind {
-                        ConfirmMerge::Recommended => (
-                            format!("Merge {rec_count} pair(s) keeping recommended cover?"),
-                            recommended,
-                        ),
-                        ConfirmMerge::Identical => (
-                            format!("Merge {id_count} identical pair(s) (native, lossless, smaller file)?"),
-                            identical_pairs,
-                        ),
-                    };
-                    ui.label(RichText::new(prompt).color(P.text).small());
-                    if ui.add_enabled(can && !pairs.is_empty(), egui::Button::new("Confirm merge")).clicked() {
-                        self.send_bulk_merge(shell, pairs);
+                    match kind {
+                        ConfirmMerge::Recommended => {
+                            ui.label(RichText::new(format!("Merge {rec_count} pair(s) keeping recommended cover?")).color(P.text).small());
+                            if ui.add_enabled(can && !recommended.is_empty(), egui::Button::new("Confirm merge")).clicked() {
+                                self.send_bulk_merge(shell, recommended);
+                            }
+                        }
+                        ConfirmMerge::Identical => {
+                            ui.label(RichText::new(format!("Merge {id_count} identical pair(s) (native, lossless, smaller file)?")).color(P.text).small());
+                            if ui.add_enabled(can && !identical_pairs.is_empty(), egui::Button::new("Confirm merge")).clicked() {
+                                self.send_bulk_merge(shell, identical_pairs);
+                            }
+                        }
+                        ConfirmMerge::Dismiss => {
+                            ui.label(RichText::new(format!("Dismiss {all_count} pair(s) as not duplicates?")).color(P.text).small());
+                            if ui.add_enabled(can && !all_ids.is_empty(), egui::Button::new("Confirm dismiss")).clicked() {
+                                self.confirm_bulk_merge = None;
+                                self.send_bulk_dismiss(shell, all_ids);
+                            }
+                        }
                     }
                     if ui.add_enabled(!self.busy, egui::Button::new("Cancel")).clicked() {
                         self.confirm_bulk_merge = None;
@@ -1095,7 +1102,7 @@ impl DuplicateCovers {
                         .add_enabled(can && !all_ids.is_empty(), egui::Button::new(format!("Dismiss ({all_count})")))
                         .clicked()
                     {
-                        self.send_bulk_dismiss(shell, all_ids);
+                        self.confirm_bulk_merge = Some(ConfirmMerge::Dismiss);
                     }
                     if ui.add_enabled(!self.busy, egui::Button::new("Clear")).clicked() {
                         self.marked.clear();
@@ -1347,6 +1354,7 @@ impl DuplicateCovers {
                 self.recommended_total.max(0) as usize,
                 "Keeps the higher-scoring cover based on quality, resolution, artifacts, and sources. Ties are left open for manual review.",
             ),
+            ConfirmMerge::Dismiss => return,
         };
         let scope = if filtered {
             format!("Matching filter “{}”", self.applied_filter.trim())
@@ -1399,6 +1407,7 @@ impl DuplicateCovers {
         let mode = match kind {
             ConfirmMerge::Identical => "identical",
             ConfirmMerge::Recommended => "recommended",
+            ConfirmMerge::Dismiss => return,
         };
         let (artist, q) = parse_filter_params(&self.applied_filter);
         let mut body = json!({ "mode": mode });

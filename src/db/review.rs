@@ -230,6 +230,7 @@ pub async fn propose_audio_relation(
         albums: Vec::new(),
         single: false,
         relations: vec![crate::model::Relation { kind: kind.into(), track_id: to }],
+        reason: None,
         evidence: vec![Evidence { label: rel.reason.clone(), url: None, quote: None, finding_id: None }],
     };
     propose(conn, from, &proposal).await
@@ -880,6 +881,9 @@ pub struct Proposal {
     /// Track relations to add on adopting (e.g. `instrumental_of`, `same_beat`, `contains`, `alternate`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<crate::model::Relation>,
+    /// Why the tool proposed this change (shown to reviewers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Why: where each thing was found.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,

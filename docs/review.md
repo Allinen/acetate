@@ -7,16 +7,20 @@ track's editor, with the cursor already in the first field that needs fixing, pl
 file's name, folder and tags to fix it from.
 
 A row of chips on top filters by kind, with counts; text filters too (the same
-[query language](searching.md)). The first chip, **Didn't import**, shows files the server
-refused or failed on, which you can fix as drafts and import.
+[query language](searching.md)). The chips before the track-flag kinds are **Unlinked extras**,
+**Nobody uses** (artists and albums nothing refers to anymore), **Duplicate covers** (an A/B
+cover comparison and bulk merge/dismiss workbench; keys in [Keys](keys.md)), and **Didn't import**
+(files the server refused or failed on, which you can fix as drafts and import), followed by
+**Everything** and each review kind.
 
 ## Where flags come from
 
 - **Ingest and merges:** *fix later*, *possible duplicate*, *ambiguous artist*, *artist
   merged*.
-- **Checks the server runs on every track:** no title, no artists, no album, no cover, no
-  release date. A flag is raised when a track starts missing one, and settled once it's
-  there again. `acetate review-checks` lists them and turns them on or off.
+- **Checks the server runs on every track:** no title, no artists, no album, no cover, and no
+  release date (the release-date check ships off by default). A flag is raised when a track
+  starts missing one, and settled once it's there again. `acetate review-checks` lists them
+  and turns them on or off.
 - **Yours:** `flag:note` in the [editor](editing/editor.md).
 - **Tools:** *proposal*. A script or a language model suggests changes to a track (a
   field, a whole new version, sources) instead of making them, with where it found them.
@@ -51,7 +55,10 @@ What tools send is described in [Tools and proposals](tools.md).
 Tools can also propose changes that aren't about one track. They are listed in one folded
 section above the tracks, *Proposals from tools*, newest first. Each row says what adopting
 it does, why, the evidence the tool found (links, and the words quoted) and who proposed it.
-There are three kinds:
+There are four kinds (artists, albums, accounts, and lost songs):
+
+- **Albums:** sources to add or remove on an album (and secondary-source flags). Needs
+  `edit_sources`.
 
 - **Artists:** an edit to an artist: another name it goes by, a new name or disambiguation,
   or another artist that is the same one. **Adopt** makes the edit as you. A merge keeps the
@@ -119,7 +126,8 @@ What a tool proposes a lost song lacks is among the
 | `Ctrl+Enter` | apply; if nothing is left to fix, mark done and go to the next |
 | `Ctrl+↓` / `Ctrl+↑` | next / previous track (even in a field) |
 | `j k` / `↓ ↑` | next / previous (outside a field) |
-| `Space` | play the track |
+| `Space` | play the track (or pause it) |
+| `Shift+Space` | play the alternate version (on a proposal) |
 | `u` | skip it |
 | `d` (`Ctrl+D` in a text field too) | mark its flags done (the chosen chip's kind, or all) |
 | `Ctrl+M` | compare with its possible duplicate, to [merge](editing/merging.md) |
@@ -136,8 +144,9 @@ all of them.
 The **Unlinked extras** chip lists extras that belong to nothing yet (videos imported from
 disk, for one). They are marked like tracks are: the box in front, `x`, Ctrl+click,
 Shift+click or Shift+↑/↓ for a range, `Ctrl+A` for all shown, `Esc` to clear (the text filter
-narrows the list first). Then choose what they belong to (track, album, artist or grouping),
-type its name and press Enter: every marked extra is linked to it, and leaves the list.
+narrows the list first). Then choose what they belong to (track, album, artist, grouping, or merge into an extra),
+type its name and press Enter: every marked extra is linked to it (or merged into it after
+previewing what moves), and leaves the list.
 
 The last choice, **make tracks (YouTube)**, is for videos downloaded from YouTube (their
 names end with the video's id, `Title [id].mp4`): **Make N tracks…** asks YouTube about

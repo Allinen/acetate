@@ -521,6 +521,9 @@ pub enum AppError {
     /// The day's uploads are used up: 429, until midnight UTC (see `upload_limits`).
     UploadQuota { message: String, wait: std::time::Duration },
     Conflict(String),
+    /// Changed by someone else in the meantime: 409 with code `"stale"`. The message is
+    /// already formatted for a person.
+    Stale(String),
     /// It existed, but is gone for good (e.g. a purged file): 410.
     Gone(String),
     /// A tool this needs isn't on the server (e.g. yt-dlp): 503.
@@ -579,6 +582,9 @@ impl IntoResponse for AppError {
             AppError::WrongLogin => (StatusCode::UNAUTHORIZED, "wrong_login", "wrong username or password".to_string()),
             AppError::Forbidden(msg) => (StatusCode::FORBIDDEN, "forbidden", msg),
             AppError::Conflict(msg) => (StatusCode::CONFLICT, "conflict", msg),
+            AppError::Stale(message) => {
+                return (StatusCode::CONFLICT, Json(json!({ "code": "stale", "message": message }))).into_response();
+            }
             AppError::Gone(msg) => (StatusCode::GONE, "purged", msg),
             AppError::Unavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, "unavailable", msg),
             AppError::Incompatible(msg) => (StatusCode::UPGRADE_REQUIRED, "incompatible", msg),

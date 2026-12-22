@@ -12,7 +12,7 @@ words on the page that say it.
 A rejection's reason stays with the proposal. List the settled ones (`resolved=true`) to read
 the reasons before proposing again.
 
-Four kinds of proposal exist. Track proposals are review flags; the other three are
+Five kinds of proposal exist. Track proposals are review flags; the other four are
 stored in a table of their own and share the `/api/proposals` routes.
 
 ## Tracks
@@ -49,13 +49,13 @@ were `adopted`, `stale` (left open: the track changed since), `refused` (`{flag_
 left open) and `missing` (not an open proposal the user can see). `POST /api/review/{id}/resolve`
 `{"resolution"}` rejects one.
 
-## Artists, accounts and lost songs
+## Artists, albums, accounts and lost songs
 
 `POST /api/proposals`, JSON `{"kind", "on", "proposal": {...}, "preview"?}`:
 
-- `kind` is `artist`, `account` or `lost_song`;
+- `kind` is `artist`, `album`, `account` or `lost_song`;
 - `on` is the artist's id for `artist` and `account` (null for an account proposal of change
-  `group`), or the lost song's id for `lost_song`;
+  `group`), the album's id for `album`, or the lost song's id for `lost_song`;
 - `proposal` is the kind's, below. It has those fields and no others.
 
 It answers `{"added", "preview"}`: `added` is false when an open proposal with the same key is

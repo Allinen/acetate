@@ -243,7 +243,7 @@ pub async fn adopt(
     let edited = db::track_edits::edit(&mut tx, &edit, may, super::failure).await?;
     let track = &edited.tracks[0];
     if let Some(failure) = &track.error {
-        return Err(if failure.code == "stale" { AppError::Conflict(failure.message.clone()) } else { AppError::BadRequest(failure.message.clone()) });
+        return Err(if failure.code == "stale" { AppError::Stale(failure.message.clone()) } else { AppError::BadRequest(failure.message.clone()) });
     }
     if options.make_shown && made_variant
         && let Some(written) = &track.meta
