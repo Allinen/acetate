@@ -180,7 +180,7 @@ impl GroupingPage {
                     key: "grouping",
                     columns: super::tracks::LIBRARY_COLUMNS,
                     added: None,
-                    filter_hint: Some("Filter: words, or artist:… album:… year:…"),
+                    filter_hint: Some("Filter: title, artist:, album:"),
                     album: None,
                     places: None,
                     keys: true,

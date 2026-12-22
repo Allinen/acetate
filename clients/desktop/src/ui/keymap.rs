@@ -283,13 +283,21 @@ pub fn overlay(ctx: &egui::Context, open: &mut bool) {
     } else {
         GROUPS.iter().map(|(title, bindings)| (title.to_string(), String::new(), bindings.iter().map(|(k, w)| (k.to_string(), w.to_string())).collect())).collect()
     };
-    // Three columns on a wide window, else two; groups spread so the columns come out
-    // about even; and it scrolls if it still doesn't fit.
-    let width = (screen.width() - 80.0).clamp(560.0, 1500.0);
-    let count = if width >= 1200.0 { 3 } else { 2 };
+    // Three columns on a wide window, two on medium, one on narrow; groups spread so the
+    // columns come out about even; and it scrolls if it still doesn't fit.
+    let margin = 24.0_f32;
+    let width = (screen.width() - 80.0 - margin * 2.0).clamp(320.0, 1400.0);
+    let count = if width >= 1080.0 {
+        3
+    } else if width >= 680.0 {
+        2
+    } else {
+        1
+    };
     let sizes: Vec<usize> = groups.iter().map(|g| g.2.len() + if g.1.is_empty() { 2 } else { 3 }).collect();
     let columns = spread(&sizes, count);
-    let max_height = (screen.height() - 80.0).max(200.0);
+    let max_height = (screen.height() - 80.0 - margin * 2.0).max(200.0);
+    let col_gap = 24.0_f32;
     egui::Area::new(egui::Id::unique("keys"))
         .order(egui::Order::Tooltip)
         .pivot(Align2::CENTER_CENTER)
@@ -300,9 +308,10 @@ pub fn overlay(ctx: &egui::Context, open: &mut bool) {
                 .corner_radius(14)
                 .stroke(egui::Stroke::new(1.0, P.line))
                 .shadow(Shadow { offset: [0, 16], blur: 48, spread: 0, color: Color32::from_black_alpha(170) })
-                .inner_margin(egui::Margin::same(24))
+                .inner_margin(egui::Margin::same(margin as i8))
                 .show(ui, |ui| {
                     ui.set_width(width);
+                    ui.set_max_width(width);
                     ui.set_max_height(max_height);
                     ui.horizontal(|ui| {
                         for (title, is_commands) in [("Keys", false), ("Commands", true)] {
@@ -318,25 +327,56 @@ pub fn overlay(ctx: &egui::Context, open: &mut bool) {
                     });
                     ui.add_space(12.0);
                     egui::ScrollArea::vertical().id_salt(("keys-scroll", commands)).auto_shrink([false, true]).show(ui, |ui| {
-                        ui.columns(count, |uis| {
-                            for (column, members) in columns.iter().enumerate() {
-                                let ui = &mut uis[column];
-                                for &n in members {
-                                    let (title, place, rows) = &groups[n];
-                                    ui.label(RichText::new(title).font(font(15.0, semibold())).color(P.accent));
-                                    if !place.is_empty() {
-                                        ui.add(egui::Label::new(RichText::new(place).font(font(12.5, medium())).color(P.faint)).wrap());
-                                    }
-                                    ui.add_space(4.0);
-                                    egui::Grid::new(("keys", commands, n)).num_columns(2).spacing([18.0, 5.0]).show(ui, |ui| {
-                                        for (keys, what) in rows {
-                                            ui.label(RichText::new(keys).font(font(13.0, semibold())).color(P.text));
-                                            ui.add(egui::Label::new(RichText::new(what).font(font(13.0, medium())).color(P.muted)).wrap());
-                                            ui.end_row();
+                        // Reserve room for the vertical scrollbar so columns never push past `width`.
+                        let inner_w = (ui.available_width() - 12.0).max(200.0);
+                        let col_w = ((inner_w - col_gap * count.saturating_sub(1) as f32) / count as f32).max(160.0);
+                        let key_w = (col_w * 0.38).clamp(88.0, 160.0);
+                        let row_gap = 12.0_f32;
+                        let desc_w = (col_w - key_w - row_gap).max(60.0);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = col_gap;
+                            for members in &columns {
+                                ui.allocate_ui_with_layout(
+                                    egui::Vec2::new(col_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::LEFT),
+                                    |ui| {
+                                        ui.set_width(col_w);
+                                        ui.set_max_width(col_w);
+                                        for &n in members {
+                                            let (title, place, rows) = &groups[n];
+                                            ui.add(egui::Label::new(RichText::new(title).font(font(15.0, semibold())).color(P.accent)).wrap());
+                                            if !place.is_empty() {
+                                                ui.add(egui::Label::new(RichText::new(place).font(font(12.5, medium())).color(P.faint)).wrap());
+                                            }
+                                            ui.add_space(4.0);
+                                            for (keys, what) in rows {
+                                                ui.horizontal_top(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = row_gap;
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::Vec2::new(key_w, 0.0),
+                                                        egui::Layout::top_down(egui::Align::LEFT),
+                                                        |ui| {
+                                                            ui.set_width(key_w);
+                                                            ui.set_max_width(key_w);
+                                                            ui.add(egui::Label::new(RichText::new(keys).font(font(13.0, semibold())).color(P.text)).wrap());
+                                                        },
+                                                    );
+                                                    ui.allocate_ui_with_layout(
+                                                        egui::Vec2::new(desc_w, 0.0),
+                                                        egui::Layout::top_down(egui::Align::LEFT),
+                                                        |ui| {
+                                                            ui.set_width(desc_w);
+                                                            ui.set_max_width(desc_w);
+                                                            ui.add(egui::Label::new(RichText::new(what).font(font(13.0, medium())).color(P.muted)).wrap());
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(3.0);
+                                            }
+                                            ui.add_space(14.0);
                                         }
-                                    });
-                                    ui.add_space(14.0);
-                                }
+                                    },
+                                );
                             }
                         });
                     });

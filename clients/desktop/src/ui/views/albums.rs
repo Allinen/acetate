@@ -46,7 +46,7 @@ impl Albums {
                 catalog,
                 &mut self.filter,
                 &mut self.filter_pins,
-                "Filter: words, or artist:… year:… kind:ep…",
+                "Filter: title, artist:, year:, kind:",
                 crate::catalog::suggest::FilterScope::Albums,
             ) {
                 remake = true;

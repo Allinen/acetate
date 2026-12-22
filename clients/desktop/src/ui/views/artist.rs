@@ -385,7 +385,7 @@ impl ArtistPage {
                         key,
                         columns: super::tracks::LIBRARY_COLUMNS,
                         added: None,
-                        filter_hint: Some("Filter: words, or album:… year:… status:…"),
+                        filter_hint: Some("Filter: title, album:, year:"),
                         album: None,
                         places: None,
                         keys: true,

@@ -531,10 +531,9 @@ fn chip_inner(ui: &mut egui::Ui, morph: Option<egui::Id>, text: &str, active: bo
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
     let hover = ctx.animate_bool_with_time(response.id, response.hovered(), 0.1);
     let on = ctx.animate_bool_with_time(response.id.with("active"), active, 0.15);
-    ui.painter().rect_filled(rect, 13, lerp(lerp(P.bg, P.surface, hover), P.accent_soft, on));
-    if on < 1.0 {
-        ui.painter().rect_stroke(rect, 13, Stroke::new(1.0, P.line.gamma_multiply(1.0 - on)), egui::StrokeKind::Inside);
-    }
+    let active_fill = lerp(P.accent_soft, P.accent, 0.22);
+    ui.painter().rect_filled(rect, 13, lerp(lerp(P.bg, P.surface, hover), active_fill, on));
+    ui.painter().rect_stroke(rect, 13, Stroke::new(1.0, lerp(P.line, P.accent.gamma_multiply(0.55), on)), egui::StrokeKind::Inside);
     let color = lerp(lerp(P.muted, P.text, hover), P.accent, on);
     // Clipped to the pill: while it's still growing, the text doesn't stick out.
     let painter = ui.painter().with_clip_rect(rect);

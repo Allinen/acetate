@@ -143,13 +143,16 @@ impl PlaylistPage {
         // Unstarred since the page opened: faded, still in their place.
         let faded: Vec<bool> = tracks.iter().map(|&t| !shell.mark(catalog.track_at(t).id()).starred).collect();
         let rows = TrackRows { tracks: Some(&tracks), added: Some(&starred), faded: Some(&faded) };
-        let (play_rect, _) = ui.allocate_exact_size(Vec2::new(116.0, 42.0), Sense::hover());
-        if play_button(ui, "liked-play", play_rect) && !tracks.is_empty() {
-            shell.act(Action::PlayAll { tracks: self.table.tracks(&rows) });
-        }
-        ui.horizontal(|ui| widgets::download_chip(ui, shell, "liked", "", "Liked songs"));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let (play_rect, _) = ui.allocate_exact_size(Vec2::new(116.0, 42.0), Sense::hover());
+            if play_button(ui, "liked-play", play_rect) && !tracks.is_empty() {
+                shell.act(Action::PlayAll { tracks: self.table.tracks(&rows) });
+            }
+            widgets::download_chip(ui, shell, "liked", "", "Liked songs");
+        });
         ui.add_space(16.0);
-        let options = Options { key: "liked", columns: PLAYLIST_COLUMNS, added: Some("Starred"), filter_hint: Some("Filter liked songs: words, or artist:… year:…"), album: None, places: None, keys: true, scroll: true };
+        let options = Options { key: "liked", columns: PLAYLIST_COLUMNS, added: Some("Starred"), filter_hint: Some("Filter liked songs…"), album: None, places: None, keys: true, scroll: true };
         let shown = self.table.show(ui, shell, catalog, &rows, version(shell.generation, &tracks), player, &options);
         // Shift+P unstars the marked tracks (or the selected one); `p` on faded ones stars them again.
         let target = |rows: Vec<usize>, starred: bool| -> Vec<Uuid> {
@@ -467,7 +470,7 @@ impl PlaylistPage {
             ui.add_space(12.0);
         }
 
-        let options = Options { key: "playlist", columns: PLAYLIST_COLUMNS, added: Some("Added"), filter_hint: Some("Filter this playlist: words, artist=… sort:random…"), album: None, places: None, keys: true, scroll: true };
+        let options = Options { key: "playlist", columns: PLAYLIST_COLUMNS, added: Some("Added"), filter_hint: Some("Filter playlist…"), album: None, places: None, keys: true, scroll: true };
         let shown = self.table.show(ui, shell, catalog, &rows, version(shell.generation, &tracks), player, &options);
 
         // `p` on faded rows: back into the playlist, each where it was, and no longer faded.

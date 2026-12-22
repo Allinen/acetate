@@ -128,8 +128,8 @@ impl Column {
             Column::Position => Width::exact(40.0 + extra),
             Column::Number => Width::exact(48.0 + extra),
             Column::Cover => Width::exact(36.0 + extra),
-            Column::Released => Width::exact(92.0 + extra),
-            Column::Plays => Width::exact(52.0 + extra),
+            Column::Released => Width::exact(104.0 + extra),
+            Column::Plays => Width::exact(44.0 + extra),
             Column::Format => Width::exact(52.0 + extra),
             Column::Og => Width::exact(40.0 + extra),
             Column::Length => Width::exact(56.0 + extra),
@@ -143,11 +143,11 @@ impl Column {
             Column::Position => Width::exact(40.0),
             Column::Number => Width::exact(48.0),
             Column::Cover => Width::exact(36.0),
-            Column::Title => Width::remainder().at_least(200.0).clip(true),
-            Column::Artist => Width::initial(220.0).clip(true),
-            Column::Album => Width::initial(200.0).clip(true),
-            Column::Released => Width::exact(92.0),
-            Column::Plays => Width::exact(52.0),
+            Column::Title => Width::remainder().at_least(180.0).clip(true),
+            Column::Artist => Width::initial(155.0).clip(true),
+            Column::Album => Width::initial(145.0).clip(true),
+            Column::Released => Width::exact(104.0),
+            Column::Plays => Width::exact(44.0),
             Column::Format => Width::exact(52.0),
             Column::Og => Width::exact(40.0),
             Column::Length => Width::exact(56.0),
@@ -672,7 +672,11 @@ impl TrackTable {
                                 ui.label(RichText::new(text).color(P.faint));
                             }
                             Column::Format => {
-                                ui.label(RichText::new(t.codec().unwrap_or("")).color(P.faint).small());
+                                let (shown, original) = short_format(t.codec().unwrap_or(""));
+                                let label = ui.label(RichText::new(shown).color(P.faint).small());
+                                if let Some(original) = original {
+                                    label.on_hover_text(original);
+                                }
                             }
                             Column::Og => {
                                 let cell = ui.available_rect_before_wrap();
@@ -907,6 +911,16 @@ pub fn count_and_length(catalog: &Catalog, tracks: impl Iterator<Item = u32>) ->
     format!("{count} · {}", widgets::clock(Duration::from_millis(total.max(0) as u64)))
 }
 
+/// Short display label for a codec; returns the original string when simplified so
+/// callers can show it on hover.
+fn short_format(codec: &str) -> (&str, Option<&str>) {
+    if codec.starts_with("pcm_") {
+        ("wav", Some(codec))
+    } else {
+        (codec, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -918,5 +932,14 @@ mod tests {
             [Line::Disc(1), Line::Track(0), Line::Track(1), Line::Disc(2), Line::Track(2), Line::Track(3), Line::Disc(3), Line::Track(4)]
         );
         assert!(lines_with_discs(&[]).is_empty());
+    }
+
+    #[test]
+    fn pcm_codecs_display_as_wav() {
+        assert_eq!(short_format("pcm_s16le"), ("wav", Some("pcm_s16le")));
+        assert_eq!(short_format("pcm_f32le"), ("wav", Some("pcm_f32le")));
+        assert_eq!(short_format("flac"), ("flac", None));
+        assert_eq!(short_format("mp3"), ("mp3", None));
+        assert_eq!(short_format(""), ("", None));
     }
 }
