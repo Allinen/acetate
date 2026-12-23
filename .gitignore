@@ -2,6 +2,7 @@
 /data
 /demo-audio
 /demo-data
+/demo-client
 .env
 .idea/workspace.xml
 .idea/shelf/

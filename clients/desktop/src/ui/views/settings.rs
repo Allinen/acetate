@@ -100,6 +100,23 @@ impl SettingsPage {
         }
     }
 
+    #[cfg(debug_assertions)]
+    pub fn tab_name(&self) -> &'static str {
+        self.tab.name()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_tab(&mut self, name: &str) -> Result<&'static str, String> {
+        let want = name.trim().to_ascii_lowercase();
+        let tab = Tab::ALL
+            .into_iter()
+            .find(|t| t.name().to_ascii_lowercase() == want)
+            .or_else(|| Tab::ALL.into_iter().find(|t| t.name().to_ascii_lowercase().contains(&want)))
+            .ok_or_else(|| format!("unknown settings tab '{name}'"))?;
+        self.tab = tab;
+        Ok(tab.name())
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, player: &PlayerView) {
         let admin = shell.account.can("admin");
         let manager = shell.account.can("manage_users");

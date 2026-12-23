@@ -172,6 +172,17 @@ impl Palette {
         self.open
     }
 
+    #[cfg(debug_assertions)]
+    pub fn close(&mut self) {
+        self.open = false;
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_query(&mut self, query: String) {
+        self.query = query;
+        self.selected = 0;
+    }
+
     pub fn toggle(&mut self, ctx: &egui::Context) {
         if self.open {
             self.open = false;
