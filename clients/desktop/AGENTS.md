@@ -40,3 +40,20 @@ Before adding a new widget, modal, text input, async loader, selection state, tr
 - `src/ui/edit/inline_search.rs` renders its own suggestion dropdown instead of reusing `edit::commandline::list`.
 - `src/ui/watch.rs` defines a private `clock(seconds: f64)` duplicating `widgets::clock(d: Duration)`.
 - Private `capitalized()` helpers are duplicated across `src/ui/commands.rs`, `src/ui/views/groupings.rs`, `src/ui/views/to_extra.rs`, `src/ui/views/track.rs`, `src/ui/views/palette.rs`, and `src/ui/views/review_proposals.rs`.
+
+## UI Screenshots & Verification
+
+Do not use external screenshot tools (e.g., Spectacle) or OS-level keyboard/mouse simulation. Debug builds include an in-app control socket and screenshot harness (`src/ui/shots.rs`, stripped from release builds) driven by `scripts/ui-shot.py`.
+
+Always test against the local demo/dev server (`127.0.0.1` / `localhost`, see `scripts/reset-demo-db.sh`), never a production instance. `scripts/ui-shot.py` enforces loopback-only server URLs and isolates state under `ACETATE_ROOT=./demo-client`.
+
+```bash
+cargo build --manifest-path clients/desktop/Cargo.toml
+scripts/ui-shot.py start --login
+scripts/ui-shot.py list artists
+scripts/ui-shot.py go artist:0
+scripts/ui-shot.py shot /tmp/artist.png
+scripts/ui-shot.py stop
+```
+
+Run `scripts/ui-shot.py --help` for all commands (`state`, `tab`, `edit`, `keys`, `palette`, `messages`, `theme`, `resize`, `scroll`, `click`, `key`, `type`, `action`, `back`, `forward`, `raw`).
