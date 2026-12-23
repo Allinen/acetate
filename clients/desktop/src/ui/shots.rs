@@ -472,10 +472,10 @@ impl Runner {
                     return (Some(json!({ "ok": false, "error": "missing 'path'" })), None);
                 };
                 let path = PathBuf::from(raw_path);
-                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    if let Err(err) = std::fs::create_dir_all(parent) {
-                        return (Some(json!({ "ok": false, "error": format!("mkdir {}: {err}", parent.display()) })), None);
-                    }
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+                    && let Err(err) = std::fs::create_dir_all(parent)
+                {
+                    return (Some(json!({ "ok": false, "error": format!("mkdir {}: {err}", parent.display()) })), None);
                 }
                 eprintln!("shots: asking for {path:?}");
                 let dest = path.clone();
@@ -585,7 +585,7 @@ fn build_state(ctx: &egui::Context, state: &HarnessState<'_>) -> Value {
         Page::Album(id) => c.album(id).map(|a| a.title().to_string()),
         Page::Artist(id) => c.artist(id).map(|a| a.label()),
         Page::Track(id) => c.track(id).map(|t| t.title().to_string()),
-        Page::Playlist(id) => state.shell.playlists.list(Some(c)).into_iter().find(|p| p.id == id).map(|p| p.name.clone()),
+        Page::Playlist(id) => state.shell.playlists.list(Some(c)).iter().find(|p| p.id == id).map(|p| p.name.clone()),
         Page::Grouping(id) => c.grouping(id).map(|g| g.name.clone()),
         Page::Extra(id) => c.extras.iter().find(|e| e.id == id).map(|e| e.name.clone()),
         _ => None,
@@ -640,7 +640,7 @@ fn build_list(shell: &Shell, cmd: &Value) -> Value {
         "playlists" => shell
             .playlists
             .list(Some(cat))
-            .into_iter()
+            .iter()
             .filter(|p| matches(&p.name))
             .take(limit)
             .map(|p| json!({ "id": p.id, "name": p.name, "entries": p.entries }))
@@ -737,7 +737,7 @@ fn resolve_page(shell: &Shell, s: &str) -> Result<(Page, String), String> {
         }
         "playlist" => {
             if let Some(id) = uuid {
-                let label = shell.playlists.list(cat).into_iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| id.to_string());
+                let label = shell.playlists.list(cat).iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| id.to_string());
                 return Ok((Page::Playlist(id), label));
             }
             let list = shell.playlists.list(cat);
