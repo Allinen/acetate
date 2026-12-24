@@ -46,10 +46,13 @@ pub fn compute_gain(info: TrackLoudness, target_lufs: f32) -> Option<GainPlan> {
     }
     let target = target_lufs.clamp(MIN_TARGET_LUFS, MAX_TARGET_LUFS);
     let raw_gain_db = target - lufs;
-    let max_gain_db = PEAK_CEILING_DBFS - peak;
     let clamped_raw = raw_gain_db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
-    let peak_limited = clamped_raw > max_gain_db;
-    let gain_db = clamped_raw.min(max_gain_db).clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
+    // Only cap boosts so normalization never pushes a track into clipping. Tracks whose
+    // decoded samples already exceed the ceiling (float WAVs, lossy overs, glitch spikes)
+    // should still be attenuated by loudness rather than dragged far below target.
+    let max_boost_db = (PEAK_CEILING_DBFS - peak).max(0.0);
+    let peak_limited = clamped_raw > max_boost_db;
+    let gain_db = clamped_raw.min(max_boost_db).clamp(-MAX_GAIN_DB, MAX_GAIN_DB);
     let amplitude = 10f32.powf(gain_db / 20.0);
     Some(GainPlan {
         gain_db,
@@ -86,6 +89,25 @@ mod tests {
         let plan = compute_gain(TrackLoudness { loudness_lufs: Some(-22.0), peak_dbfs: -8.0 }, -18.0).unwrap();
         assert!((plan.gain_db - 4.0).abs() < 0.001);
         assert!(!plan.peak_limited);
+    }
+
+    #[test]
+    fn hot_float_track_is_attenuated_by_loudness_not_peak() {
+        // Peak is +13.99 dBFS (e.g. pcm_f32le), but loudness at -11 target only calls for -8.1 dB.
+        let plan = compute_gain(TrackLoudness { loudness_lufs: Some(-2.9), peak_dbfs: 13.99 }, -11.0).unwrap();
+        assert!((plan.gain_db - (-8.1)).abs() < 0.001);
+        assert!(!plan.peak_limited);
+
+        let plan_default = compute_gain(TrackLoudness { loudness_lufs: Some(-2.9), peak_dbfs: 13.99 }, -18.0).unwrap();
+        assert!((plan_default.gain_db - (-15.1)).abs() < 0.001);
+        assert!(!plan_default.peak_limited);
+    }
+
+    #[test]
+    fn quiet_track_already_above_ceiling_is_not_attenuated() {
+        let plan = compute_gain(TrackLoudness { loudness_lufs: Some(-20.0), peak_dbfs: 1.5 }, -18.0).unwrap();
+        assert!((plan.gain_db - 0.0).abs() < 0.001);
+        assert!(plan.peak_limited);
     }
 
     #[test]
