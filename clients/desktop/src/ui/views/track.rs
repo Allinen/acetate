@@ -1182,6 +1182,18 @@ fn file(ui: &mut egui::Ui, shell: &mut Shell, d: &TrackDetail) {
         ui.label(RichText::new("SHA-256").color(P.faint));
         ui.add(egui::Label::new(RichText::new(&f.sha256).monospace().color(P.faint).small()).selectable(true));
         ui.end_row();
+        if let Some(path) = shell.local_path(&f.sha256) {
+            let text = path.to_string_lossy();
+            ui.label(RichText::new("On disk").color(P.faint));
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Label::new(RichText::new(text.as_ref()).monospace().color(P.faint).small()).selectable(true));
+                if widgets::chip(ui, "Copy", false) {
+                    ui.ctx().copy_text(text.into_owned());
+                    shell.playlists.notice = Some(("Copied local file path".into(), std::time::Instant::now()));
+                }
+            });
+            ui.end_row();
+        }
     });
     // Whether it's an original file: corrected by hand (edit mode, `edit_files`), and the
     // changes of it.

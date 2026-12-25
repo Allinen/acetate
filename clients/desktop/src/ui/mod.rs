@@ -336,6 +336,11 @@ impl Shell {
         edit::editor::engine::Env { api: self.api.clone(), runtime: self.runtime.handle().clone(), waker: self.waker.clone(), generation: self.generation }
     }
 
+    /// Where a blob lives on this machine, if downloaded or in the mirror.
+    pub fn local_path(&self, sha256: &str) -> Option<PathBuf> {
+        local_blob_path(self.offline.as_deref(), &self.data_dir.join("blobs"), sha256)
+    }
+
     pub fn act(&mut self, action: Action) {
         self.actions.push(action);
     }
@@ -825,12 +830,7 @@ impl Shell {
                 // Downloads, and what the mirror (admins) keeps: blobs by their hash, under the root.
                 let finder = offline.clone();
                 let mirror_blobs = self.data_dir.join("blobs");
-                self.controller.set_local(Arc::new(move |sha| {
-                    finder.local_path(sha).or_else(|| {
-                        let path = mirror_blobs.join(sha.get(0..2)?).join(sha.get(2..4)?).join(sha);
-                        (acetate_core::blobs::is_sha256(sha) && path.is_file()).then_some(path)
-                    })
-                }));
+                self.controller.set_local(Arc::new(move |sha| local_blob_path(Some(finder.as_ref()), &mirror_blobs, sha)));
                 self.covers.set_here(covers::Here { downloads: Some(offline.clone()), mirror: Some(self.data_dir.clone()) });
                 self.offline = Some(offline);
             }
@@ -2007,6 +2007,13 @@ impl App {
 
 /// The window's handle, for the system's media controls (Windows ties them to a window;
 /// None elsewhere).
+fn local_blob_path(offline: Option<&acetate_core::offline::Offline>, mirror_blobs: &std::path::Path, sha256: &str) -> Option<PathBuf> {
+    offline.and_then(|o| o.local_path(sha256)).or_else(|| {
+        let path = mirror_blobs.join(sha256.get(0..2)?).join(sha256.get(2..4)?).join(sha256);
+        (acetate_core::blobs::is_sha256(sha256) && path.is_file()).then_some(path)
+    })
+}
+
 fn window_handle(cc: &eframe::CreationContext) -> Option<*mut std::ffi::c_void> {
     #[cfg(windows)]
     {
