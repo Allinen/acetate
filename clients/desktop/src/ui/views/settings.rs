@@ -106,6 +106,30 @@ impl SettingsPage {
     }
 
     #[cfg(debug_assertions)]
+    pub fn tab_names(&self, shell: &Shell) -> Vec<(&'static str, bool, bool)> {
+        let admin = shell.account.can("admin");
+        let manager = shell.account.can("manage_users");
+        Tab::ALL
+            .into_iter()
+            .map(|t| {
+                let visible = if t == Tab::Users { manager } else { admin || !t.admin_only() };
+                (t.name(), visible, t == self.tab)
+            })
+            .collect()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_calibrator(&mut self, shell: &mut Shell) {
+        self.tab = Tab::Sound;
+        self.sound.open_calibrator(shell);
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_calibrator(&mut self) {
+        self.sound.close_calibrator();
+    }
+
+    #[cfg(debug_assertions)]
     pub fn set_tab(&mut self, name: &str) -> Result<&'static str, String> {
         let want = name.trim().to_ascii_lowercase();
         let tab = Tab::ALL

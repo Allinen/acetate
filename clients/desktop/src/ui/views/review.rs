@@ -161,6 +161,364 @@ pub struct Review {
 }
 
 impl Review {
+    #[cfg(debug_assertions)]
+    pub fn mode_name(&self) -> &'static str {
+        if self.showing_not_imported {
+            "not_imported"
+        } else if self.showing_duplicate_covers {
+            "duplicate_covers"
+        } else if self.showing_unlinked {
+            "unlinked_extras"
+        } else if self.showing_unused {
+            "unused"
+        } else {
+            "flags"
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn chip_name(&self) -> Option<&str> {
+        if self.showing_not_imported {
+            Some("not_imported")
+        } else if self.showing_duplicate_covers {
+            Some("duplicate_covers")
+        } else if self.showing_unlinked {
+            Some("unlinked_extras")
+        } else if self.showing_unused {
+            Some("unused")
+        } else {
+            self.only.as_deref()
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn group_name(&self) -> &'static str {
+        match self.group {
+            Group::Folder => "folder",
+            Group::Note => "note",
+            Group::Artist => "artist",
+            Group::Kind => "kind",
+            Group::None => "none",
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn selected_track(&self) -> Option<Uuid> {
+        self.selected
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marking_mut(&mut self) -> &mut super::marking::Marking {
+        &mut self.marking
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.not_imported.is_busy()
+            || self.duplicate_covers.is_busy()
+            || self.unlinked.is_busy()
+            || self.tool_proposals.is_busy()
+            || self.proposed_lost.is_busy()
+            || self.lost_found.is_busy()
+            || self.bulk.as_ref().is_some_and(|b| b.is_busy())
+            || self.marking.is_busy()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marked_count(&self) -> usize {
+        if self.showing_not_imported {
+            self.not_imported.marked_count()
+        } else if self.showing_duplicate_covers {
+            self.duplicate_covers.marked_count()
+        } else if self.showing_unlinked {
+            self.unlinked.marked_count()
+        } else {
+            self.marking.count()
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_clear(&mut self) {
+        if self.showing_not_imported {
+            self.not_imported.mark_clear();
+        } else if self.showing_duplicate_covers {
+            self.duplicate_covers.mark_clear();
+        } else if self.showing_unlinked {
+            self.unlinked.mark_clear();
+        } else {
+            self.marking.clear();
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_all(&mut self, shell: &Shell, catalog: &Catalog) -> usize {
+        if self.showing_not_imported {
+            self.not_imported.mark_all(&self.filter)
+        } else if self.showing_duplicate_covers {
+            self.duplicate_covers.mark_all()
+        } else if self.showing_unlinked {
+            self.unlinked.mark_all(catalog, &self.filter)
+        } else {
+            self.build(shell, catalog);
+            let keys: Vec<super::marking::Key> = self.entries.iter().map(|e| (catalog.track_at(e.track).id(), 0)).collect();
+            let n = keys.len();
+            self.marking.set_keys(keys);
+            n
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_indices(&mut self, shell: &Shell, catalog: &Catalog, indices: &[usize]) -> Result<usize, String> {
+        if self.showing_not_imported {
+            self.not_imported.mark_indices(&self.filter, indices)
+        } else if self.showing_duplicate_covers {
+            self.duplicate_covers.mark_indices(indices)
+        } else if self.showing_unlinked {
+            self.unlinked.mark_indices(catalog, &self.filter, indices)
+        } else {
+            self.build(shell, catalog);
+            let mut keys = Vec::with_capacity(indices.len());
+            for &i in indices {
+                let Some(e) = self.entries.get(i) else {
+                    return Err(format!("review index {i} out of range ({} entries)", self.entries.len()));
+                };
+                keys.push((catalog.track_at(e.track).id(), 0));
+            }
+            let n = keys.len();
+            self.marking.set_keys(keys);
+            Ok(n)
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_ids(&mut self, ids: &[Uuid]) -> usize {
+        if self.showing_not_imported {
+            self.not_imported.mark_ids(ids)
+        } else if self.showing_duplicate_covers {
+            self.duplicate_covers.mark_ids(ids)
+        } else if self.showing_unlinked {
+            self.unlinked.mark_ids(ids)
+        } else {
+            let n = ids.len();
+            self.marking.set_keys(ids.iter().map(|&id| (id, 0)));
+            n
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn review_chips(&mut self, shell: &Shell, catalog: &Catalog) -> Vec<serde_json::Value> {
+        self.build(shell, catalog);
+        let vocab = shell.account.vocab.clone().unwrap_or_default();
+        let mut chips = Vec::new();
+        let unlinked = catalog.extras.iter().filter(|e| e.links.is_empty()).count();
+        chips.push(serde_json::json!({ "id": "unlinked_extras", "label": "Unlinked extras", "count": unlinked, "active": self.showing_unlinked }));
+        let unused_n = unused(catalog).len();
+        chips.push(serde_json::json!({ "id": "unused", "label": "Nobody uses", "count": unused_n, "active": self.showing_unused }));
+        chips.push(serde_json::json!({ "id": "duplicate_covers", "label": "Duplicate covers", "count": self.duplicate_covers.count(), "active": self.showing_duplicate_covers }));
+        chips.push(serde_json::json!({ "id": "not_imported", "label": "Didn't import", "count": self.not_imported.matching(&self.filter), "active": self.showing_not_imported }));
+        let showing_flags = !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused && !self.showing_duplicate_covers;
+        let everything_count = catalog.issues.iter().filter(|(t, open)| !self.merged_away.contains(t) && open.iter().any(|(id, _)| !shell.flags.done.contains(id))).count();
+        chips.push(serde_json::json!({ "id": "everything", "label": "Everything", "count": everything_count, "active": self.only.is_none() && showing_flags }));
+        let mut kinds: Vec<String> = vocab.review_kinds.iter().map(|k| k.kind.clone()).collect();
+        let mut unknown: Vec<String> = self.counts.keys().filter(|k| !kinds.contains(k)).cloned().collect();
+        unknown.sort();
+        kinds.extend(unknown);
+        for kind in kinds {
+            let count = self.counts.get(&kind).copied().unwrap_or(0);
+            chips.push(serde_json::json!({
+                "id": kind,
+                "label": vocab.review_kind_name(&kind),
+                "count": count,
+                "active": showing_flags && self.only.as_deref() == Some(kind.as_str()),
+            }));
+        }
+        chips
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn configure(
+        &mut self,
+        shell: &Shell,
+        catalog: &Catalog,
+        chip: Option<&str>,
+        group: Option<&str>,
+        filter: Option<&str>,
+        select: Option<&str>,
+        fate: Option<&str>,
+        target: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        if !self.started {
+            self.started = true;
+            self.only = Some("fix_later".into());
+            self.marking.change_in_place();
+        }
+        if let Some(chip) = chip {
+            let want = chip.trim().to_ascii_lowercase();
+            self.showing_not_imported = false;
+            self.showing_duplicate_covers = false;
+            self.showing_unlinked = false;
+            self.showing_unused = false;
+            match want.as_str() {
+                "everything" | "all" => self.only = None,
+                "not_imported" | "not-imported" | "didn't import" | "didnt_import" => {
+                    self.showing_not_imported = true;
+                }
+                "duplicate_covers" | "duplicate-covers" | "covers" => {
+                    self.showing_duplicate_covers = true;
+                }
+                "unlinked_extras" | "unlinked-extras" | "unlinked" => {
+                    self.showing_unlinked = true;
+                }
+                "unused" | "nobody_uses" | "nobody-uses" => {
+                    self.showing_unused = true;
+                }
+                _ => {
+                    self.build(shell, catalog);
+                    let vocab = shell.account.vocab.clone().unwrap_or_default();
+                    let resolved = vocab
+                        .review_kinds
+                        .iter()
+                        .find(|k| k.kind.eq_ignore_ascii_case(&want) || k.name.eq_ignore_ascii_case(&want))
+                        .map(|k| k.kind.clone())
+                        .or_else(|| self.counts.keys().find(|k| k.eq_ignore_ascii_case(&want)).cloned());
+                    let Some(kind) = resolved else {
+                        let mut valid: Vec<String> = vec!["everything".into(), "not_imported".into(), "duplicate_covers".into(), "unlinked_extras".into(), "unused".into()];
+                        valid.extend(vocab.review_kinds.iter().map(|k| k.kind.clone()));
+                        return Err(format!("unknown review chip '{chip}' (valid: {})", valid.join(", ")));
+                    };
+                    self.only = Some(kind);
+                }
+            }
+            self.built_for = None;
+        }
+        if let Some(group) = group {
+            self.group = match group.trim().to_ascii_lowercase().as_str() {
+                "folder" => Group::Folder,
+                "note" | "import_note" | "import note" => Group::Note,
+                "artist" => Group::Artist,
+                "kind" | "kind_of_flag" => Group::Kind,
+                "none" | "nothing" => Group::None,
+                other => return Err(format!("unknown review group '{other}' (expected: folder, note, artist, kind, none)")),
+            };
+            self.built_for = None;
+        }
+        if let Some(filter) = filter {
+            self.filter = filter.to_string();
+            self.built_for = None;
+        }
+        if let Some(fate) = fate {
+            self.not_imported.set_fate(fate)?;
+        }
+        if let Some(target) = target {
+            self.unlinked.set_target(target)?;
+        }
+        if !self.showing_not_imported && !self.showing_duplicate_covers && !self.showing_unlinked && !self.showing_unused {
+            self.build(shell, catalog);
+        }
+        let mut selected_id: Option<Uuid> = self.selected;
+        if let Some(selector) = select {
+            selected_id = Some(if self.showing_not_imported {
+                self.not_imported.select_by(&self.filter, selector)?
+            } else if self.showing_duplicate_covers {
+                self.duplicate_covers.select_by(selector)?
+            } else if self.showing_unlinked {
+                self.unlinked.select_by(catalog, &self.filter, selector)?
+            } else if let Ok(id) = Uuid::parse_str(selector) {
+                if let Some(pos) = self.position(catalog, id) {
+                    self.select(catalog, pos);
+                } else if catalog.track_index(id).is_some() {
+                    self.selected = Some(id);
+                    self.merge = None;
+                } else {
+                    return Err(format!("no track with id '{id}'"));
+                }
+                id
+            } else {
+                let idx = selector.parse::<usize>().map_err(|_| format!("invalid selector '{selector}' (expected index or UUID)"))?;
+                if idx >= self.entries.len() {
+                    return Err(format!("review index {idx} out of range ({} entries)", self.entries.len()));
+                }
+                self.select(catalog, idx);
+                self.selected.unwrap()
+            });
+        }
+        Ok(serde_json::json!({
+            "ok": true,
+            "mode": self.mode_name(),
+            "chip": self.chip_name(),
+            "group": self.group_name(),
+            "filter": self.filter,
+            "entries": self.entries.len(),
+            "selected": selected_id,
+        }))
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_review_bulk(&mut self, shell: &Shell, catalog: &Catalog) -> Result<(), String> {
+        if !self.started {
+            self.started = true;
+            self.only = Some("fix_later".into());
+            self.marking.change_in_place();
+        }
+        self.build(shell, catalog);
+        if self.only.is_none() {
+            return Err("review_bulk requires a flag chip to be selected (use 'review --chip <kind>')".into());
+        }
+        if self.entries.is_empty() {
+            return Err("no entries shown for the current review chip".into());
+        }
+        self.open_bulk(shell, catalog);
+        Ok(())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_merge_pair(&mut self, shell: &Shell, catalog: &Catalog, left: Option<Uuid>, right: Option<Uuid>) -> Result<(Uuid, Uuid), String> {
+        self.build(shell, catalog);
+        if let (Some(l), Some(r)) = (left, right) {
+            self.merge = Some(MergeView::new(l, r));
+            return Ok((l, r));
+        }
+        let marked = self.marking.ordered(self.entries.len(), |n| self.entries.get(n).map(|e| (catalog.track_at(e.track).id(), 0)));
+        if marked.len() == 2 && left.is_none() && right.is_none() {
+            self.marking.open_merge_modal(marked[0], marked[1]);
+            return Ok((marked[0], marked[1]));
+        }
+        let id = left.or(self.selected).ok_or_else(|| "no track selected on Review".to_string())?;
+        let other = right
+            .or_else(|| self.duplicate_target(shell, catalog, id))
+            .or_else(|| self.alternate_target(shell, catalog, id))
+            .ok_or_else(|| "no possible duplicate or alternate version to compare for the selected track".to_string())?;
+        self.proposals.hand_off_warm();
+        self.merge = Some(MergeView::new(id, other));
+        Ok((id, other))
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_not_imported_editor_mut(&mut self) -> Option<&mut crate::ui::edit::editor::TrackEditor> {
+        if self.showing_not_imported {
+            self.not_imported.active_editor_mut()
+        } else {
+            None
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marked_or_selected_ids(&mut self, shell: &Shell, catalog: &Catalog) -> Vec<Uuid> {
+        self.build(shell, catalog);
+        let marked = self.marking.ordered(self.entries.len(), |n| self.entries.get(n).map(|e| (catalog.track_at(e.track).id(), 0)));
+        if !marked.is_empty() {
+            return marked;
+        }
+        self.selected.or_else(|| self.entries.first().map(|e| catalog.track_at(e.track).id())).into_iter().collect()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_modals(&mut self) {
+        self.bulk = None;
+        self.merge = None;
+        self.marking.close_all_popups();
+    }
+
     pub fn opened(&mut self) {
         self.asked_flags = false;
         self.tool_proposals.opened();

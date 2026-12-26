@@ -218,9 +218,106 @@ pub struct NotImported {
     /// Videos being kept as music videos, many at once: how many done, of how many.
     batch: Option<(Arc<std::sync::atomic::AtomicUsize>, usize)>,
     batch_done: Task<String>,
+    /// Debug harness override applied after `filled_for` initializes defaults.
+    #[cfg(debug_assertions)]
+    forced_fate: Option<Fate>,
 }
 
 impl NotImported {
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.loading
+            || self.sending
+            || self.batch.is_some()
+            || self.arrived.is_running()
+            || self.done.is_running()
+            || self.draft.as_ref().is_some_and(|d| d.asked.is_some() || d.editor.is_busy())
+            || self.bulk.as_ref().is_some_and(|b| !b.asking.is_empty() || b.sending.is_some() || b.editor.is_busy())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_fate(&mut self, name: &str) -> Result<&'static str, String> {
+        let want = name.trim().to_ascii_lowercase();
+        let (fate, canonical) = match want.as_str() {
+            "new_track" | "new-track" | "track" => (Fate::NewTrack, "new_track"),
+            "file_of" | "file-of" | "file" => (Fate::FileOf, "file_of"),
+            "extra" => (Fate::Extra, "extra"),
+            _ => return Err(format!("unknown fate '{name}' (expected: new_track, file_of, extra)")),
+        };
+        self.fate = fate;
+        self.forced_fate = Some(fate);
+        Ok(canonical)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn select_by(&mut self, filter: &str, selector: &str) -> Result<Uuid, String> {
+        let w = words(filter);
+        let shown: Vec<Uuid> = self.list.iter().filter(|p| matches(p, &w)).map(|p| p.id).collect();
+        if let Ok(id) = Uuid::parse_str(selector) {
+            if shown.contains(&id) || self.list.iter().any(|p| p.id == id) {
+                self.selected = Some(id);
+                return Ok(id);
+            }
+            return Err(format!("no not-imported file with id '{id}'"));
+        }
+        let idx = selector.parse::<usize>().map_err(|_| format!("invalid selector '{selector}' (expected index or UUID)"))?;
+        let Some(&id) = shown.get(idx) else {
+            return Err(format!("not-imported index {idx} out of range ({} matching)", shown.len()));
+        };
+        self.selected = Some(id);
+        Ok(id)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marked_count(&self) -> usize {
+        self.marked.len()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_clear(&mut self) {
+        self.marked.clear();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_all(&mut self, filter: &str) -> usize {
+        let w = words(filter);
+        let ids: Vec<Uuid> = self.list.iter().filter(|p| matches(p, &w)).map(|p| p.id).collect();
+        let n = ids.len();
+        self.marked.set(ids);
+        n
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_indices(&mut self, filter: &str, indices: &[usize]) -> Result<usize, String> {
+        let w = words(filter);
+        let shown: Vec<Uuid> = self.list.iter().filter(|p| matches(p, &w)).map(|p| p.id).collect();
+        let mut ids = Vec::with_capacity(indices.len());
+        for &i in indices {
+            let Some(&id) = shown.get(i) else {
+                return Err(format!("not-imported index {i} out of range ({} shown)", shown.len()));
+            };
+            ids.push(id);
+        }
+        let n = ids.len();
+        self.marked.set(ids);
+        Ok(n)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_ids(&mut self, ids: &[Uuid]) -> usize {
+        let n = ids.len();
+        self.marked.set(ids.iter().copied());
+        n
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_editor_mut(&mut self) -> Option<&mut TrackEditor> {
+        if let Some(bulk) = self.bulk.as_mut() {
+            return Some(&mut bulk.editor);
+        }
+        self.draft.as_mut().map(|d| &mut d.editor)
+    }
+
     /// Fetches every open entry in the background.
     pub fn refresh(&mut self, shell: &Shell) {
         self.asked += 1;
@@ -438,6 +535,10 @@ impl NotImported {
             self.of_target = None;
             self.grouping_query.clear();
             self.draft = None;
+        }
+        #[cfg(debug_assertions)]
+        if let Some(fate) = self.forced_fate.take() {
+            self.fate = fate;
         }
         // Alt+1/2/3: where it goes.
         if !shell.modal_open {

@@ -22,6 +22,11 @@ pub struct LostFound {
 }
 
 impl LostFound {
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.sent.iter().any(|(_, t)| t.is_running())
+    }
+
     /// Shows `flag` (a `lost_song_found` flag). Returns a line for the page's notice when it
     /// was answered.
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, flag: &Flag) -> Option<String> {
@@ -121,6 +126,11 @@ pub struct ProposedLost {
 }
 
 impl ProposedLost {
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.sent.is_running()
+    }
+
     /// Nothing when there are none.
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog) {
         if let Some((accept, ids, done, failed)) = self.sent.poll() {
@@ -162,7 +172,8 @@ impl ProposedLost {
         self.marked.retain(|id| songs.iter().any(|e| e.id == *id));
         let can = shell.account.can("edit_metadata");
         let busy = self.sent.is_running();
-        egui::CollapsingHeader::new(RichText::new(format!("Proposed lost songs ({})", songs.len())).font(font(14.0, semibold()))).id_salt("review-proposed-lost").show(ui, |ui| {
+        let header_title = format!("Proposed lost songs ({})", songs.len());
+        let _header = egui::CollapsingHeader::new(RichText::new(&header_title).font(font(14.0, semibold()))).id_salt("review-proposed-lost").show(ui, |ui| {
             ui.label(RichText::new("Songs a tool found that aren't here: mark them to accept or take off together, or open one to look closer.").color(P.faint).small());
             ui.horizontal_wrapped(|ui| {
                 let filter_id = egui::Id::unique("review-proposed-lost-filter");
@@ -220,6 +231,8 @@ impl ProposedLost {
                 }
             });
         });
+        #[cfg(debug_assertions)]
+        crate::ui::shots::register_collapsing_id(ui, _header.header_response.id, "review-proposed-lost", &header_title);
         ui.add_space(4.0);
     }
 

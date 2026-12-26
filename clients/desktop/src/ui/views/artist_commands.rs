@@ -283,6 +283,27 @@ pub struct ArtistCommands {
     last_pass: u64,
 }
 
+impl ArtistCommands {
+    #[cfg(debug_assertions)]
+    pub fn set_commandline(&mut self, ctx: &egui::Context, line: Option<&str>, clear: bool) {
+        if clear {
+            self.cl.text.clear();
+            self.staged.clear();
+            self.notice = None;
+            self.blocked = None;
+        }
+        if let Some(line) = line {
+            self.cl.text = line.to_string();
+            self.notice = None;
+        }
+        self.cl.highlighted = 0;
+        self.cl.focus = true;
+        self.cl.gently = false;
+        self.cl.place_cursor = true;
+        self.cl.cursor_to_end(ctx);
+    }
+}
+
 impl Default for ArtistCommands {
     fn default() -> Self {
         ArtistCommands {

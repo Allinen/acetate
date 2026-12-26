@@ -34,6 +34,16 @@ impl Default for Tracks {
 }
 
 impl Tracks {
+    #[cfg(debug_assertions)]
+    pub fn table(&self) -> &TrackTable {
+        &self.table
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn table_mut(&mut self) -> &mut TrackTable {
+        &mut self.table
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, player: &PlayerView) {
         super::heading(ui, "Tracks", self.table.shown());
         ui.add_space(10.0);

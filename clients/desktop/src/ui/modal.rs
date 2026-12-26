@@ -10,6 +10,32 @@ use eframe::egui::{self, Color32, Key, Modifiers, Pos2, RichText, Sense, Shadow,
 
 use crate::ui::theme::{bold, font, PALETTE as P};
 
+/// Metadata about the active `modal::show` panel (debug harness inspection).
+#[cfg(debug_assertions)]
+#[derive(Clone, Debug)]
+pub struct ActiveModal {
+    pub pass: u64,
+    pub id: String,
+    pub title: String,
+    pub rect: egui::Rect,
+}
+
+/// Active modal recorded during the current UI pass (call inside `App::ui`).
+#[cfg(debug_assertions)]
+pub fn active_in_ui(ctx: &egui::Context) -> Option<ActiveModal> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<ActiveModal>(egui::Id::unique("shots-active-modal")))
+        .filter(|m| m.pass == pass)
+}
+
+/// Active modal recorded during the pass that just ended (call inside `Plugin::output_hook`).
+#[cfg(debug_assertions)]
+pub fn active_after_pass(ctx: &egui::Context) -> Option<ActiveModal> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<ActiveModal>(egui::Id::unique("shots-active-modal")))
+        .filter(|m| m.pass + 1 == pass)
+}
+
 /// Shows the popup `id` with `title`, `add` drawing what's in it (given all the room the
 /// panel has: up to `size`, less on a small window). Returns true when it asks to be
 /// closed.
@@ -28,7 +54,7 @@ pub fn show(ctx: &egui::Context, id: &str, title: &str, size: Vec2, add: impl Fn
     });
     let size = Vec2::new(size.x.min(screen.width() - 48.0), size.y.min(screen.height() - 48.0));
     let top_left = Pos2::new(screen.center().x - size.x / 2.0, screen.center().y - size.y / 2.0);
-    egui::Area::new(egui::Id::unique(id)).order(egui::Order::Foreground).fixed_pos(top_left).show(ctx, |ui| {
+    let area = egui::Area::new(egui::Id::unique(id)).order(egui::Order::Foreground).fixed_pos(top_left).show(ctx, |ui| {
         let frame = egui::Frame::NONE
             .fill(P.surface)
             .corner_radius(14)
@@ -52,6 +78,18 @@ pub fn show(ctx: &egui::Context, id: &str, title: &str, size: Vec2, add: impl Fn
             add(ui);
         });
     });
+    #[cfg(debug_assertions)]
+    {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("shots-active-modal"),
+                ActiveModal { pass, id: id.to_string(), title: title.to_string(), rect: area.response.rect },
+            );
+        });
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = area;
     close
 }
 

@@ -985,6 +985,25 @@ impl Default for AlbumCommands {
 }
 
 impl AlbumCommands {
+    #[cfg(debug_assertions)]
+    pub fn set_commandline(&mut self, ctx: &egui::Context, line: Option<&str>, clear: bool) {
+        if clear {
+            self.cl.text.clear();
+            self.staged.clear();
+            self.notice = None;
+        }
+        if let Some(line) = line {
+            self.cl.text = line.to_string();
+            self.notice = None;
+        }
+        self.cl.highlighted = 0;
+        self.cl.focus = true;
+        self.cl.gently = false;
+        self.cl.place_cursor = true;
+        self.row = None;
+        self.cl.cursor_to_end(ctx);
+    }
+
     /// The filters as the commandline would leave them: `committed` with what's typed
     /// (understood) on top. The page shows these while it's typed.
     pub fn preview(&self, here: &Here, committed: &Filters) -> Filters {

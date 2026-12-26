@@ -62,6 +62,59 @@ pub struct GroupingPage {
 }
 
 impl GroupingPage {
+    #[cfg(debug_assertions)]
+    pub fn section_name(&self) -> Option<&'static str> {
+        if self.all_releases {
+            Some("all_releases")
+        } else if self.all_extras {
+            Some("all_extras")
+        } else {
+            None
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_section(&mut self, name: &str) -> Result<Option<&'static str>, String> {
+        let want = name.trim().to_ascii_lowercase();
+        match want.as_str() {
+            "all_releases" | "all-releases" | "releases" => {
+                self.all_releases = true;
+                self.all_extras = false;
+            }
+            "all_extras" | "all-extras" | "extras" => {
+                self.all_releases = false;
+                self.all_extras = true;
+            }
+            "none" | "all" | "overview" | "" => {
+                self.all_releases = false;
+                self.all_extras = false;
+            }
+            _ => return Err(format!("unknown grouping section '{name}' (expected: all_releases, all_extras, none)")),
+        }
+        Ok(self.section_name())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn table(&self) -> &TrackTable {
+        &self.list
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn table_mut(&mut self) -> &mut TrackTable {
+        &mut self.list
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_attach_extra(&mut self, id: Uuid) {
+        self.extras.open_attach(Owner::Grouping(id));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_modals(&mut self) {
+        self.extras.close_attach();
+        self.list.marking_mut().close_all_popups();
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, id: Uuid, player: &PlayerView) {
         let Some(grouping) = catalog.grouping(id).cloned() else {
             ui.label(RichText::new("This grouping isn't in the library (anymore).").color(P.muted));

@@ -70,6 +70,48 @@ pub struct AlbumPage {
 }
 
 impl AlbumPage {
+    #[cfg(debug_assertions)]
+    pub fn table(&self) -> &TrackTable {
+        &self.list
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn table_mut(&mut self) -> &mut TrackTable {
+        &mut self.list
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn commands_mut(&mut self) -> &mut AlbumCommands {
+        &mut self.commands
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_merge(&mut self, from: Uuid, into: Uuid) {
+        self.picking_merge = false;
+        self.merge = Some(super::album_merge::AlbumMergeView::new(from, into));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_attach_extra(&mut self, id: Uuid) {
+        self.extras.open_attach(crate::ui::edit::extras::Owner::Album(id));
+        self.reveal = Some((Reveal::Extras, true));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_note(&mut self, id: Uuid, title: &str) {
+        self.notes.open(crate::ui::edit::notes::Owner::Album(id), None, title);
+        self.reveal = Some((Reveal::Notes, true));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_modals(&mut self) {
+        self.merge = None;
+        self.picking_merge = false;
+        self.notes.close();
+        self.extras.close_attach();
+        self.list.marking_mut().close_all_popups();
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, id: Uuid, player: &PlayerView) {
         // Ctrl+M: merge into another album (again: close it). In a text field too. With
         // tracks marked, it merges those instead (the list takes it).

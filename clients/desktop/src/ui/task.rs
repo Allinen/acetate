@@ -14,6 +14,33 @@ use tokio::task::JoinHandle;
 use crate::api::Api;
 use crate::ui::Shell;
 
+#[cfg(debug_assertions)]
+static ACTIVE_TASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Number of currently running `Task` futures (debug harness idle tracking).
+#[cfg(debug_assertions)]
+pub fn active_count() -> usize {
+    ACTIVE_TASKS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(debug_assertions)]
+struct ActiveGuard;
+
+#[cfg(debug_assertions)]
+impl ActiveGuard {
+    fn new() -> Self {
+        ACTIVE_TASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        ActiveGuard
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        ACTIVE_TASKS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub struct Task<T> {
     slot: Arc<Mutex<Option<T>>>,
     /// The running read, to be stopped when it's replaced or this is dropped.
@@ -59,7 +86,11 @@ impl<T: Send + 'static> Task<T> {
         self.slot = slot.clone();
         self.waiting = true;
         let ctx = shell.ctx.clone();
+        #[cfg(debug_assertions)]
+        let guard = ActiveGuard::new();
         shell.runtime.spawn(async move {
+            #[cfg(debug_assertions)]
+            let _guard = guard;
             let answer = work.await;
             *slot.lock().unwrap() = Some(answer);
             ctx.request_repaint();

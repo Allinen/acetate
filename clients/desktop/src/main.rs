@@ -45,30 +45,46 @@ fn main() -> eframe::Result {
     if args.first().is_some_and(|a| a == "mirror") {
         std::process::exit(mirror::cli::run(&args[1..]));
     }
+    #[cfg(debug_assertions)]
+    let harness = ui::shots::env_active();
+    #[cfg(not(debug_assertions))]
+    let harness = false;
+
     // Started for a link (`acetate://…`, see `links`): the app that's running already
     // opens it, if there is one; else this start does, once it's up.
-    let link = std::env::args().skip(1).find(|a| a.starts_with("acetate://"));
+    let link = (!harness).then(|| std::env::args().skip(1).find(|a| a.starts_with("acetate://"))).flatten();
     if let Some(link) = &link
         && links::hand_over(link)
     {
         return Ok(());
     }
-    std::thread::spawn(links::register_if_unclaimed);
-    std::thread::spawn(update::clean_up);
+    if !harness {
+        std::thread::spawn(links::register_if_unclaimed);
+        std::thread::spawn(update::clean_up);
+    }
     // The simple logo (the full one is for the README, used sparingly).
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/brand/acetate-simple.jpg")).expect("the app icon");
-    let options = eframe::NativeOptions {
+    let title = if harness { "Acetate (UI Harness)" } else { "Acetate" };
+    #[cfg(debug_assertions)]
+    let inner_size: [f32; 2] = if harness { ui::shots::env_window_size().unwrap_or([1280.0, 820.0]) } else { [1280.0, 820.0] };
+    #[cfg(not(debug_assertions))]
+    let inner_size: [f32; 2] = [1280.0, 820.0];
+    let min_size = if harness { [inner_size[0].min(900.0), inner_size[1].min(560.0)] } else { [900.0, 560.0] };
+    let mut options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Acetate")
+            .with_title(title)
             .with_app_id("acetate")
             .with_icon(icon)
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_inner_size(inner_size)
+            .with_min_inner_size(min_size),
         event_loop_builder: x11_unless_asked_not_to(),
         wgpu_options: gpu::options(),
         ..Default::default()
     };
-    eframe::run_native("Acetate", options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, link)))))
+    if harness {
+        options.persist_window = false;
+    }
+    eframe::run_native(title, options, Box::new(move |cc| Ok(Box::new(ui::App::new(cc, link)))))
 }
 
 /// Linux: through X11 (XWayland on a Wayland desktop) unless `ACETATE_WAYLAND=1`: winit has

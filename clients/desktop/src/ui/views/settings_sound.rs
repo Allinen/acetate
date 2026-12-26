@@ -27,6 +27,17 @@ impl SoundTab {
         self.calibrator = None;
     }
 
+    #[cfg(debug_assertions)]
+    pub fn open_calibrator(&mut self, shell: &mut Shell) {
+        if self.calibrator.is_none() {
+            let player = shell.controller.view.lock().unwrap().clone();
+            if player.playing && !player.paused {
+                shell.act(Action::TogglePause);
+            }
+            self.calibrator = Some(Calibrator::open(shell));
+        }
+    }
+
     pub fn opened(&mut self, shell: &Shell) {
         self.outputs.start(shell, async { tokio::task::spawn_blocking(crate::playback::engine::outputs).await.unwrap_or_default() });
         #[derive(serde::Deserialize)]

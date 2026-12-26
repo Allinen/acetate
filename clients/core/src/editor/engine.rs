@@ -299,6 +299,26 @@ impl Default for Engine {
     }
 }
 
+impl Engine {
+    /// True while any track detail fetch, preview request, settle timer, or apply run is active.
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        if self.preview.lock().unwrap().running {
+            return true;
+        }
+        if self.applied.lock().unwrap().phase == Phase::Applying {
+            return true;
+        }
+        {
+            let loaded = self.loaded.lock().unwrap();
+            if loaded.asked.iter().any(|t| !loaded.details.contains_key(t)) {
+                return true;
+            }
+        }
+        self.wake_at.is_some_and(|w| w > Instant::now())
+    }
+}
+
 /// What the edit is: the changes, the new things' names, whether albums go along, why.
 #[derive(Clone)]
 pub struct Change {

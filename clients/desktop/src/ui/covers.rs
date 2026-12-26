@@ -225,6 +225,17 @@ impl Covers {
         })
     }
 
+    /// Whether any cover is still downloading, decoding, waiting to upload, or fading in.
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self, now: f64) -> bool {
+        if self.loading > 0 || !self.done.lock().unwrap().is_empty() {
+            return true;
+        }
+        self.states
+            .values()
+            .any(|state| matches!(state, State::Ready { arrived, .. } if now - *arrived < 0.26))
+    }
+
     /// Whether this image couldn't be loaded (there's nothing to wait for).
     pub fn failed(&self, key: CoverKey, size: CoverSize) -> bool {
         matches!(self.states.get(&(key, size)), Some(State::Failed))

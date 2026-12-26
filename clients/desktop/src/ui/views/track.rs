@@ -88,6 +88,51 @@ pub struct TrackPage {
 }
 
 impl TrackPage {
+    #[cfg(debug_assertions)]
+    pub fn open_merge(&mut self, left: Uuid, right: Uuid) {
+        self.picking_merge = false;
+        self.merge = Some(super::merge::MergeView::new(left, right));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_to_extra(&mut self, id: Uuid, title: &str) {
+        self.to_extra = Some(super::to_extra::ToExtra::open(id, title));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_lyrics_sync(&mut self) {
+        self.reveal = Some((Reveal::EditLyrics, true));
+        self.lyrics_editor.start_sync();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_compare_local(&mut self, shell: &Shell, id: Uuid, path: std::path::PathBuf) {
+        self.compare_local = Some(super::compare_local::CompareLocal::open(shell, id, path));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_attach_extra(&mut self, id: Uuid) {
+        self.extras.open_attach(crate::ui::edit::extras::Owner::Track(id));
+        self.reveal = Some((Reveal::Extras, true));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_note(&mut self, id: Uuid, title: &str) {
+        self.notes.open(crate::ui::edit::notes::Owner::Track(id), None, title);
+        self.reveal = Some((Reveal::Notes, true));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_modals(&mut self) {
+        self.merge = None;
+        self.picking_merge = false;
+        self.to_extra = None;
+        self.compare_local = None;
+        self.lyrics_editor.close_sync();
+        self.notes.close();
+        self.extras.close_attach();
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, id: Uuid, player: &PlayerView) {
         // Ctrl+M: merge with another track (again: close it). In a text field too.
         if !shell.palette_open && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::M)) {
@@ -1025,6 +1070,8 @@ pub(super) fn section_set(ui: &mut egui::Ui, title: &str, open: bool, set: Optio
         add(ui);
         ui.add_space(8.0);
     });
+    #[cfg(debug_assertions)]
+    crate::ui::shots::register_collapsing_id(ui, shown.header_response.id, salt, title);
     if set == Some(true) {
         shown.header_response.scroll_to_me(Some(egui::Align::Min));
     }

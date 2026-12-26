@@ -139,6 +139,110 @@ fn search_text(name: &str) -> String {
 }
 
 impl UnlinkedExtras {
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.sending || self.preview.is_running() || self.result.is_running() || self.drafts.as_ref().is_some_and(|(_, d)| d.busy())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_target(&mut self, name: &str) -> Result<&'static str, String> {
+        let want = name.trim().to_ascii_lowercase();
+        let (target, canonical) = match want.as_str() {
+            "track" => (Target::Track, "track"),
+            "album" => (Target::Album, "album"),
+            "artist" => (Target::Artist, "artist"),
+            "grouping" => (Target::Grouping, "grouping"),
+            "merge" => (Target::Merge, "merge"),
+            "tracks" | "youtube" => (Target::Tracks, "tracks"),
+            _ => return Err(format!("unknown unlinked target '{name}' (expected: track, album, artist, grouping, merge, tracks)")),
+        };
+        if self.target != target {
+            self.target = target;
+            self.prefilled = None;
+            self.pending = None;
+            if let Some(part) = target.part() {
+                self.search = InlineSearch::new(part);
+            }
+        }
+        Ok(canonical)
+    }
+
+    #[cfg(debug_assertions)]
+    fn shown_ids(&self, catalog: &Catalog, filter: &str) -> Vec<Uuid> {
+        let words: Vec<String> = filter.to_lowercase().split_whitespace().map(str::to_string).collect();
+        let mut shown: Vec<&Extra> = catalog
+            .extras
+            .iter()
+            .filter(|e| e.links.is_empty() && !self.linked.contains(&e.id))
+            .filter(|e| {
+                let text = format!("{} {}", e.name, e.kind).to_lowercase();
+                words.iter().all(|w| text.contains(w.as_str()))
+            })
+            .collect();
+        shown.sort_by_key(|e| e.name.to_lowercase());
+        shown.into_iter().map(|e| e.id).collect()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn select_by(&mut self, catalog: &Catalog, filter: &str, selector: &str) -> Result<Uuid, String> {
+        let shown = self.shown_ids(catalog, filter);
+        if let Ok(id) = Uuid::parse_str(selector) {
+            if let Some(pos) = shown.iter().position(|x| *x == id) {
+                self.cursor = pos;
+                self.scroll_to = true;
+                return Ok(id);
+            }
+            return Err(format!("no unlinked extra with id '{id}'"));
+        }
+        let idx = selector.parse::<usize>().map_err(|_| format!("invalid selector '{selector}' (expected index or UUID)"))?;
+        let Some(&id) = shown.get(idx) else {
+            return Err(format!("unlinked extra index {idx} out of range ({} shown)", shown.len()));
+        };
+        self.cursor = idx;
+        self.scroll_to = true;
+        Ok(id)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marked_count(&self) -> usize {
+        self.marking.len()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_clear(&mut self) {
+        self.marking.clear();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_all(&mut self, catalog: &Catalog, filter: &str) -> usize {
+        let ids = self.shown_ids(catalog, filter);
+        let n = ids.len();
+        self.marking.set(ids);
+        n
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_indices(&mut self, catalog: &Catalog, filter: &str, indices: &[usize]) -> Result<usize, String> {
+        let shown = self.shown_ids(catalog, filter);
+        let mut ids = Vec::with_capacity(indices.len());
+        for &i in indices {
+            let Some(&id) = shown.get(i) else {
+                return Err(format!("unlinked extra index {i} out of range ({} shown)", shown.len()));
+            };
+            ids.push(id);
+        }
+        let n = ids.len();
+        self.marking.set(ids);
+        Ok(n)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_ids(&mut self, ids: &[Uuid]) -> usize {
+        let n = ids.len();
+        self.marking.set(ids.iter().copied());
+        n
+    }
+
     /// `filter`: words in the name or kind.
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, filter: &str) {
         if let Some(result) = self.result.poll() {

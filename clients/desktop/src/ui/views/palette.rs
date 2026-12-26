@@ -181,6 +181,7 @@ impl Palette {
     pub fn set_query(&mut self, query: String) {
         self.query = query;
         self.selected = 0;
+        self.made_for = None;
     }
 
     pub fn toggle(&mut self, ctx: &egui::Context) {

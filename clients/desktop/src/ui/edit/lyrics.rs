@@ -125,6 +125,12 @@ impl LyricsEditor {
         self.sync_asked = true;
     }
 
+    #[cfg(debug_assertions)]
+    pub fn close_sync(&mut self) {
+        self.sync = None;
+        self.sync_asked = false;
+    }
+
     /// Ctrl+Enter in one of the fields, or while timing (outside any field): a save of
     /// these lyrics. Called before the track's form is shown, so it gets there first.
     pub fn take_keys(&mut self, ctx: &egui::Context) {

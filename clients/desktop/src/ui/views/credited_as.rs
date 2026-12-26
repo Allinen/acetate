@@ -98,6 +98,11 @@ pub struct CreditedAs {
 }
 
 impl CreditedAs {
+    #[cfg(debug_assertions)]
+    pub fn commandline_mut(&mut self) -> &mut CommandLine {
+        &mut self.cl
+    }
+
     pub fn open(tracks: Vec<Uuid>) -> CreditedAs {
         CreditedAs {
             tracks,

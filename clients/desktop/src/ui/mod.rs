@@ -1055,7 +1055,13 @@ impl App {
                 repaint.request_repaint();
             }
         });
-        controller.attach_media_keys(runtime.handle().clone(), cache_dir.clone(), window_handle(cc));
+        #[cfg(debug_assertions)]
+        let harness = shots::env_active();
+        #[cfg(not(debug_assertions))]
+        let harness = false;
+        if !harness {
+            controller.attach_media_keys(runtime.handle().clone(), cache_dir.clone(), window_handle(cc));
+        }
         let covers = Covers::new(api.clone(), runtime.handle().clone(), cache_dir.clone());
         let waker: acetate_core::Waker = Arc::new(Repaint(cc.egui_ctx.clone()));
         let playlists = crate::playlists::Playlists::new(api.clone(), runtime.handle().clone(), waker.clone());
@@ -1158,12 +1164,12 @@ impl App {
             back: Vec::new(),
             forward: Vec::new(),
             page_since: 0.0,
-            links: crate::links::listen(cc.egui_ctx.clone()),
+            links: (!harness).then(|| crate::links::listen(cc.egui_ctx.clone())).flatten(),
             pending_link: link.as_deref().and_then(crate::links::parse),
             share_answer: task::Task::default(),
             share_dialog: None,
             #[cfg(debug_assertions)]
-            shots: shots::Runner::from_env(),
+            shots: shots::Runner::from_env(&cc.egui_ctx),
         }
     }
 
@@ -1835,6 +1841,11 @@ impl eframe::App for App {
     }
 
     #[cfg(debug_assertions)]
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.shots.logic(ctx);
+    }
+
+    #[cfg(debug_assertions)]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         self.shots.raw_input_hook(raw_input);
     }
@@ -1878,6 +1889,8 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(Frame::NONE.fill(P.bg).inner_margin(Margin::symmetric(40, 20)))
                 .show(ui, |ui| self.pages.incompatible.show(ui, &mut self.shell, &server));
+            #[cfg(debug_assertions)]
+            self.run_shots(&ctx);
             self.apply(&ctx);
             return;
         }
@@ -2000,6 +2013,7 @@ impl App {
             pages: &mut self.pages,
             page: self.page,
             keys_open: &mut self.keys_open,
+            share_dialog: &mut self.share_dialog,
         };
         self.shots.frame(ctx, &mut state);
     }

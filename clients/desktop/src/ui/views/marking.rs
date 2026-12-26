@@ -151,6 +151,63 @@ impl Marking {
         self.mark_og = None;
     }
 
+    #[cfg(debug_assertions)]
+    pub fn count(&self) -> usize {
+        self.marked.len()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_keys(&mut self, keys: impl IntoIterator<Item = Key>) {
+        self.marked.set(keys);
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_bulk_modal(&mut self, quick: Option<Uuid>) {
+        self.quick = quick;
+        self.open_bulk();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_merge_modal(&mut self, left: Uuid, right: Uuid) {
+        self.merge = Some(super::merge::MergeView::new(left, right).in_popup());
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_credited_as_modal(&mut self, tracks: Vec<Uuid>) {
+        self.credited_as = Some(super::credited_as::CreditedAs::open(tracks));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_mark_og_modal(&mut self, shell: &Shell, tracks: Vec<Uuid>) {
+        self.mark_og = Some(super::mark_og::MarkOg::open(shell, tracks));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_all_popups(&mut self) {
+        self.bulk_open = false;
+        self.quick = None;
+        self.close_popups();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_bulk_editor_mut(&mut self) -> Option<&mut crate::ui::edit::editor::TrackEditor> {
+        if self.bulk_open || (self.in_place && !self.marked.is_empty()) {
+            Some(&mut self.bulk)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_credited_as_cl_mut(&mut self) -> Option<&mut crate::ui::edit::commandline::CommandLine> {
+        self.credited_as.as_mut().map(|c| c.commandline_mut())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.bulk.is_busy() || self.grouping_answer.is_running()
+    }
+
     /// The change popup for this one track alone (a quick fix).
     pub fn open_quick(&mut self, id: Uuid) {
         self.quick = Some(id);

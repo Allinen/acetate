@@ -108,6 +108,16 @@ impl Default for PlaylistPage {
 }
 
 impl PlaylistPage {
+    #[cfg(debug_assertions)]
+    pub fn table(&self) -> &TrackTable {
+        &self.table
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn table_mut(&mut self) -> &mut TrackTable {
+        &mut self.table
+    }
+
     /// The page is opened again: what it showed of changes since it was left is cleared;
     /// the filter, sorting and scroll stay as they were.
     pub fn opened(&mut self) {

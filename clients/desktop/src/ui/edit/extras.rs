@@ -332,6 +332,29 @@ impl ExtrasView {
         (shell.edit_mode && shell.account.can("edit_metadata")) || extras.iter().any(|e| !e.hidden)
     }
 
+    #[cfg(debug_assertions)]
+    pub fn open_attach(&mut self, owner: Owner) {
+        if self.owner != Some(owner) {
+            *self = ExtrasView { owner: Some(owner), ..Default::default() };
+        }
+        if self.attaching.is_none() {
+            self.attaching = Some(Attaching {
+                name: String::new(),
+                kind: "vocals".into(),
+                description: String::new(),
+                source: String::new(),
+                files: Vec::new(),
+                seen: Seen::LikeTrack,
+            });
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_attach(&mut self) {
+        self.attaching = None;
+        self.linking = None;
+    }
+
     /// The extras linked to `owner`. `restricted`: the owner is (a new extra starts so).
     /// `take_files`: dropped or pasted files go to the extra being attached here.
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, owner: Owner, extras: &[Extra], restricted: bool, take_files: bool) {
@@ -452,7 +475,9 @@ impl ExtrasView {
         });
         let hidden: Vec<&Extra> = extras.iter().filter(|e| e.hidden).collect();
         if !hidden.is_empty() {
-            egui::CollapsingHeader::new(RichText::new(format!("Taken off ({})", hidden.len())).color(P.muted)).id_salt(("extras-hidden", owner.link().to_string())).show(ui, |ui| {
+            let salt = ("extras-hidden", owner.link().to_string());
+            let title = format!("Taken off ({})", hidden.len());
+            let _header = egui::CollapsingHeader::new(RichText::new(&title).color(P.muted)).id_salt(salt).show(ui, |ui| {
                 for e in hidden {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&e.name).color(P.muted));
@@ -462,6 +487,8 @@ impl ExtrasView {
                     });
                 }
             });
+            #[cfg(debug_assertions)]
+            crate::ui::shots::register_collapsing_id(ui, _header.header_response.id, "extras-hidden", &title);
         }
         if let Some((extra, hidden)) = take_off {
             let text = if hidden { "Taken off (kept: “Taken off” brings it back)." } else { "Brought back." };

@@ -75,6 +75,11 @@ fn capitalized(text: &str) -> String {
 }
 
 impl ProposalsFromTools {
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.loaded.is_running() || self.sent.is_running()
+    }
+
     /// Asks the server again the next time the page is shown.
     pub fn opened(&mut self) {
         self.asked = false;
@@ -119,7 +124,7 @@ impl ProposalsFromTools {
         let shown: Vec<usize> = (0..self.items.len()).filter(|&i| self.kind.is_none_or(|k| self.items[i].kind == k) && self.items[i].matches(&words)).collect();
         let busy = self.sent.is_running();
         let title = format!("Proposals from tools ({})", thousands(self.items.len()));
-        egui::CollapsingHeader::new(RichText::new(title).font(font(14.0, semibold()))).id_salt("review-proposals-from-tools").show(ui, |ui| {
+        let _header = egui::CollapsingHeader::new(RichText::new(&title).font(font(14.0, semibold()))).id_salt("review-proposals-from-tools").show(ui, |ui| {
             ui.label(RichText::new("Changes a tool suggests for artists, albums, accounts and lost songs: adopt to make the change, or reject with why.").color(P.faint).small());
             ui.horizontal_wrapped(|ui| {
                 let count_of = |kind: Option<Kind>| self.items.iter().filter(|p| kind.is_none_or(|k| p.kind == k)).count();
@@ -186,6 +191,8 @@ impl ProposalsFromTools {
                 }
             });
         });
+        #[cfg(debug_assertions)]
+        crate::ui::shots::register_collapsing_id(ui, _header.header_response.id, "review-proposals-from-tools", &title);
         ui.add_space(4.0);
     }
 

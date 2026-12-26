@@ -158,6 +158,12 @@ impl NotesView {
         self.editing.is_some() || !self.files.is_empty()
     }
 
+    #[cfg(debug_assertions)]
+    pub fn close(&mut self) {
+        self.editing = None;
+        self.confirm_discard = false;
+    }
+
     /// The notes on `owner`. `compact`: each folded under its title (album and artist
     /// pages); else shown whole. `take_files`: pasted or dropped text files make notes here
     /// (where only one notes list is shown).
@@ -243,11 +249,13 @@ impl NotesView {
                 }
             };
             if compact {
-                egui::CollapsingHeader::new(RichText::new(&title).font(font(14.5, semibold()))).id_salt(("note", note.id)).show(ui, |ui| {
+                let _header = egui::CollapsingHeader::new(RichText::new(&title).font(font(14.5, semibold()))).id_salt(("note", note.id)).show(ui, |ui| {
                     ui.label(RichText::new(meta.join("  ·  ")).color(P.faint).small());
                     self.body(ui, note);
                     actions(ui);
                 });
+                #[cfg(debug_assertions)]
+                crate::ui::shots::register_collapsing_id(ui, _header.header_response.id, &format!("note-{}", note.id), &title);
             } else {
                 ui.label(RichText::new(&title).font(font(15.0, semibold())));
                 ui.label(RichText::new(meta.join("  ·  ")).color(P.faint).small());
@@ -287,7 +295,8 @@ impl NotesView {
         self.files_to_make(ui, shell, owner);
         let hidden: Vec<&Note> = notes.iter().filter(|n| n.hidden).collect();
         if !hidden.is_empty() {
-            egui::CollapsingHeader::new(RichText::new(format!("Taken off ({})", hidden.len())).color(P.muted)).id_salt(("notes-hidden", owner.field().1)).show(ui, |ui| {
+            let title = format!("Taken off ({})", hidden.len());
+            let _header = egui::CollapsingHeader::new(RichText::new(&title).color(P.muted)).id_salt(("notes-hidden", owner.field().1)).show(ui, |ui| {
                 for note in hidden {
                     ui.horizontal(|ui| {
                         let title = if note.title.is_empty() { first_line(&note.body) } else { note.title.clone() };
@@ -298,6 +307,8 @@ impl NotesView {
                     });
                 }
             });
+            #[cfg(debug_assertions)]
+            crate::ui::shots::register_collapsing_id(ui, _header.header_response.id, "notes-hidden", &title);
         }
         if let Some((note, hidden)) = hide {
             let text = if hidden { "Taken off (kept: “Taken off” brings it back)." } else { "Brought back." };

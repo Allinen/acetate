@@ -32,6 +32,11 @@ pub struct ChangesPage {
 }
 
 impl ChangesPage {
+    #[cfg(debug_assertions)]
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
     /// The page was opened: the newest changes.
     pub fn opened(&mut self, shell: &Shell) {
         self.load(shell, true);

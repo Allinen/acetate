@@ -100,6 +100,44 @@ pub struct TrashPage {
 }
 
 impl TrashPage {
+    #[cfg(debug_assertions)]
+    pub fn tab_name(&self) -> &'static str {
+        match self.tab {
+            Tab::Trash => "trash",
+            Tab::OldFiles => "old_files",
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn only_kind(&self) -> Option<&str> {
+        self.only.as_deref()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_tab(&mut self, name: &str, kind: Option<&str>) -> Result<(&'static str, Option<String>), String> {
+        let want = name.trim().to_ascii_lowercase();
+        let tab = match want.as_str() {
+            "trash" | "in the trash" | "in_the_trash" | "in-the-trash" => Tab::Trash,
+            "old_files" | "old-files" | "old files" | "old" => Tab::OldFiles,
+            _ => return Err(format!("unknown trash tab '{name}' (expected: trash, old_files)")),
+        };
+        if let Some(k) = kind {
+            let k = k.trim().to_ascii_lowercase();
+            match k.as_str() {
+                "all" | "" => self.only = None,
+                "cover" | "source" | "file" | "extra" | "problem" => self.only = Some(k),
+                _ => return Err(format!("unknown trash kind '{k}' (expected: all, cover, source, file, extra, problem)")),
+            }
+        }
+        self.tab = tab;
+        Ok((self.tab_name(), self.only.clone()))
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.old_loading || self.busy || self.items_answer.is_running() || self.playlists_answer.is_running() || self.old_answer.is_running() || self.done_answer.is_running()
+    }
+
     /// The page was opened: what's in the trash now (and the old files, for admins).
     pub fn opened(&mut self, shell: &Shell) {
         self.load(shell);

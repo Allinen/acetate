@@ -184,6 +184,118 @@ fn credited_names(catalog: &Catalog, tracks: &[u32], artist: Uuid) -> Vec<(Optio
 }
 
 impl ArtistPage {
+    #[cfg(debug_assertions)]
+    pub fn section_name(&self) -> Option<&'static str> {
+        self.expanded.map(|s| match s {
+            Section::Releases => "releases",
+            Section::Tracks => "tracks",
+            Section::Featured => "featured",
+            Section::Produced => "produced",
+            Section::LostSongs => "lost_songs",
+            Section::Extras => "extras",
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn set_section(&mut self, name: &str) -> Result<Option<&'static str>, String> {
+        let want = name.trim().to_ascii_lowercase();
+        let next = match want.as_str() {
+            "releases" => Some(Section::Releases),
+            "tracks" => Some(Section::Tracks),
+            "featured" => Some(Section::Featured),
+            "produced" => Some(Section::Produced),
+            "lost_songs" | "lost-songs" | "lost" => Some(Section::LostSongs),
+            "extras" => Some(Section::Extras),
+            "none" | "all" | "overview" | "" => None,
+            _ => return Err(format!("unknown artist section '{name}' (expected: releases, tracks, featured, produced, lost_songs, extras, none)")),
+        };
+        self.expanded = next;
+        Ok(self.section_name())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_table(&self) -> &TrackTable {
+        match self.expanded {
+            Some(Section::Tracks) => &self.list,
+            Some(Section::Featured) => &self.featured,
+            Some(Section::Produced) => &self.produced,
+            _ => &self.previews[self.active.min(2)],
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_table_mut(&mut self) -> &mut TrackTable {
+        match self.expanded {
+            Some(Section::Tracks) => &mut self.list,
+            Some(Section::Featured) => &mut self.featured,
+            Some(Section::Produced) => &mut self.produced,
+            _ => &mut self.previews[self.active.min(2)],
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_merge(&mut self, from: Uuid, into: Uuid) {
+        self.picking_merge = false;
+        self.merge = Some(super::artist_merge::ArtistMergeView::new(from, into));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_to_collective(&mut self, shell: &Shell, id: Uuid) {
+        self.to_collective = Some(super::to_collective::ToCollective::open(shell, id));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_credited_as(&mut self, tracks: Vec<Uuid>) {
+        self.credited_as = Some(super::credited_as::CreditedAs::open(tracks));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_attach_extra(&mut self, id: Uuid) {
+        self.extras.open_attach(crate::ui::edit::extras::Owner::Artist(id));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn open_note(&mut self, id: Uuid, title: &str) {
+        self.notes.open(crate::ui::edit::notes::Owner::Artist(id), None, title);
+        self.reveal = Some((Reveal::Notes, true));
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn commands_mut(&mut self) -> &mut ArtistCommands {
+        &mut self.commands
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_credited_as_cl_mut(&mut self) -> Option<&mut crate::ui::edit::commandline::CommandLine> {
+        self.credited_as.as_mut().map(|c| c.commandline_mut()).or_else(|| {
+            [&mut self.list, &mut self.featured, &mut self.produced]
+                .into_iter()
+                .chain(self.previews.iter_mut())
+                .find_map(|t| t.marking_mut().active_credited_as_cl_mut())
+        })
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_bulk_editor_mut(&mut self) -> Option<&mut crate::ui::edit::editor::TrackEditor> {
+        [&mut self.list, &mut self.featured, &mut self.produced]
+            .into_iter()
+            .chain(self.previews.iter_mut())
+            .find_map(|t| t.marking_mut().active_bulk_editor_mut())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_modals(&mut self) {
+        self.merge = None;
+        self.picking_merge = false;
+        self.to_collective = None;
+        self.credited_as = None;
+        self.notes.close();
+        self.extras.close_attach();
+        for t in [&mut self.list, &mut self.featured, &mut self.produced].into_iter().chain(self.previews.iter_mut()) {
+            t.marking_mut().close_all_popups();
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, id: Uuid, player: &PlayerView) {
         let ctx = ui.ctx().clone();
         // Ctrl+M: merge into another artist (again: close it). In a text field too. With

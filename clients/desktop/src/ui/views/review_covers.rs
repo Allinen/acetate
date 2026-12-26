@@ -306,6 +306,73 @@ fn paint_original(ui: &egui::Ui, orig: Option<&Original>, rect: egui::Rect, radi
 }
 
 impl DuplicateCovers {
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.loading
+            || self.busy
+            || self.pending_filter.is_some()
+            || self.orig_a.as_ref().is_some_and(|o| o.loaded.is_none())
+            || self.orig_b.as_ref().is_some_and(|o| o.loaded.is_none())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn select_by(&mut self, selector: &str) -> Result<Uuid, String> {
+        if let Ok(id) = Uuid::parse_str(selector) {
+            if self.items.iter().any(|i| i.id == id) {
+                self.selected = Some(id);
+                self.scroll_to_selected = true;
+                return Ok(id);
+            }
+            return Err(format!("no duplicate cover pair with id '{id}'"));
+        }
+        let idx = selector.parse::<usize>().map_err(|_| format!("invalid selector '{selector}' (expected index or UUID)"))?;
+        let Some(item) = self.items.get(idx) else {
+            return Err(format!("duplicate cover index {idx} out of range ({} loaded)", self.items.len()));
+        };
+        self.selected = Some(item.id);
+        self.scroll_to_selected = true;
+        Ok(item.id)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marked_count(&self) -> usize {
+        self.marked.len()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_clear(&mut self) {
+        self.marked.clear();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_all(&mut self) -> usize {
+        let ids: Vec<Uuid> = self.items.iter().map(|i| i.id).collect();
+        let n = ids.len();
+        self.marked.set(ids);
+        n
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_indices(&mut self, indices: &[usize]) -> Result<usize, String> {
+        let mut ids = Vec::with_capacity(indices.len());
+        for &i in indices {
+            let Some(item) = self.items.get(i) else {
+                return Err(format!("duplicate cover index {i} out of range ({} loaded)", self.items.len()));
+            };
+            ids.push(item.id);
+        }
+        let n = ids.len();
+        self.marked.set(ids);
+        Ok(n)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_ids(&mut self, ids: &[Uuid]) -> usize {
+        let n = ids.len();
+        self.marked.set(ids.iter().copied());
+        n
+    }
+
     pub fn count(&self) -> usize {
         self.total.max(0) as usize
     }

@@ -97,6 +97,100 @@ pub struct Pages {
 }
 
 impl Pages {
+    #[cfg(debug_assertions)]
+    pub fn album_mut(&mut self) -> &mut album::AlbumPage {
+        &mut self.album
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn artist(&self) -> &artist::ArtistPage {
+        &self.artist
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn artist_mut(&mut self) -> &mut artist::ArtistPage {
+        &mut self.artist
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn playlist_ref(&self, page: Page) -> Option<&playlist::PlaylistPage> {
+        self.playlists.iter().find(|(p, _)| *p == page).map(|(_, pl)| pl)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn grouping(&self) -> &grouping::GroupingPage {
+        &self.grouping
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn grouping_mut(&mut self) -> &mut grouping::GroupingPage {
+        &mut self.grouping
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn track_mut(&mut self) -> &mut track::TrackPage {
+        &mut self.track
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn review(&self) -> &review::Review {
+        &self.review
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn review_mut(&mut self) -> &mut review::Review {
+        &mut self.review
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn active_table_mut(&mut self, page: Page) -> Option<&mut track_table::TrackTable> {
+        match page {
+            Page::Tracks => Some(self.tracks.table_mut()),
+            Page::Album(_) => Some(self.album.table_mut()),
+            Page::Artist(_) => Some(self.artist.active_table_mut()),
+            Page::Playlist(_) | Page::Liked => Some(self.playlist(page).table_mut()),
+            Page::Grouping(_) => Some(self.grouping.table_mut()),
+            _ => None,
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marked_count(&self, page: Page) -> usize {
+        match page {
+            Page::Tracks => self.tracks.table().marked_count(),
+            Page::Album(_) => self.album.table().marked_count(),
+            Page::Artist(_) => self.artist.active_table().marked_count(),
+            Page::Playlist(_) | Page::Liked => self.playlist_ref(page).map_or(0, |p| p.table().marked_count()),
+            Page::Grouping(_) => self.grouping.table().marked_count(),
+            Page::Review => self.review.marked_count(),
+            _ => 0,
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn any_table_busy(&self) -> bool {
+        self.tracks.table().is_busy()
+            || self.album.table().is_busy()
+            || self.artist.active_table().is_busy()
+            || self.grouping.table().is_busy()
+            || self.playlists.iter().any(|(_, p)| p.table().is_busy())
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn close_modals(&mut self) {
+        self.palette.close();
+        self.tracks.table_mut().marking_mut().close_all_popups();
+        self.album.close_modals();
+        self.artist.close_modals();
+        for (_, p) in &mut self.playlists {
+            p.table_mut().marking_mut().close_all_popups();
+        }
+        self.grouping.close_modals();
+        self.track.close_modals();
+        self.review.close_modals();
+        self.settings.close_calibrator();
+    }
+
     fn playlist(&mut self, page: Page) -> &mut playlist::PlaylistPage {
         let at = match self.playlists.iter().position(|(p, _)| *p == page) {
             Some(at) => at,

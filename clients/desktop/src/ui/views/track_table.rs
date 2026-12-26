@@ -231,6 +231,9 @@ pub struct TrackTable {
     marking: super::marking::Marking,
     /// Tracks were marked last frame (the boxes show; they animate in when this turns on).
     had_marks: bool,
+    /// Ordered row keys as last rendered (debug harness marking).
+    #[cfg(debug_assertions)]
+    last_keys: Vec<super::marking::Key>,
 }
 
 /// In the rows' own order.
@@ -262,6 +265,8 @@ impl TrackTable {
             select_id: None,
             marking: Default::default(),
             had_marks: false,
+            #[cfg(debug_assertions)]
+            last_keys: Vec::new(),
         }
     }
 
@@ -798,6 +803,86 @@ impl TrackTable {
         self.marking.clear();
     }
 
+    #[cfg(debug_assertions)]
+    pub fn marked_count(&self) -> usize {
+        self.marking.count()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_clear(&mut self) {
+        self.marking.clear();
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_all(&mut self) -> usize {
+        let keys = self.last_keys.clone();
+        let n = keys.len();
+        self.marking.set_keys(keys);
+        n
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_indices(&mut self, indices: &[usize]) -> Result<usize, String> {
+        let mut keys = Vec::with_capacity(indices.len());
+        for &i in indices {
+            let Some(&key) = self.last_keys.get(i) else {
+                return Err(format!("row index {i} out of range (table has {} rows)", self.last_keys.len()));
+            };
+            keys.push(key);
+        }
+        let n = keys.len();
+        self.marking.set_keys(keys);
+        Ok(n)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn mark_ids(&mut self, ids: &[Uuid]) -> usize {
+        let keys: Vec<super::marking::Key> = ids
+            .iter()
+            .map(|&id| self.last_keys.iter().copied().find(|k| k.0 == id).unwrap_or((id, 0)))
+            .collect();
+        let n = keys.len();
+        self.marking.set_keys(keys);
+        n
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marked_or_selected_ids(&self) -> Vec<Uuid> {
+        let marked = self.marking.ordered(self.last_keys.len(), |n| self.last_keys.get(n).copied());
+        if !marked.is_empty() {
+            return marked;
+        }
+        self.last_keys.get(self.selected).or_else(|| self.last_keys.first()).map(|k| k.0).into_iter().collect()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn first_two_ids(&self) -> Option<(Uuid, Uuid)> {
+        let marked = self.marking.ordered(self.last_keys.len(), |n| self.last_keys.get(n).copied());
+        if marked.len() >= 2 {
+            return Some((marked[0], marked[1]));
+        }
+        let mut unique = Vec::new();
+        for &(id, _) in &self.last_keys {
+            if !unique.contains(&id) {
+                unique.push(id);
+                if unique.len() == 2 {
+                    return Some((unique[0], unique[1]));
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn marking_mut(&mut self) -> &mut super::marking::Marking {
+        &mut self.marking
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.marking.is_busy()
+    }
+
     /// Sets the table's default sort order (e.g. a playlist's saved sort).
     pub fn set_sort(&mut self, sort: TrackSort, descending: bool) {
         if self.sort != sort || self.descending != descending {
@@ -828,6 +913,10 @@ impl TrackTable {
             Some(numbers) => lines_with_discs(&self.order.iter().map(|&r| numbers.disc(catalog.track_at(rows.track(r)))).collect::<Vec<_>>()),
             None => (0..self.order.len()).map(Line::Track).collect(),
         };
+        #[cfg(debug_assertions)]
+        {
+            self.last_keys = self.order.iter().map(|&row| (catalog.track_at(rows.track(row)).id(), self.copies[row])).collect();
+        }
     }
 
     /// Plays every row shown, starting at `n` (so shuffle mixes all of them, and

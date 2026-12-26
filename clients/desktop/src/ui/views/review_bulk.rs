@@ -158,6 +158,11 @@ pub struct ReviewBulk {
 }
 
 impl ReviewBulk {
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.sending
+    }
+
     /// For `kind`, the shown `tracks` (catalog places): their open flags of that kind now.
     pub fn open(shell: &Shell, catalog: &Catalog, kind: &str, tracks: Vec<u32>, marked: bool, filter: &str) -> ReviewBulk {
         let vocab = shell.account.vocab.clone().unwrap_or_default();

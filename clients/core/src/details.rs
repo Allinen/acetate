@@ -636,6 +636,12 @@ impl<T: DeserializeOwned + Send + Sync + 'static> Details<T> {
         });
     }
 
+    /// Whether any detail fetch is currently in flight or waiting to be polled.
+    #[cfg(debug_assertions)]
+    pub fn any_refreshing(&self) -> bool {
+        self.kept.values().any(|c| c.refreshing) || !self.answers.lock().unwrap().is_empty()
+    }
+
     /// Takes in the server's answers. Call once per frame.
     pub fn poll(&mut self) {
         let answers = std::mem::take(&mut *self.answers.lock().unwrap());

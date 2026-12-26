@@ -379,6 +379,34 @@ impl TrackEditor {
         self.engine.applied.lock().unwrap().phase == Phase::Applying
     }
 
+    /// True while any async editor work (loading details, preview, apply, upload, metadata import) is active.
+    #[cfg(debug_assertions)]
+    pub fn is_busy(&self) -> bool {
+        self.applying() || self.uploading > 0 || self.importing || self.fetched.is_running() || self.engine.is_busy()
+    }
+
+    /// Sets the commandline text (and optionally clears staged changes) and focuses the input.
+    #[cfg(debug_assertions)]
+    pub fn set_commandline(&mut self, ctx: &egui::Context, line: Option<&str>, clear: bool) {
+        if clear {
+            self.cl.text.clear();
+            self.staged.clear();
+            self.notice = None;
+            self.confirm_discard = false;
+            self.resolved = None;
+        }
+        if let Some(line) = line {
+            self.cl.text = line.to_string();
+            self.resolved = None;
+        }
+        self.cl.highlighted = 0;
+        self.cl.focus = true;
+        self.cl.gently = false;
+        self.cl.place_cursor = true;
+        self.row = None;
+        self.cl.cursor_to_end(ctx);
+    }
+
     /// Changes are staged (Esc is the editor's then: it asks before discarding them).
     pub fn has_changes(&self) -> bool {
         !self.staged.is_empty()
