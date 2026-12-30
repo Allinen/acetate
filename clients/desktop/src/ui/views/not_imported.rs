@@ -52,7 +52,6 @@ use crate::ui::{widgets, Action, Page, Shell};
 
 const PAGE: usize = 500;
 const ROW: f32 = 46.0;
-const LIST_WIDTH: f32 = 380.0;
 
 /// A file that didn't import.
 #[derive(Debug, Clone, Deserialize)]
@@ -442,8 +441,7 @@ impl NotImported {
             self.bulk = None;
         }
         let rest = ui.available_rect_before_wrap();
-        let list_rect = egui::Rect::from_min_size(rest.min, Vec2::new(LIST_WIDTH, rest.height()));
-        let detail_rect = egui::Rect::from_min_max(egui::pos2(list_rect.right() + 24.0, rest.top()), rest.max);
+        let (list_rect, detail_rect) = super::review::split_workbench(rest);
         let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
         self.list(&mut list_ui, &shown);
         let mut detail_ui = ui.new_child(egui::UiBuilder::new().max_rect(detail_rect));

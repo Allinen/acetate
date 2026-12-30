@@ -957,66 +957,90 @@ impl DuplicateCovers {
             self.orig_b = Some(Original::open(&shell.api, shell.runtime.handle(), ui.ctx(), kb, shell.covers.here()));
         }
 
-        let detail_w = detail_rect.width();
-        let detail_h = detail_rect.height();
-
         let mut detail_ui = ui.new_child(egui::UiBuilder::new().max_rect(detail_rect));
-        egui::ScrollArea::vertical().id_salt("dup-covers-detail").show(&mut detail_ui, |ui| {
-            let match_note = format!(
-                "Visual duplicate (pHash {}, dHash {}, color Δ {:.1})",
-                current.phash_dist, current.dhash_dist, current.color_dist
+        let ui = &mut detail_ui;
+        ui.set_max_width(detail_rect.width().min(1200.0));
+        let match_note = format!(
+            "Visual duplicate (pHash {}, dHash {}, color Δ {:.1})",
+            current.phash_dist, current.dhash_dist, current.color_dist
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(match_note).color(P.muted).small());
+            ui.separator();
+            let swap_label = if self.swapped { "Swap B ↔ A (Space)" } else { "Swap A ↔ B (Space)" };
+            if ui.small_button(swap_label).clicked() {
+                self.swapped = !self.swapped;
+            }
+        });
+        ui.add_space(6.0);
+
+        let swapped = self.swapped;
+        let (left_tag, left_info, right_tag, right_info) =
+            if swapped { ("B", &current.b, "A", &current.a) } else { ("A", &current.a, "B", &current.b) };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Merged comment (optional):").color(P.muted).small());
+            ui.add(
+                egui::TextEdit::singleline(&mut self.comment)
+                    .hint_text("Keep existing comments")
+                    .desired_width(230.0),
             );
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(match_note).color(P.muted).small());
-                ui.separator();
-                let swap_label = if self.swapped { "Swap B ↔ A (Space)" } else { "Swap A ↔ B (Space)" };
-                if ui.small_button(swap_label).clicked() {
-                    self.swapped = !self.swapped;
-                }
-                ui.label(RichText::new("←/→ or h/l: keep · n: dismiss · u: skip").color(P.faint).small());
-            });
-            ui.add_space(6.0);
+        });
+        let can = !self.busy && shell.account.can("edit_metadata");
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(can, egui::Button::new("Keep left [←]"))
+                .on_hover_text(format!("Merge right → left, keeping cover {left_tag} (← or h)"))
+                .clicked()
+            {
+                self.send_merge(shell, current.id, &left_info.blob_sha256);
+            }
+            if ui
+                .add_enabled(can, egui::Button::new("Keep right [→]"))
+                .on_hover_text(format!("Merge left → right, keeping cover {right_tag} (→ or l)"))
+                .clicked()
+            {
+                self.send_merge(shell, current.id, &right_info.blob_sha256);
+            }
+            if ui
+                .add_enabled(can, egui::Button::new("Not duplicates [n]"))
+                .on_hover_text("Dismiss this pair as not duplicates (n)")
+                .clicked()
+            {
+                self.send_dismiss(shell, current.id);
+            }
+            if ui
+                .add_enabled(!self.busy && self.items.len() > 1, egui::Button::new("Skip [u]"))
+                .on_hover_text("Move to the next pair without merging (u)")
+                .clicked()
+            {
+                let pos = self.items.iter().position(|i| i.id == current.id).unwrap_or(0);
+                let next = (pos + 1) % self.items.len();
+                self.selected = Some(self.items[next].id);
+                self.comment.clear();
+                self.swapped = false;
+            }
+        });
+        ui.separator();
 
-            let (left_tag, left_info, left_orig, left_rec, left_slot, right_tag, right_info, right_orig, right_rec, right_slot) =
-                if self.swapped {
-                    (
-                        "B",
-                        &current.b,
-                        self.orig_b.as_ref(),
-                        current.recommended == "b",
-                        Uuid::from_u128(current.id.as_u128().wrapping_add(1)),
-                        "A",
-                        &current.a,
-                        self.orig_a.as_ref(),
-                        current.recommended == "a",
-                        current.id,
-                    )
-                } else {
-                    (
-                        "A",
-                        &current.a,
-                        self.orig_a.as_ref(),
-                        current.recommended == "a",
-                        current.id,
-                        "B",
-                        &current.b,
-                        self.orig_b.as_ref(),
-                        current.recommended == "b",
-                        Uuid::from_u128(current.id.as_u128().wrapping_add(1)),
-                    )
-                };
-
-            let max_w = (detail_w - 36.0) * 0.5;
-            let max_h = (detail_h - 210.0).max(300.0);
-            let img_side = max_w.min(max_h).max(240.0);
+        let next_slot = Uuid::from_u128(current.id.as_u128().wrapping_add(1));
+        let (left_orig, left_slot, right_orig, right_slot) = if swapped {
+            (self.orig_b.as_ref(), next_slot, self.orig_a.as_ref(), current.id)
+        } else {
+            (self.orig_a.as_ref(), current.id, self.orig_b.as_ref(), next_slot)
+        };
+        // Keep decisions within reach even when the comparisons or their metadata scroll.
+        // Leave room for the cover specs in the initial viewport.
+        let image_budget = (ui.available_height() - 150.0).max(100.0);
+        egui::ScrollArea::vertical().id_salt("dup-covers-detail").show(ui, |ui| {
             ui.columns(2, |cols| {
+                let img_side = cols[0].available_width().min(image_budget);
                 self.show_card(
                     &mut cols[0],
                     shell,
                     &format!("Left ({left_tag})"),
                     left_info,
                     left_orig,
-                    left_rec,
+                    current.recommended.eq_ignore_ascii_case(left_tag),
                     img_side,
                     left_slot,
                 );
@@ -1026,56 +1050,10 @@ impl DuplicateCovers {
                     &format!("Right ({right_tag})"),
                     right_info,
                     right_orig,
-                    right_rec,
+                    current.recommended.eq_ignore_ascii_case(right_tag),
                     img_side,
                     right_slot,
                 );
-            });
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Merged comment (optional):").color(P.muted).small());
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.comment)
-                        .hint_text("Leave blank to keep existing comments")
-                        .desired_width(280.0),
-                );
-            });
-            ui.add_space(8.0);
-            let can = !self.busy && shell.account.can("edit_metadata");
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .add_enabled(can, egui::Button::new(format!("Keep Left ({left_tag}) [←]")))
-                    .on_hover_text(format!("Merge right → left, keeping cover {left_tag} (← or h)"))
-                    .clicked()
-                {
-                    self.send_merge(shell, current.id, &left_info.blob_sha256);
-                }
-                if ui
-                    .add_enabled(can, egui::Button::new(format!("Keep Right ({right_tag}) [→]")))
-                    .on_hover_text(format!("Merge left → right, keeping cover {right_tag} (→ or l)"))
-                    .clicked()
-                {
-                    self.send_merge(shell, current.id, &right_info.blob_sha256);
-                }
-                if ui
-                    .add_enabled(can, egui::Button::new("Not duplicates [n]"))
-                    .on_hover_text("Dismiss this pair as not duplicates (n)")
-                    .clicked()
-                {
-                    self.send_dismiss(shell, current.id);
-                }
-                if ui
-                    .add_enabled(!self.busy && self.items.len() > 1, egui::Button::new("Skip [u]"))
-                    .on_hover_text("Move to the next pair without merging (u)")
-                    .clicked()
-                {
-                    let pos = self.items.iter().position(|i| i.id == current.id).unwrap_or(0);
-                    let next = (pos + 1) % self.items.len();
-                    self.selected = Some(self.items[next].id);
-                    self.comment.clear();
-                    self.swapped = false;
-                }
             });
         });
     }

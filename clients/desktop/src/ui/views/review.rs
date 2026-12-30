@@ -6,18 +6,16 @@
 //! raises itself for what a track is missing (no title, artists, album, cover, release
 //! date), with their names from `/api/vocab`. Which tracks have which comes with the
 //! library kept on this computer (`Catalog::issues`), so filtering and counting are
-//! instant even for the whole library. One row of chips filters by kind (with counts);
-//! text filters too. Group by folder, note, artist or kind. The first chip, "Didn't
-//! import", shows the files the server refused or failed on instead (`not_imported`).
+//! instant even for the whole library. Filter by flag kind or text and group by folder,
+//! note, artist or kind. Other tabs open their own workbenches.
 //!
 //! Right, the selected track's form, with the cursor already in the first field that
 //! needs fixing, and the file's name, folder and tags to fix from.
 //!
 //! A proposal (changes a tool suggests) shows what it would change and why, to adopt or
 //! reject (`review_proposal`). A track that may be a lost song shows that lost song, to say
-//! whether it is; lost songs a tool proposed are listed above (`review_lost`).
-//! So are a tool's proposals about an artist, whose an account is and what a lost song lacks
-//! (`review_proposals`).
+//! whether it is. The proposals tabs show lost songs a tool found (`review_lost`) and
+//! tools' proposed changes to artists, albums, accounts and lost songs (`review_proposals`).
 //!
 //! Keys: Ctrl+Enter saves; then, if the server says nothing's missing anymore, "fix
 //! later" is marked done and the next track comes. Ctrl+↓/↑ next/previous (anywhere);
@@ -52,7 +50,61 @@ use crate::ui::theme::{bold, font, medium, semibold, PALETTE as P};
 use crate::ui::{playing_track, widgets, Action, Shell};
 
 const ROW: f32 = 46.0;
-const LIST_WIDTH: f32 = 380.0;
+const DETAIL_MAX_WIDTH: f32 = 1200.0;
+
+pub(super) fn split_workbench(rest: egui::Rect) -> (egui::Rect, egui::Rect) {
+    let list_width = (rest.width() * 0.28).clamp(240.0, 480.0);
+    let list = egui::Rect::from_min_size(rest.min, Vec2::new(list_width, rest.height()));
+    let detail_left = list.right() + 24.0;
+    let detail = egui::Rect::from_min_max(
+        egui::pos2(detail_left, rest.top()),
+        egui::pos2(rest.right().min(detail_left + DETAIL_MAX_WIDTH), rest.bottom()),
+    );
+    (list, detail)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum Mode {
+    #[default]
+    Flags,
+    ToolProposals,
+    ProposedLost,
+    Unlinked,
+    DuplicateCovers,
+    NotImported,
+    Unused,
+}
+
+impl Mode {
+    const ALL: [Self; 7] = [
+        Self::Flags, Self::ToolProposals, Self::ProposedLost, Self::Unlinked,
+        Self::DuplicateCovers, Self::NotImported, Self::Unused,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Flags => "flags",
+            Self::ToolProposals => "tool_proposals",
+            Self::ProposedLost => "proposed_lost",
+            Self::Unlinked => "unlinked_extras",
+            Self::DuplicateCovers => "duplicate_covers",
+            Self::NotImported => "not_imported",
+            Self::Unused => "unused",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Flags => "Track flags",
+            Self::ToolProposals => "Proposals from tools",
+            Self::ProposedLost => "Proposed lost songs",
+            Self::Unlinked => "Unlinked extras",
+            Self::DuplicateCovers => "Duplicate covers",
+            Self::NotImported => "Didn't import",
+            Self::Unused => "Nobody uses",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 enum Group {
@@ -94,12 +146,16 @@ enum Row {
 
 #[derive(Default)]
 pub struct Review {
+    mode: Mode,
     group: Group,
+    covers_by_artist: bool,
     /// Only tracks with a flag of this kind (a chip); None: every track with any.
     only: Option<String>,
     /// `only` starts as "fix later" (the first time the page is shown).
     started: bool,
     filter: String,
+    filter_pins: super::FilterPins,
+    mode_filters: HashMap<Mode, String>,
     entries: Vec<Entry>,
     rows: Vec<Row>,
     /// How many tracks have each kind (before `only` narrows the list).
@@ -138,18 +194,13 @@ pub struct Review {
     bulk_ran_on: Option<(String, std::collections::HashSet<Uuid>)>,
     /// Marked tracks, and the tools for them (as in a track table).
     marking: super::marking::Marking,
-    /// Files that didn't import, and whether they're shown (in place of the list).
+    /// Files that didn't import.
     not_imported: super::not_imported::NotImported,
-    showing_not_imported: bool,
     /// Duplicate covers waiting for visual comparison & merge.
     duplicate_covers: super::review_covers::DuplicateCovers,
-    showing_duplicate_covers: bool,
     asked_duplicate_covers: bool,
     /// Extras linked to nothing (videos imported from disk…), shown in place of the list.
-    showing_unlinked: bool,
     unlinked: super::unlinked_extras::UnlinkedExtras,
-    /// Showing artists and albums nobody uses anymore instead of the flagged tracks.
-    showing_unused: bool,
     asked_not_imported: bool,
     /// Proposals' adopting and rejecting.
     proposals: super::review_proposal::Proposals,
@@ -163,36 +214,19 @@ pub struct Review {
 impl Review {
     #[cfg(debug_assertions)]
     pub fn mode_name(&self) -> &'static str {
-        if self.showing_not_imported {
-            "not_imported"
-        } else if self.showing_duplicate_covers {
-            "duplicate_covers"
-        } else if self.showing_unlinked {
-            "unlinked_extras"
-        } else if self.showing_unused {
-            "unused"
-        } else {
-            "flags"
-        }
+        self.mode.id()
     }
 
     #[cfg(debug_assertions)]
     pub fn chip_name(&self) -> Option<&str> {
-        if self.showing_not_imported {
-            Some("not_imported")
-        } else if self.showing_duplicate_covers {
-            Some("duplicate_covers")
-        } else if self.showing_unlinked {
-            Some("unlinked_extras")
-        } else if self.showing_unused {
-            Some("unused")
-        } else {
-            self.only.as_deref()
-        }
+        if self.mode == Mode::Flags { self.only.as_deref() } else { Some(self.mode.id()) }
     }
 
     #[cfg(debug_assertions)]
     pub fn group_name(&self) -> &'static str {
+        if self.mode == Mode::DuplicateCovers {
+            return if self.covers_by_artist { "artist" } else { "none" };
+        }
         match self.group {
             Group::Folder => "folder",
             Group::Note => "note",
@@ -225,83 +259,85 @@ impl Review {
     }
 
     #[cfg(debug_assertions)]
+    pub fn supports_marking(&self) -> bool {
+        matches!(self.mode, Mode::Flags | Mode::NotImported | Mode::DuplicateCovers | Mode::Unlinked)
+    }
+
+    #[cfg(debug_assertions)]
     pub fn marked_count(&self) -> usize {
-        if self.showing_not_imported {
-            self.not_imported.marked_count()
-        } else if self.showing_duplicate_covers {
-            self.duplicate_covers.marked_count()
-        } else if self.showing_unlinked {
-            self.unlinked.marked_count()
-        } else {
-            self.marking.count()
+        match self.mode {
+            Mode::NotImported => self.not_imported.marked_count(),
+            Mode::DuplicateCovers => self.duplicate_covers.marked_count(),
+            Mode::Unlinked => self.unlinked.marked_count(),
+            Mode::Flags => self.marking.count(),
+            _ => 0,
         }
     }
 
     #[cfg(debug_assertions)]
     pub fn mark_clear(&mut self) {
-        if self.showing_not_imported {
-            self.not_imported.mark_clear();
-        } else if self.showing_duplicate_covers {
-            self.duplicate_covers.mark_clear();
-        } else if self.showing_unlinked {
-            self.unlinked.mark_clear();
-        } else {
-            self.marking.clear();
+        match self.mode {
+            Mode::NotImported => self.not_imported.mark_clear(),
+            Mode::DuplicateCovers => self.duplicate_covers.mark_clear(),
+            Mode::Unlinked => self.unlinked.mark_clear(),
+            Mode::Flags => self.marking.clear(),
+            _ => {}
         }
     }
 
     #[cfg(debug_assertions)]
     pub fn mark_all(&mut self, shell: &Shell, catalog: &Catalog) -> usize {
-        if self.showing_not_imported {
-            self.not_imported.mark_all(&self.filter)
-        } else if self.showing_duplicate_covers {
-            self.duplicate_covers.mark_all()
-        } else if self.showing_unlinked {
-            self.unlinked.mark_all(catalog, &self.filter)
-        } else {
-            self.build(shell, catalog);
-            let keys: Vec<super::marking::Key> = self.entries.iter().map(|e| (catalog.track_at(e.track).id(), 0)).collect();
-            let n = keys.len();
-            self.marking.set_keys(keys);
-            n
+        let filter = self.mode_filters.get(&self.mode).map_or("", String::as_str);
+        match self.mode {
+            Mode::NotImported => self.not_imported.mark_all(filter),
+            Mode::DuplicateCovers => self.duplicate_covers.mark_all(),
+            Mode::Unlinked => self.unlinked.mark_all(catalog, filter),
+            Mode::Flags => {
+                self.build(shell, catalog);
+                let keys: Vec<super::marking::Key> = self.entries.iter().map(|e| (catalog.track_at(e.track).id(), 0)).collect();
+                let n = keys.len();
+                self.marking.set_keys(keys);
+                n
+            }
+            _ => 0,
         }
     }
 
     #[cfg(debug_assertions)]
     pub fn mark_indices(&mut self, shell: &Shell, catalog: &Catalog, indices: &[usize]) -> Result<usize, String> {
-        if self.showing_not_imported {
-            self.not_imported.mark_indices(&self.filter, indices)
-        } else if self.showing_duplicate_covers {
-            self.duplicate_covers.mark_indices(indices)
-        } else if self.showing_unlinked {
-            self.unlinked.mark_indices(catalog, &self.filter, indices)
-        } else {
-            self.build(shell, catalog);
-            let mut keys = Vec::with_capacity(indices.len());
-            for &i in indices {
-                let Some(e) = self.entries.get(i) else {
-                    return Err(format!("review index {i} out of range ({} entries)", self.entries.len()));
-                };
-                keys.push((catalog.track_at(e.track).id(), 0));
+        let filter = self.mode_filters.get(&self.mode).map_or("", String::as_str);
+        match self.mode {
+            Mode::NotImported => self.not_imported.mark_indices(filter, indices),
+            Mode::DuplicateCovers => self.duplicate_covers.mark_indices(indices),
+            Mode::Unlinked => self.unlinked.mark_indices(catalog, filter, indices),
+            Mode::Flags => {
+                self.build(shell, catalog);
+                let mut keys = Vec::with_capacity(indices.len());
+                for &i in indices {
+                    let Some(e) = self.entries.get(i) else {
+                        return Err(format!("review index {i} out of range ({} entries)", self.entries.len()));
+                    };
+                    keys.push((catalog.track_at(e.track).id(), 0));
+                }
+                let n = keys.len();
+                self.marking.set_keys(keys);
+                Ok(n)
             }
-            let n = keys.len();
-            self.marking.set_keys(keys);
-            Ok(n)
+            _ => Err("row marking is unavailable on this Review tab".into()),
         }
     }
 
     #[cfg(debug_assertions)]
     pub fn mark_ids(&mut self, ids: &[Uuid]) -> usize {
-        if self.showing_not_imported {
-            self.not_imported.mark_ids(ids)
-        } else if self.showing_duplicate_covers {
-            self.duplicate_covers.mark_ids(ids)
-        } else if self.showing_unlinked {
-            self.unlinked.mark_ids(ids)
-        } else {
-            let n = ids.len();
-            self.marking.set_keys(ids.iter().map(|&id| (id, 0)));
-            n
+        match self.mode {
+            Mode::NotImported => self.not_imported.mark_ids(ids),
+            Mode::DuplicateCovers => self.duplicate_covers.mark_ids(ids),
+            Mode::Unlinked => self.unlinked.mark_ids(ids),
+            Mode::Flags => {
+                self.marking.set_keys(ids.iter().map(|&id| (id, 0)));
+                ids.len()
+            }
+            _ => 0,
         }
     }
 
@@ -309,14 +345,10 @@ impl Review {
     pub fn review_chips(&mut self, shell: &Shell, catalog: &Catalog) -> Vec<serde_json::Value> {
         self.build(shell, catalog);
         let vocab = shell.account.vocab.clone().unwrap_or_default();
-        let mut chips = Vec::new();
-        let unlinked = catalog.extras.iter().filter(|e| e.links.is_empty()).count();
-        chips.push(serde_json::json!({ "id": "unlinked_extras", "label": "Unlinked extras", "count": unlinked, "active": self.showing_unlinked }));
-        let unused_n = unused(catalog).len();
-        chips.push(serde_json::json!({ "id": "unused", "label": "Nobody uses", "count": unused_n, "active": self.showing_unused }));
-        chips.push(serde_json::json!({ "id": "duplicate_covers", "label": "Duplicate covers", "count": self.duplicate_covers.count(), "active": self.showing_duplicate_covers }));
-        chips.push(serde_json::json!({ "id": "not_imported", "label": "Didn't import", "count": self.not_imported.matching(&self.filter), "active": self.showing_not_imported }));
-        let showing_flags = !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused && !self.showing_duplicate_covers;
+        let mut chips: Vec<_> = self.modes(catalog).into_iter().map(|(mode, count)| {
+            serde_json::json!({ "id": mode.id(), "label": mode.label(), "count": count, "active": self.mode == mode })
+        }).collect();
+        let showing_flags = self.mode == Mode::Flags;
         let everything_count = catalog.issues.iter().filter(|(t, open)| !self.merged_away.contains(t) && open.iter().any(|(id, _)| !shell.flags.done.contains(id))).count();
         chips.push(serde_json::json!({ "id": "everything", "label": "Everything", "count": everything_count, "active": self.only.is_none() && showing_flags }));
         let mut kinds: Vec<String> = vocab.review_kinds.iter().map(|k| k.kind.clone()).collect();
@@ -354,45 +386,39 @@ impl Review {
         }
         if let Some(chip) = chip {
             let want = chip.trim().to_ascii_lowercase();
-            self.showing_not_imported = false;
-            self.showing_duplicate_covers = false;
-            self.showing_unlinked = false;
-            self.showing_unused = false;
-            match want.as_str() {
-                "everything" | "all" => self.only = None,
-                "not_imported" | "not-imported" | "didn't import" | "didnt_import" => {
-                    self.showing_not_imported = true;
-                }
-                "duplicate_covers" | "duplicate-covers" | "covers" => {
-                    self.showing_duplicate_covers = true;
-                }
-                "unlinked_extras" | "unlinked-extras" | "unlinked" => {
-                    self.showing_unlinked = true;
-                }
-                "unused" | "nobody_uses" | "nobody-uses" => {
-                    self.showing_unused = true;
-                }
-                _ => {
-                    self.build(shell, catalog);
-                    let vocab = shell.account.vocab.clone().unwrap_or_default();
-                    let resolved = vocab
-                        .review_kinds
-                        .iter()
-                        .find(|k| k.kind.eq_ignore_ascii_case(&want) || k.name.eq_ignore_ascii_case(&want))
-                        .map(|k| k.kind.clone())
-                        .or_else(|| self.counts.keys().find(|k| k.eq_ignore_ascii_case(&want)).cloned());
-                    let Some(kind) = resolved else {
-                        let mut valid: Vec<String> = vec!["everything".into(), "not_imported".into(), "duplicate_covers".into(), "unlinked_extras".into(), "unused".into()];
-                        valid.extend(vocab.review_kinds.iter().map(|k| k.kind.clone()));
-                        return Err(format!("unknown review chip '{chip}' (valid: {})", valid.join(", ")));
-                    };
-                    self.only = Some(kind);
-                }
+            let mode = match want.as_str() {
+                "not-imported" | "didnt_import" => Some(Mode::NotImported),
+                "duplicate-covers" | "covers" => Some(Mode::DuplicateCovers),
+                "unlinked-extras" | "unlinked" => Some(Mode::Unlinked),
+                "nobody_uses" | "nobody-uses" => Some(Mode::Unused),
+                _ => Mode::ALL.into_iter().find(|mode| mode.id() == want || mode.label().eq_ignore_ascii_case(&want)),
+            };
+            if let Some(mode) = mode {
+                self.mode = mode;
+            } else if matches!(want.as_str(), "everything" | "all") {
+                self.mode = Mode::Flags;
+                self.only = None;
+            } else {
+                self.build(shell, catalog);
+                let vocab = shell.account.vocab.clone().unwrap_or_default();
+                let resolved = vocab
+                    .review_kinds
+                    .iter()
+                    .find(|k| k.kind.eq_ignore_ascii_case(&want) || k.name.eq_ignore_ascii_case(&want))
+                    .map(|k| k.kind.clone())
+                    .or_else(|| self.counts.keys().find(|k| k.eq_ignore_ascii_case(&want)).cloned());
+                let Some(kind) = resolved else {
+                    let mut valid = vec!["everything"];
+                    valid.extend(Mode::ALL.map(Mode::id));
+                    valid.extend(vocab.review_kinds.iter().map(|k| k.kind.as_str()));
+                    return Err(format!("unknown review chip '{chip}' (valid: {})", valid.join(", ")));
+                };
+                self.mode = Mode::Flags;
+                self.only = Some(kind);
             }
-            self.built_for = None;
         }
         if let Some(group) = group {
-            self.group = match group.trim().to_ascii_lowercase().as_str() {
+            let group = match group.trim().to_ascii_lowercase().as_str() {
                 "folder" => Group::Folder,
                 "note" | "import_note" | "import note" => Group::Note,
                 "artist" => Group::Artist,
@@ -400,29 +426,36 @@ impl Review {
                 "none" | "nothing" => Group::None,
                 other => return Err(format!("unknown review group '{other}' (expected: folder, note, artist, kind, none)")),
             };
-            self.built_for = None;
+            if self.mode == Mode::DuplicateCovers {
+                self.covers_by_artist = group == Group::Artist;
+            } else {
+                self.group = group;
+            }
         }
+        let mode_filter = if self.mode == Mode::Flags { &mut self.filter } else { self.mode_filters.entry(self.mode).or_default() };
         if let Some(filter) = filter {
-            self.filter = filter.to_string();
-            self.built_for = None;
+            filter.clone_into(mode_filter);
         }
+        let filter = mode_filter.clone();
         if let Some(fate) = fate {
             self.not_imported.set_fate(fate)?;
         }
         if let Some(target) = target {
             self.unlinked.set_target(target)?;
         }
-        if !self.showing_not_imported && !self.showing_duplicate_covers && !self.showing_unlinked && !self.showing_unused {
+        if self.mode == Mode::Flags {
             self.build(shell, catalog);
         }
-        let mut selected_id: Option<Uuid> = self.selected;
+        let mut selected_id = if self.mode == Mode::Flags { self.selected } else { None };
         if let Some(selector) = select {
-            selected_id = Some(if self.showing_not_imported {
-                self.not_imported.select_by(&self.filter, selector)?
-            } else if self.showing_duplicate_covers {
+            selected_id = Some(if self.mode == Mode::NotImported {
+                self.not_imported.select_by(&filter, selector)?
+            } else if self.mode == Mode::DuplicateCovers {
                 self.duplicate_covers.select_by(selector)?
-            } else if self.showing_unlinked {
-                self.unlinked.select_by(catalog, &self.filter, selector)?
+            } else if self.mode == Mode::Unlinked {
+                self.unlinked.select_by(catalog, &filter, selector)?
+            } else if self.mode != Mode::Flags {
+                return Err("select is unavailable on this Review tab".into());
             } else if let Ok(id) = Uuid::parse_str(selector) {
                 if let Some(pos) = self.position(catalog, id) {
                     self.select(catalog, pos);
@@ -447,7 +480,7 @@ impl Review {
             "mode": self.mode_name(),
             "chip": self.chip_name(),
             "group": self.group_name(),
-            "filter": self.filter,
+            "filter": filter,
             "entries": self.entries.len(),
             "selected": selected_id,
         }))
@@ -495,7 +528,7 @@ impl Review {
 
     #[cfg(debug_assertions)]
     pub fn active_not_imported_editor_mut(&mut self) -> Option<&mut crate::ui::edit::editor::TrackEditor> {
-        if self.showing_not_imported {
+        if self.mode == Mode::NotImported {
             self.not_imported.active_editor_mut()
         } else {
             None
@@ -527,6 +560,21 @@ impl Review {
         self.focus_first = true;
     }
 
+    fn modes(&self, catalog: &Catalog) -> [(Mode, Option<usize>); Mode::ALL.len()] {
+        Mode::ALL.map(|mode| {
+            let count = match mode {
+                Mode::Flags => None,
+                Mode::ToolProposals => Some(self.tool_proposals.count()),
+                Mode::ProposedLost => Some(self.proposed_lost.count(catalog)),
+                Mode::Unlinked => Some(catalog.extras.iter().filter(|e| e.links.is_empty()).count()),
+                Mode::DuplicateCovers => Some(self.duplicate_covers.count()),
+                Mode::NotImported => Some(self.not_imported.matching("")),
+                Mode::Unused => Some(unused(catalog).len()),
+            };
+            (mode, count)
+        })
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, player: &PlayerView) {
         if !shell.account.can("edit_metadata") {
             ui.label(RichText::new("Review is for fixing the library: it needs the edit_metadata permission.").color(P.muted));
@@ -549,51 +597,75 @@ impl Review {
             self.not_imported.refresh(shell);
         }
         self.not_imported.poll(shell);
-        if !self.asked_duplicate_covers && shell.account.can("edit_metadata") {
+        if !self.asked_duplicate_covers {
             self.asked_duplicate_covers = true;
             self.duplicate_covers.refresh(shell);
         }
         self.duplicate_covers.poll(shell);
+        self.tool_proposals.poll(shell);
+        self.proposed_lost.poll(shell, catalog);
+
+        ui.label(RichText::new("Review").font(font(28.0, bold())));
+        ui.horizontal_wrapped(|ui| {
+            for (mode, count) in self.modes(catalog) {
+                let label = match count {
+                    Some(count) => format!("{} {}", mode.label(), crate::ui::thousands(count)),
+                    None => mode.label().to_string(),
+                };
+                if widgets::chip(ui, &label, self.mode == mode) {
+                    self.mode = mode;
+                }
+            }
+        });
+        ui.separator();
+
+        if self.mode != Mode::Flags {
+            let filter = self.mode_filters.entry(self.mode).or_default();
+            match self.mode {
+                Mode::ToolProposals => {
+                    ui.set_max_width(ui.available_width().min(DETAIL_MAX_WIDTH));
+                    self.tool_proposals.show(ui, shell, filter);
+                }
+                Mode::ProposedLost => {
+                    ui.set_max_width(ui.available_width().min(DETAIL_MAX_WIDTH));
+                    self.proposed_lost.show(ui, shell, catalog, filter);
+                }
+                Mode::DuplicateCovers => {
+                    super::filter(ui, filter, "filter: title or artist");
+                    self.duplicate_covers.show(ui, shell, filter, &mut self.covers_by_artist);
+                }
+                Mode::Unlinked => {
+                    super::filter(ui, filter, "filter: title or file");
+                    self.unlinked.show(ui, shell, catalog, filter);
+                }
+                Mode::Unused => {
+                    super::filter(ui, filter, "filter: artist or album");
+                    unused_list(ui, shell, catalog, filter);
+                }
+                Mode::NotImported => {
+                    super::filter(ui, filter, "filter: words, folder, reason, tags");
+                    self.not_imported.show(ui, shell, catalog, filter);
+                }
+                Mode::Flags => unreachable!(),
+            }
+            return;
+        }
+
+        // The bulk and marking popups get the keys before the workbench.
         self.build(shell, catalog);
-        // The bulk popup first: while it's open, the page's keys wait.
         if let Some(bulk) = &mut self.bulk
             && bulk.show(shell, catalog)
         {
             self.bulk = None;
         }
-        // The marked tracks' popups, before the keys too.
         let entries = &self.entries;
         let id_at = |n: usize| entries.get(n).map(|e| (catalog.track_at(e.track).id(), 0));
         self.marking.popups(&ui.ctx().clone(), shell, player, entries.len(), id_at, None);
-        // (Files that didn't import have their own keys.)
-        if !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused && !self.showing_duplicate_covers {
-            self.keys(ui.ctx(), shell, catalog, player);
-        }
-        // A key may have marked a flag done: the rows follow at once.
-        self.build(shell, catalog);
-        let vocab = shell.account.vocab.clone().unwrap_or_default();
-
-        // ---- Top: title, filters ----
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Review").font(font(28.0, bold())));
-            ui.add_space(12.0);
-            let hint = if self.showing_not_imported {
-                "filter: words, folder, reason, tags"
-            } else if self.showing_duplicate_covers {
-                "filter: artist, title, artist:"
-            } else {
-                "filter: title, artist:, album:, flag:"
-            };
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .id(egui::Id::unique(super::FILTER_ID))
-                    .hint_text(hint)
-                    .desired_width(260.0)
-                    .margin(egui::Margin { left: 8, right: 30, top: 4, bottom: 4 }),
+        ui.horizontal_wrapped(|ui| {
+            super::filter_field(
+                ui, egui::Id::unique(super::FILTER_ID), catalog, &mut self.filter, &mut self.filter_pins,
+                "filter: title, artist:, album:, flag:", 300.0, true,
             );
-            if self.filter.is_empty() && !response.has_focus() {
-                widgets::slash_keycap(ui.painter(), response.rect);
-            }
             egui::ComboBox::from_id_salt("review-group").selected_text(format!("group by {}", self.group.name())).show_ui(ui, |ui| {
                 for group in Group::ALL {
                     ui.selectable_value(&mut self.group, group, group.name());
@@ -605,111 +677,31 @@ impl Review {
                 ui.label(RichText::new(format!("couldn't check for new flags: {err}")).color(P.danger).small());
             }
         });
-        ui.add_space(6.0);
-        // A chip per kind of flag (the server's order), with how many tracks have one.
+        self.build(shell, catalog);
+        let vocab = shell.account.vocab.clone().unwrap_or_default();
         ui.horizontal_wrapped(|ui| {
+            if widgets::chip(ui, "Everything", self.only.is_none()) {
+                self.only = None;
+            }
             let mut kinds: Vec<String> = vocab.review_kinds.iter().map(|k| k.kind.clone()).collect();
             let mut unknown: Vec<String> = self.counts.keys().filter(|k| !kinds.contains(k)).cloned().collect();
             unknown.sort();
             kinds.extend(unknown);
-            // Files that didn't import: not tracks, so shown in place of the list.
-            let files = self.not_imported.matching(&self.filter);
-            // Extras linked to nothing yet (music videos imported from disk…): to link.
-            let unlinked = catalog.extras.iter().filter(|e| e.links.is_empty()).count();
-            if unlinked > 0 || self.showing_unlinked {
-                if widgets::chip(ui, &format!("Unlinked extras {}", crate::ui::thousands(unlinked)), self.showing_unlinked) {
-                    self.showing_unlinked = !self.showing_unlinked;
-                    self.showing_not_imported = false;
-                    self.showing_unused = false;
-                    self.showing_duplicate_covers = false;
-                }
-                ui.add_space(8.0);
-            }
-            // Artists and albums nothing refers to anymore: to merge or leave.
-            let unused = unused(catalog).len();
-            if unused > 0 || self.showing_unused {
-                if widgets::chip(ui, &format!("Nobody uses {}", crate::ui::thousands(unused)), self.showing_unused) {
-                    self.showing_unused = !self.showing_unused;
-                    self.showing_not_imported = false;
-                    self.showing_unlinked = false;
-                    self.showing_duplicate_covers = false;
-                }
-                ui.add_space(8.0);
-            }
-            let dup_covers = self.duplicate_covers.count();
-            if dup_covers > 0 || self.showing_duplicate_covers {
-                if widgets::chip(ui, &format!("Duplicate covers {}", crate::ui::thousands(dup_covers)), self.showing_duplicate_covers) {
-                    self.showing_duplicate_covers = !self.showing_duplicate_covers;
-                    self.showing_not_imported = false;
-                    self.showing_unlinked = false;
-                    self.showing_unused = false;
-                }
-                ui.add_space(8.0);
-            }
-            if files > 0 || self.showing_not_imported || self.not_imported.error.is_some() {
-                if widgets::chip(ui, &format!("Didn't import {}", crate::ui::thousands(files)), self.showing_not_imported) {
-                    self.showing_unlinked = false;
-                    self.showing_unused = false;
-                    self.showing_duplicate_covers = false;
-                    self.showing_not_imported = !self.showing_not_imported;
-                }
-                ui.add_space(8.0);
-            }
-            if widgets::chip(
-                ui,
-                "Everything",
-                self.only.is_none() && !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused && !self.showing_duplicate_covers,
-            ) {
-                self.only = None;
-                self.showing_not_imported = false;
-                self.showing_unlinked = false;
-                self.showing_unused = false;
-                self.showing_duplicate_covers = false;
-            }
             for kind in kinds {
                 let count = self.counts.get(&kind).copied().unwrap_or(0);
-                // Kinds nobody has aren't worth a chip (unless chosen).
-                if count == 0 && self.only.as_ref() != Some(&kind) {
+                let active = self.only.as_ref() == Some(&kind);
+                if count == 0 && !active {
                     continue;
                 }
                 let text = format!("{} {}", vocab.review_kind_name(&kind), crate::ui::thousands(count));
-                let showing_flags = !self.showing_not_imported && !self.showing_unlinked && !self.showing_unused && !self.showing_duplicate_covers;
-                if widgets::chip(ui, &text, self.only.as_ref() == Some(&kind) && showing_flags) {
-                    self.only = if self.only.as_ref() == Some(&kind) && showing_flags { None } else { Some(kind) };
-                    self.showing_not_imported = false;
-                    self.showing_unlinked = false;
-                    self.showing_unused = false;
-                    self.showing_duplicate_covers = false;
+                if widgets::chip(ui, &text, active) {
+                    self.only = if active { None } else { Some(kind) };
                 }
             }
         });
         ui.add_space(4.0);
-        self.proposed_lost.show(ui, shell, catalog);
-        self.tool_proposals.show(ui, shell);
-        if self.showing_duplicate_covers {
-            ui.add_space(6.0);
-            let mut by_artist = self.group == Group::Artist;
-            self.duplicate_covers.show(ui, shell, &self.filter, &mut by_artist);
-            if by_artist != (self.group == Group::Artist) {
-                self.group = if by_artist { Group::Artist } else { Group::None };
-            }
-            return;
-        }
-        if self.showing_unlinked {
-            ui.add_space(6.0);
-            self.unlinked.show(ui, shell, catalog, &self.filter);
-            return;
-        }
-        if self.showing_unused {
-            ui.add_space(6.0);
-            unused_list(ui, shell, catalog, &self.filter);
-            return;
-        }
-        if self.showing_not_imported {
-            ui.add_space(6.0);
-            self.not_imported.show(ui, shell, catalog, &self.filter);
-            return;
-        }
+        self.keys(ui.ctx(), shell, catalog, player);
+        self.build(shell, catalog);
         let left = self.entries.len();
         let mut status = format!("{} to go", crate::ui::thousands(left));
         if self.done > 0 {
@@ -734,8 +726,7 @@ impl Review {
 
         // ---- The list, and the selected track ----
         let rest = ui.available_rect_before_wrap();
-        let list_rect = egui::Rect::from_min_size(rest.min, Vec2::new(LIST_WIDTH, rest.height()));
-        let editor_rect = egui::Rect::from_min_max(egui::pos2(list_rect.right() + 24.0, rest.top()), rest.max);
+        let (list_rect, editor_rect) = split_workbench(rest);
         let mut list_ui = ui.new_child(egui::UiBuilder::new().max_rect(list_rect));
         self.list(&mut list_ui, shell, catalog, player, &vocab);
         let mut editor_ui = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
@@ -751,8 +742,6 @@ impl Review {
 
     /// Rebuilds the list when the library, the flags or the filters changed.
     fn build(&mut self, shell: &Shell, catalog: &Catalog) {
-        let flags = shell.flags.list.clone();
-        let vocab = shell.account.vocab.clone().unwrap_or_default();
         let mut merged_ids: Vec<Uuid> = self.merged_away.iter().copied().collect();
         merged_ids.sort_unstable();
         let mut not_same_ids: Vec<(Uuid, Uuid)> = self.not_same.iter().copied().collect();
@@ -764,6 +753,8 @@ impl Review {
         }
         // Where each flagged track's file came from, its import note, and its merge
         // targets (from the flags' details: automatic flags don't have them).
+        let flags = &shell.flags.list;
+        let vocab = shell.account.vocab.clone().unwrap_or_default();
         let done = &shell.flags.done;
         let mut file_of: HashMap<Uuid, &str> = HashMap::new();
         let mut note_of: HashMap<Uuid, &str> = HashMap::new();
@@ -775,7 +766,7 @@ impl Review {
                 note_of.entry(f.track_id).or_insert(f.note());
             }
         }
-        let targets_of = merge_targets_by_track(&flags, catalog, done, &self.merged_away, &self.not_same);
+        let targets_of = merge_targets_by_track(flags, catalog, done, &self.merged_away, &self.not_same);
         // Every track with an open flag (not marked done here), newest flag first.
         let mut flagged: Vec<(Uuid, u32, Vec<String>)> = catalog
             .issues

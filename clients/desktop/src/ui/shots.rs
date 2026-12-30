@@ -2438,6 +2438,9 @@ fn exec_mark(state: &mut HarnessState<'_>, cmd: &Value) -> Result<Value, String>
     if state.page == Page::Review {
         let catalog = state.shell.catalog.value.clone().ok_or("catalog not loaded yet")?;
         let review = state.pages.review_mut();
+        if !review.supports_marking() {
+            return Err("use the visible marking controls on this Review tab".into());
+        }
         let count = if clear {
             review.mark_clear();
             0

@@ -115,7 +115,6 @@ const ANSWER_BATCH: usize = 1_000;
 #[derive(Default)]
 pub struct ProposedLost {
     /// Narrows the list by title or credited artists; marking all marks only those shown.
-    filter: String,
     marked: std::collections::HashSet<Uuid>,
     /// Answered here: left out until the library catches up.
     answered: std::collections::HashSet<Uuid>,
@@ -131,8 +130,15 @@ impl ProposedLost {
         self.sent.is_running()
     }
 
-    /// Nothing when there are none.
-    pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog) {
+    pub fn count(&self, catalog: &Catalog) -> usize {
+        self.songs(catalog).count()
+    }
+
+    fn songs<'a>(&self, catalog: &'a Catalog) -> impl Iterator<Item = &'a crate::catalog::model::Extra> {
+        catalog.extras.iter().filter(|e| is_proposed(e) && !self.answered.contains(&e.id))
+    }
+
+    pub fn poll(&mut self, shell: &mut Shell, catalog: &Catalog) {
         if let Some((accept, ids, done, failed)) = self.sent.poll() {
             if !done.is_empty() {
                 self.marked.retain(|id| !done.contains(id));
@@ -148,16 +154,12 @@ impl ProposedLost {
             }
             self.error = failed;
         }
-        let mut songs: Vec<&crate::catalog::model::Extra> = catalog
-            .extras
-            .iter()
-            .filter(|e| !e.hidden && !self.answered.contains(&e.id) && e.lost.as_ref().is_some_and(|l| l.status == "proposed"))
-            .collect();
         // The library caught up: what was answered here is gone from it anyway.
-        self.answered.retain(|id| catalog.extras.iter().any(|e| e.id == *id && !e.hidden && e.lost.as_ref().is_some_and(|l| l.status == "proposed")));
-        if songs.is_empty() && !self.sent.is_running() {
-            return;
-        }
+        self.answered.retain(|id| catalog.extras.iter().any(|e| e.id == *id && is_proposed(e)));
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, filter: &mut String) {
+        let mut songs: Vec<_> = self.songs(catalog).collect();
         songs.sort_by_key(|e| e.name.to_lowercase());
         let line_of = |e: &crate::catalog::model::Extra| {
             let lost = e.lost.as_ref();
@@ -166,74 +168,68 @@ impl ProposedLost {
             line.extend(lost.and_then(|l| l.release_date.clone()));
             line.join("  ·  ")
         };
-        let words: Vec<String> = self.filter.to_lowercase().split_whitespace().map(str::to_string).collect();
+        let words: Vec<String> = filter.to_lowercase().split_whitespace().map(str::to_string).collect();
         let shown: Vec<(&crate::catalog::model::Extra, String)> =
             songs.iter().map(|e| (*e, line_of(e))).filter(|(_, line)| words.iter().all(|w| line.to_lowercase().contains(w.as_str()))).collect();
         self.marked.retain(|id| songs.iter().any(|e| e.id == *id));
         let can = shell.account.can("edit_metadata");
         let busy = self.sent.is_running();
-        let header_title = format!("Proposed lost songs ({})", songs.len());
-        let _header = egui::CollapsingHeader::new(RichText::new(&header_title).font(font(14.0, semibold()))).id_salt("review-proposed-lost").show(ui, |ui| {
-            ui.label(RichText::new("Songs a tool found that aren't here: mark them to accept or take off together, or open one to look closer.").color(P.faint).small());
+        ui.horizontal_wrapped(|ui| {
+            super::filter(ui, filter, "Filter by title or artist");
+            let shown_ids: Vec<Uuid> = shown.iter().map(|(e, _)| e.id).collect();
+            let all_marked = !shown_ids.is_empty() && shown_ids.iter().all(|id| self.marked.contains(id));
+            let label = if words.is_empty() { format!("Mark all {}", shown_ids.len()) } else { format!("Mark the {} shown", shown_ids.len()) };
+            if ui.add_enabled(!shown_ids.is_empty() && !all_marked, egui::Button::new(label)).clicked() {
+                self.marked.extend(shown_ids);
+            }
+            if ui.add_enabled(!self.marked.is_empty(), egui::Button::new("Unmark all")).clicked() {
+                self.marked.clear();
+            }
+        });
+        if can {
             ui.horizontal_wrapped(|ui| {
-                let filter_id = egui::Id::unique("review-proposed-lost-filter");
-                let _ = crate::ui::field::keys(ui.ctx(), filter_id, &self.filter, crate::ui::field::Rules::default());
-                ui.add(crate::ui::field::keeps_esc(egui::TextEdit::singleline(&mut self.filter).id(filter_id).hint_text("Filter by title or artist").desired_width(220.0)));
-                let shown_ids: Vec<Uuid> = shown.iter().map(|(e, _)| e.id).collect();
-                let all_marked = !shown_ids.is_empty() && shown_ids.iter().all(|id| self.marked.contains(id));
-                let label = if words.is_empty() { format!("Mark all {}", shown_ids.len()) } else { format!("Mark the {} shown", shown_ids.len()) };
-                if ui.add_enabled(!shown_ids.is_empty() && !all_marked, egui::Button::new(label)).clicked() {
-                    self.marked.extend(shown_ids);
-                }
-                if ui.add_enabled(!self.marked.is_empty(), egui::Button::new("Unmark all")).clicked() {
-                    self.marked.clear();
-                }
-                if can {
-                    let visible_marked: Vec<Uuid> = shown.iter().map(|(e, _)| e.id).filter(|id| self.marked.contains(id)).collect();
-                    let n = visible_marked.len();
-                    let count = crate::ui::thousands(n);
-                    let accept = ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Accept {count} marked"))).on_hover_text("They become lost songs");
-                    let take_off = ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Take off {count} marked"))).on_hover_text("Not lost songs (kept, and can be brought back on their pages)");
-                    let answer = if accept.clicked() { Some(true) } else if take_off.clicked() { Some(false) } else { None };
-                    if let Some(accept) = answer {
-                        self.send(shell, accept, visible_marked);
-                    }
+                let visible_marked: Vec<Uuid> = shown.iter().map(|(e, _)| e.id).filter(|id| self.marked.contains(id)).collect();
+                let n = visible_marked.len();
+                let count = crate::ui::thousands(n);
+                let accept = ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Accept {count} marked"))).on_hover_text("They become lost songs");
+                let take_off = ui.add_enabled(!busy && n > 0, egui::Button::new(format!("Take off {count} marked"))).on_hover_text("Not lost songs (kept, and can be brought back on their pages)");
+                let answer = if accept.clicked() { Some(true) } else if take_off.clicked() { Some(false) } else { None };
+                if let Some(accept) = answer {
+                    self.send(shell, accept, visible_marked);
                 }
                 if busy {
                     ui.label(RichText::new("Working…").color(P.muted).small());
                 }
             });
-            if let Some(notice) = &self.notice {
-                ui.label(RichText::new(notice.as_str()).color(P.muted).small());
-            }
-            if let Some(err) = &self.error {
-                ui.label(RichText::new(err.as_str()).color(P.danger).small());
-            }
-            egui::ScrollArea::vertical().id_salt("review-proposed-lost-list").max_height(folded_list_height(ui)).auto_shrink([false, true]).show(ui, |ui| {
-                for (e, line) in &shown {
-                    ui.horizontal(|ui| {
-                        let mut marked = self.marked.contains(&e.id);
-                        if ui.checkbox(&mut marked, "").changed() {
-                            if marked {
-                                self.marked.insert(e.id);
-                            } else {
-                                self.marked.remove(&e.id);
-                            }
+        }
+        if let Some(notice) = &self.notice {
+            ui.label(RichText::new(notice.as_str()).color(P.muted).small());
+        }
+        if let Some(err) = &self.error {
+            ui.label(RichText::new(err.as_str()).color(P.danger).small());
+        }
+        egui::ScrollArea::vertical().id_salt("review-proposed-lost-list").auto_shrink([false, false]).show(ui, |ui| {
+            for (e, line) in &shown {
+                ui.horizontal(|ui| {
+                    let mut marked = self.marked.contains(&e.id);
+                    if ui.checkbox(&mut marked, "").changed() {
+                        if marked {
+                            self.marked.insert(e.id);
+                        } else {
+                            self.marked.remove(&e.id);
                         }
-                        let row = ui.add(egui::Label::new(RichText::new(line.as_str()).color(P.text)).sense(Sense::click()));
-                        if row.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Its page").clicked() {
-                            shell.act(Action::Go(Page::Extra(e.id)));
-                        }
-                    });
-                }
-                if shown.is_empty() && !songs.is_empty() {
-                    ui.label(RichText::new("None match the filter.").color(P.muted).small());
-                }
-            });
+                    }
+                    let row = ui.add(egui::Label::new(RichText::new(line.as_str()).color(P.text)).sense(Sense::click()));
+                    if row.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Its page").clicked() {
+                        shell.act(Action::Go(Page::Extra(e.id)));
+                    }
+                });
+            }
+            if shown.is_empty() {
+                let message = if songs.is_empty() { "No proposed lost songs waiting for review." } else { "None match the filter." };
+                ui.label(RichText::new(message).color(P.muted));
+            }
         });
-        #[cfg(debug_assertions)]
-        crate::ui::shots::register_collapsing_id(ui, _header.header_response.id, "review-proposed-lost", &header_title);
-        ui.add_space(4.0);
     }
 
     /// Accepts or takes off `ids`, a batch at a time; answers which were done.
@@ -256,8 +252,6 @@ impl ProposedLost {
     }
 }
 
-/// How tall a list folded out above the Review page's flags may grow before it scrolls:
-/// a third of the room left, so the flags below stay on screen.
-pub fn folded_list_height(ui: &egui::Ui) -> f32 {
-    (ui.available_height() / 3.0).max(120.0)
+fn is_proposed(extra: &crate::catalog::model::Extra) -> bool {
+    !extra.hidden && extra.lost.as_ref().is_some_and(|lost| lost.status == "proposed")
 }
