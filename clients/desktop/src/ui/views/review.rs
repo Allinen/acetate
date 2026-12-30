@@ -1198,7 +1198,7 @@ impl Review {
                         let on_box = |pos: Option<egui::Pos2>| pos.is_some_and(|p| mark.expand(4.0).contains(p));
                         super::marking::paint_box(painter, t.id(), mark, self.marking.contains(&(t.id(), 0)), on_box(response.hover_pos()));
                         let text_left = mark.right() + 10.0 - rect.left();
-                        let title = if t.title().trim().is_empty() { "(no title)" } else { t.title() };
+                        let title = super::track_title(t.title());
                         let color = if playing == Some(t.id()) { P.accent } else { P.text };
                         let unsaved = shell.track_editors.get(&t.id()).is_some_and(|e| e.has_changes());
                         let title = if unsaved { format!("● {title}") } else { title.to_string() };
@@ -1261,7 +1261,7 @@ impl Review {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 shell.cover(ui, track.cover(), id, rect, 6, 0.2);
                 ui.vertical(|ui| {
-                    let title = if track.title().trim().is_empty() { "(no title)" } else { track.title() };
+                    let title = super::track_title(track.title());
                     ui.label(RichText::new(title).font(font(22.0, bold())));
                     ui.label(RichText::new(if track.artist_display().is_empty() { "(no artists)" } else { track.artist_display() }).color(P.muted));
                     let playing = playing_track(player) == Some(id) && !player.paused;

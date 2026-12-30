@@ -169,10 +169,11 @@ pub fn file_line(ui: &mut egui::Ui, shell: &mut Shell, extra: &Extra, f: &ExtraF
         // A folder's file: where it is in it, fainter.
         match f.name.rsplit_once('/') {
             Some((folder, file)) => {
-                let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 0.0);
-                ui.label(RichText::new(format!("{folder}/")).font(font(13.5, medium())).color(P.faint));
-                ui.label(RichText::new(file).font(font(13.5, medium())));
-                ui.spacing_mut().item_spacing.x = gap;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(RichText::new(format!("{folder}/")).font(font(13.5, medium())).color(P.faint));
+                    ui.label(RichText::new(file).font(font(13.5, medium())));
+                });
             }
             None => {
                 ui.label(RichText::new(&f.name).font(font(13.5, medium())));

@@ -558,7 +558,7 @@ impl Palette {
                     Some(album) if album.kind() != "single" => format!("{} · {}", track.artist_display(), album.title()),
                     _ => track.artist_display().to_string(),
                 };
-                (track.title().to_string(), Some(sub), "Track".into())
+                (super::track_title(track.title()).to_string(), Some(sub), "Track".into())
             }
             _ => return,
         };

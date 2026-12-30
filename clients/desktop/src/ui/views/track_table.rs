@@ -667,9 +667,10 @@ impl TrackTable {
                                         let pop = if starred { 1.0 + (on * std::f32::consts::PI).sin() * 0.45 } else { on };
                                         widgets::draw_star(ui.painter(), egui::pos2(rect.left() + 7.0 * on, rect.center().y), 5.5 * pop, P.accent.gamma_multiply(on));
                                     }
+                                    let title = super::track_title(t.title());
                                     let clicked = match &t.original_filename() {
-                                        Some(name) => widgets::og_link(ui, t.title(), font(13.5, medium()), name),
-                                        None => widgets::link(ui, t.title(), font(13.5, medium()), color),
+                                        Some(name) => widgets::og_link(ui, title, font(13.5, medium()), name),
+                                        None => widgets::link(ui, title, font(13.5, medium()), color),
                                     };
                                     if clicked {
                                         shell.act(Action::Go(crate::ui::Page::Track(t.id())));

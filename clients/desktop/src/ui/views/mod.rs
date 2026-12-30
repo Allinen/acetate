@@ -279,6 +279,10 @@ fn page_key(page: Page) -> String {
     format!("{page:?}")
 }
 
+fn track_title(title: &str) -> &str {
+    if title.trim().is_empty() { "(no title)" } else { title }
+}
+
 /// A page that needs the server, while it's away.
 pub fn offline(ui: &mut egui::Ui, what: &str) {
     ui.add_space(24.0);

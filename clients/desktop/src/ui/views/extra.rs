@@ -350,7 +350,7 @@ impl ExtraPage {
         };
 
         egui::ScrollArea::vertical().id_salt(("extra-page", id)).auto_shrink([false, false]).show(ui, |ui| {
-            let shown = extra.files.iter().filter(|f| !f.hidden).count();
+            let shown = shown_files.len();
             let images = crate::ui::edit::extras::images([&extra]);
 
             if let Some(lost) = &extra.lost {
@@ -561,7 +561,12 @@ impl ExtraPage {
                 ui.add_space(8.0);
             }
             // A YouTube video kept as an extra can be a track, from what YouTube says of it.
-            if can && extra.from_track.is_none() && !extra.hidden && shown == 1 {
+            if can
+                && extra.from_track.is_none()
+                && !extra.hidden
+                && shown == 1
+                && (lost_songs::first_audio(&extra).is_some() || lost_songs::first_video(&extra).is_some())
+            {
                 self.make_track(ui, shell, id, &extra.name);
             }
             // What it belongs to (standard extras show it here; lost songs show it in the hero).
