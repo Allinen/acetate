@@ -506,6 +506,38 @@ pub fn slash_keycap(painter: &egui::Painter, rect: egui::Rect) {
     painter.text(cap.center(), egui::Align2::CENTER_CENTER, "/", super::theme::font(11.0, super::theme::medium()), P.faint);
 }
 
+/// A primary submit or confirmation button filled with the accent color when enabled.
+pub fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    let font = super::theme::font(13.5, super::theme::semibold());
+    if !enabled {
+        return ui.add_enabled(false, egui::Button::new(egui::RichText::new(text).font(font)));
+    }
+    ui.scope(|ui| {
+        let hover_fill = if P.light {
+            lerp(P.accent, Color32::BLACK, 0.1)
+        } else {
+            lerp(P.accent, Color32::WHITE, 0.12)
+        };
+        let active_fill = if P.light {
+            lerp(P.accent, Color32::BLACK, 0.18)
+        } else {
+            lerp(P.accent, Color32::BLACK, 0.1)
+        };
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = P.accent;
+        w.inactive.bg_stroke = Stroke::new(1.0, P.accent);
+        w.inactive.fg_stroke.color = P.bg;
+        w.hovered.weak_bg_fill = hover_fill;
+        w.hovered.bg_stroke = Stroke::new(1.0, hover_fill);
+        w.hovered.fg_stroke.color = P.bg;
+        w.active.weak_bg_fill = active_fill;
+        w.active.bg_stroke = Stroke::new(1.0, active_fill);
+        w.active.fg_stroke.color = P.bg;
+        ui.add(egui::Button::new(egui::RichText::new(text).font(font).color(P.bg)))
+    })
+    .inner
+}
+
 /// A small pill button with text; `active` fills it with the accent's soft color (fading
 /// between the two).
 pub fn chip(ui: &mut egui::Ui, text: &str, active: bool) -> bool {

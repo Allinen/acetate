@@ -50,6 +50,7 @@ impl Login {
         ui.painter().rect_filled(card, 16, P.surface);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(28.0)));
         let ui = &mut child;
+        crate::ui::theme::on_surface(ui);
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 widgets::logo(ui, &shell.logo, 30.0);

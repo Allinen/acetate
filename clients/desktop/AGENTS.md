@@ -10,8 +10,8 @@ Before adding a new widget, modal, text input, async loader, selection state, tr
 
 | Need | Use |
 | --- | --- |
-| Colors, fonts, symbols | `theme::PALETTE` (`P`), `theme::font`/`medium`/`semibold`/`bold` in `src/ui/theme.rs` (no hardcoded hex colors; use `×`, not `✕` — checked by `the_symbols_used_exist_in_the_fonts`) |
-| Icons, buttons, chips, links, menus, ratings, list navigation | `Icon`, `icon_button`, `toggle_button`, `chip`, `chip_morph`, `link`, `item_menu`, `star_button`, `rating`, `move_selection`, `clock`, `length` in `src/ui/widgets.rs` |
+| Colors, fonts, symbols | `theme::PALETTE` (`P`), `theme::on_surface`, `theme::font`/`medium`/`semibold`/`bold` in `src/ui/theme.rs` (no hardcoded hex colors; call `theme::on_surface(ui)` inside `P.surface` cards/modals; use `×`, not `✕` — checked by `the_symbols_used_exist_in_the_fonts`) |
+| Icons, buttons, chips, links, menus, ratings, list navigation | `Icon`, `icon_button`, `toggle_button`, `primary_button`, `chip`, `chip_morph`, `link`, `item_menu`, `star_button`, `rating`, `move_selection`, `clock`, `length` in `src/ui/widgets.rs` |
 | Page heading & list filters | `views::heading`, `views::filter`, `views::filter_with_pins`, `views::filter_field`, `views::artist_links` in `src/ui/views/mod.rs` |
 | Centered dimmed modal | `modal::show(ctx, id, title, size, add)` in `src/ui/modal.rs` (uses `Order::Middle` veil + `Order::Foreground` panel so dropdowns open in front; set `shell.modal_open = true`) |
 | Search / filter / commandline key handling | `field::keeps_esc` + `field::keys(ctx, id, text, rules)` in `src/ui/field.rs` (don't use bare `TextEdit::singleline` for navigable fields) |

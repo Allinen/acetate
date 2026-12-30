@@ -342,6 +342,7 @@ impl CoverList {
             if let Some(c) = covers.iter().find(|c| c.id == cover_id) {
                 ui.add_space(6.0);
                 egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    crate::ui::theme::on_surface(ui);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Cover sources").font(font(13.5, semibold())));
                         if ui.small_button("Close").clicked() {
@@ -366,7 +367,8 @@ impl CoverList {
                 shell.form_dirty = true;
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(can, egui::Button::new(format!("Save the covers ({changes} change{})", if changes == 1 { "" } else { "s" }))).clicked() {
+                    let save_label = format!("Save the covers ({changes} change{})", if changes == 1 { "" } else { "s" });
+                    if crate::ui::widgets::primary_button(ui, &save_label, can).clicked() {
                         self.save(shell, owner);
                     }
                     if ui.add_enabled(!self.busy, egui::Button::new("Discard")).clicked() {
@@ -406,6 +408,7 @@ impl CoverList {
             }
         };
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             ui.horizontal(|ui| {
                 let title = name.map(|n| format!("Copy one of “{n}”'s covers")).unwrap_or_else(|| "Loading its covers…".into());
                 ui.label(RichText::new(title).font(font(13.5, semibold())));

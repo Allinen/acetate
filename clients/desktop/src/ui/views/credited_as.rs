@@ -261,7 +261,7 @@ impl CreditedAs {
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                go = ui.add_enabled(can_go, egui::Button::new("Credit it so  (Ctrl+Enter)")).clicked();
+                go = widgets::primary_button(ui, "Credit it so  (Ctrl+Enter)", can_go).clicked();
                 cancel = ui.button("Close").clicked();
                 if self.sending {
                     ui.label(RichText::new("Working…").color(P.muted));

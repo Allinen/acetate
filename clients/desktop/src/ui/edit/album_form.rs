@@ -212,7 +212,7 @@ impl AlbumForm {
         let dirty = self.dirty();
         ui.horizontal(|ui| {
             let saving = self.saving();
-            if ui.add_enabled(dirty && !saving, egui::Button::new("Save  (Ctrl+Enter)")).clicked() {
+            if crate::ui::widgets::primary_button(ui, "Save  (Ctrl+Enter)", dirty && !saving).clicked() {
                 self.save(shell);
             }
             if ui.add_enabled(dirty && !saving, egui::Button::new("Discard")).clicked() {

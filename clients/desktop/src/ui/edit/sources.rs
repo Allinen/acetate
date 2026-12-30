@@ -191,6 +191,7 @@ impl SourcesEditor {
         let mut save = false;
         let mut cancel = false;
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             if form.correcting.is_none() {
                 let pasted = ui
                     .add(egui::TextEdit::singleline(&mut form.link).hint_text("Paste a link (SoundCloud, YouTube, NetEase, or any other)").desired_width(f32::INFINITY))
@@ -225,7 +226,8 @@ impl SourcesEditor {
             let Some(shape) = shapes.iter().find(|s| s.platform == form.platform) else { return };
             form.fields(ui, shape);
             ui.horizontal(|ui| {
-                save = ui.button(if form.correcting.is_some() { "Save the correction" } else { "Add it" }).clicked();
+                let label = if form.correcting.is_some() { "Save the correction" } else { "Add it" };
+                save = crate::ui::widgets::primary_button(ui, label, true).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
         });

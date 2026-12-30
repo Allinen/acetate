@@ -77,6 +77,8 @@ pub struct CompareLocal {
     info: Option<LocalInfo>,
     probe_error: Option<String>,
     warmed: bool,
+    /// Both files are warmed ahead for instant A/B switching; cleared on drop.
+    kept_by: Option<(Arc<crate::playback::Controller>, tokio::runtime::Handle)>,
     /// Optional origin label (defaults to "local" when empty) or raw source JSON.
     origin: String,
     /// Optional replacement reason (e.g. "flac upgrade").
@@ -85,6 +87,14 @@ pub struct CompareLocal {
     upload_error: Option<String>,
     /// Answer from "Choose another file…".
     picked: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl Drop for CompareLocal {
+    fn drop(&mut self) {
+        if let Some((controller, runtime)) = self.kept_by.take() {
+            runtime.spawn(async move { controller.prepare(Vec::new()).await });
+        }
+    }
 }
 
 impl CompareLocal {
@@ -97,6 +107,7 @@ impl CompareLocal {
             info: None,
             probe_error: None,
             warmed: false,
+            kept_by: None,
             origin: "local".to_string(),
             reason: String::new(),
             uploading: Task::default(),
@@ -230,6 +241,7 @@ impl CompareLocal {
                     local_path: self.path.clone(),
                     at: self.middle(catalog),
                 });
+                self.kept_by = Some((shell.controller.clone(), shell.runtime.handle().clone()));
             }
         }
 
@@ -256,151 +268,156 @@ impl CompareLocal {
         let mut do_close = false;
 
         let title = format!("Compare with local file — {}", detail.title);
-        let closed = modal::show(ctx, "compare-local", &title, Vec2::new(780.0, 500.0), |ui| {
-            ui.label(RichText::new("Listen side by side without uploading. Space plays the current file, Shift+Space plays the local file (switching keeps the same moment).").color(P.muted).small());
-            ui.add_space(10.0);
+        let closed = modal::show(ctx, "compare-local", &title, Vec2::new(780.0, 520.0), |ui| {
+            let footer_h = 44.0;
+            egui::ScrollArea::vertical()
+                .id_salt("compare-local-body")
+                .max_height((ui.available_height() - footer_h).max(120.0))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.label(RichText::new("Listen side by side without uploading. Space plays the current file, Shift+Space plays the local file (switching keeps the same moment).").color(P.muted).small());
+                    ui.add_space(10.0);
 
-            if identical {
-                egui::Frame::NONE
-                    .fill(P.accent_soft)
-                    .corner_radius(8)
-                    .inner_margin(egui::Margin::symmetric(12, 8))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Identical file — the SHA-256 matches the file already on the server.").font(font(13.0, semibold())).color(P.accent));
-                    });
-                ui.add_space(8.0);
-            }
+                    if identical {
+                        egui::Frame::NONE
+                            .fill(P.accent_soft)
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("Identical file — the SHA-256 matches the file already on the server.").font(font(13.0, semibold())).color(P.accent));
+                            });
+                        ui.add_space(8.0);
+                    }
 
-            // Side-by-side comparison cards
-            let col_w = ((ui.available_width() - 16.0) / 2.0).max(200.0);
-            ui.horizontal_top(|ui| {
-                // Current (server) file
-                card(ui, col_w, server_active, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Current file").font(font(14.0, bold())));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label = if server_on { "Pause  (Space)" } else { "Play  (Space)" };
-                            if ui.button(label).clicked() {
-                                play_req = Some(false);
+                    // Side-by-side comparison cards
+                    let gap = 12.0;
+                    let col_w = ((ui.available_width() - gap) / 2.0).floor().max(180.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        // Current (server) file
+                        card(ui, col_w, server_active, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Current file").font(font(14.0, bold())));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let label = if server_on { "Pause  (Space)" } else { "Play  (Space)" };
+                                    if ui.button(label).clicked() {
+                                        play_req = Some(false);
+                                    }
+                                });
+                            });
+                            ui.add(egui::Label::new(RichText::new(&detail.file.uploaded_filename).color(P.muted).small()).truncate())
+                                .on_hover_text(&detail.file.uploaded_filename);
+                            ui.add_space(8.0);
+                            let f = &detail.file;
+                            specs_grid(
+                                ui,
+                                "compare-server-specs",
+                                f.codec.as_deref(),
+                                f.sample_rate.map(|r| r as u32),
+                                f.bit_depth.map(|d| d as u32),
+                                f.bitrate.map(|b| b as u32),
+                                f.channels.map(|c| c as usize),
+                                server_dur,
+                                f.size_bytes.max(0) as u64,
+                                Some(f.sha256.as_str()),
+                            );
+                        });
+
+                        // Local file
+                        card(ui, col_w, local_active, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Local file").font(font(14.0, bold())));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let label = if local_on { "Pause  (Shift+Space)" } else { "Play  (Shift+Space)" };
+                                    if ui.add_enabled(self.info.is_some(), egui::Button::new(label)).clicked() {
+                                        play_req = Some(true);
+                                    }
+                                });
+                            });
+                            let shown_name = self.info.as_ref().map(|i| i.filename.clone()).unwrap_or_else(|| {
+                                self.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| self.path.display().to_string())
+                            });
+                            ui.add(egui::Label::new(RichText::new(shown_name).color(P.muted).small()).truncate())
+                                .on_hover_text(self.path.display().to_string());
+                            ui.add_space(8.0);
+                            if let Some(info) = &self.info {
+                                specs_grid(
+                                    ui,
+                                    "compare-local-specs",
+                                    info.codec.as_deref(),
+                                    info.sample_rate,
+                                    info.bit_depth,
+                                    info.bitrate_kbps,
+                                    info.channels,
+                                    info.duration,
+                                    info.size_bytes,
+                                    Some(info.sha256.as_str()),
+                                );
+                            } else if let Some(err) = &self.probe_error {
+                                ui.label(RichText::new(err).color(P.danger).small());
+                            } else {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(RichText::new("Reading file info and SHA-256…").color(P.muted).small());
+                                });
                             }
                         });
                     });
-                    ui.label(RichText::new(&detail.file.uploaded_filename).color(P.muted).small());
-                    ui.add_space(8.0);
-                    let f = &detail.file;
-                    specs_grid(
-                        ui,
-                        "compare-server-specs",
-                        f.codec.as_deref(),
-                        f.sample_rate.map(|r| r as u32),
-                        f.bit_depth.map(|d| d as u32),
-                        f.bitrate.map(|b| b as u32),
-                        f.channels.map(|c| c as usize),
-                        server_dur,
-                        f.size_bytes.max(0) as u64,
-                        Some(f.sha256.as_str()),
-                    );
-                });
 
-                ui.add_space(16.0);
-
-                // Local file
-                card(ui, col_w, local_active, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Local file").font(font(14.0, bold())));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label = if local_on { "Pause  (Shift+Space)" } else { "Play  (Shift+Space)" };
-                            if ui.add_enabled(self.info.is_some(), egui::Button::new(label)).clicked() {
-                                play_req = Some(true);
-                            }
-                        });
-                    });
-                    let shown_name = self.info.as_ref().map(|i| i.filename.clone()).unwrap_or_else(|| {
-                        self.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| self.path.display().to_string())
-                    });
-                    ui.label(RichText::new(shown_name).color(P.muted).small())
-                        .on_hover_text(self.path.display().to_string());
-                    ui.add_space(8.0);
-                    if let Some(info) = &self.info {
-                        specs_grid(
-                            ui,
-                            "compare-local-specs",
-                            info.codec.as_deref(),
-                            info.sample_rate,
-                            info.bit_depth,
-                            info.bitrate_kbps,
-                            info.channels,
-                            info.duration,
-                            info.size_bytes,
-                            Some(info.sha256.as_str()),
-                        );
-                    } else if let Some(err) = &self.probe_error {
-                        ui.label(RichText::new(err).color(P.danger).small());
-                    } else {
+                    if server_active || local_active {
+                        ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(RichText::new("Reading file info and SHA-256…").color(P.muted).small());
+                            let which = if local_active { "Local file" } else { "Current file" };
+                            let state = if player.paused { "paused" } else { "playing" };
+                            ui.label(RichText::new(format!("{which} {state} · {}", widgets::clock(player.position_now()))).color(P.accent).font(font(13.0, medium())));
                         });
                     }
-                });
-            });
 
-            if server_active || local_active {
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let which = if local_active { "Local file" } else { "Current file" };
-                    let state = if player.paused { "paused" } else { "playing" };
-                    ui.label(RichText::new(format!("{which} {state} · {}", widgets::clock(player.position_now()))).color(P.accent).font(font(13.0, medium())));
-                });
-            }
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(10.0);
 
-            ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(10.0);
-
-            // Origin & reason fields for replacing
-            egui::Grid::new("compare-local-form").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
-                ui.label(RichText::new("Origin").color(P.muted));
-                ui.add_sized([280.0, 24.0], egui::TextEdit::singleline(&mut self.origin).hint_text("local (or source JSON)"));
-                ui.end_row();
-                ui.label(RichText::new("Reason").color(P.muted));
-                ui.add_sized([280.0, 24.0], egui::TextEdit::singleline(&mut self.reason).hint_text("e.g. better master, flac upgrade"));
-                ui.end_row();
-            });
-
-            if let Some(err) = &self.upload_error {
-                ui.add_space(6.0);
-                ui.label(RichText::new(err).color(P.danger).small());
-            }
-
-            if !can_replace {
-                ui.add_space(6.0);
-                ui.label(RichText::new("Replacing a track's file needs the replace_file permission.").color(P.muted).small());
-            }
-
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.horizontal(|ui| {
-                    let replace_enabled = can_replace && self.info.is_some() && !identical && !uploading;
-                    let replace_label = if uploading { "Uploading…" } else { "Replace current file" };
-                    let button = egui::Button::new(RichText::new(replace_label).font(font(13.5, semibold())));
-                    if ui
-                        .add_enabled(replace_enabled, button)
-                        .on_hover_text("Upload the local file and make it this track's file. The old file is kept.")
-                        .clicked()
-                    {
-                        do_replace = true;
-                    }
-                    if uploading {
-                        ui.spinner();
-                    }
-                    if ui.add_enabled(!uploading, egui::Button::new("Choose another file…")).clicked() {
-                        do_pick = true;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(!uploading, egui::Button::new("Close")).clicked() {
-                            do_close = true;
-                        }
+                    // Origin & reason fields for replacing
+                    egui::Grid::new("compare-local-form").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                        ui.label(RichText::new("Origin").color(P.muted));
+                        ui.add_sized([280.0, 24.0], egui::TextEdit::singleline(&mut self.origin).hint_text("local (or source JSON)"));
+                        ui.end_row();
+                        ui.label(RichText::new("Reason").color(P.muted));
+                        ui.add_sized([280.0, 24.0], egui::TextEdit::singleline(&mut self.reason).hint_text("e.g. better master, flac upgrade"));
+                        ui.end_row();
                     });
+
+                    if let Some(err) = &self.upload_error {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err).color(P.danger).small());
+                    }
+
+                    if !can_replace {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Replacing a track's file needs the replace_file permission.").color(P.muted).small());
+                    }
+                });
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let replace_enabled = can_replace && self.info.is_some() && !identical && !uploading;
+                let replace_label = if uploading { "Uploading…" } else { "Replace current file" };
+                if widgets::primary_button(ui, replace_label, replace_enabled)
+                    .on_hover_text("Upload the local file and make it this track's file. The old file is kept.")
+                    .clicked()
+                {
+                    do_replace = true;
+                }
+                if uploading {
+                    ui.spinner();
+                }
+                if ui.add_enabled(!uploading, egui::Button::new("Choose another file…")).clicked() {
+                    do_pick = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_enabled(!uploading, egui::Button::new("Close")).clicked() {
+                        do_close = true;
+                    }
                 });
             });
         });
@@ -429,8 +446,12 @@ fn card(ui: &mut egui::Ui, width: f32, active: bool, add: impl FnOnce(&mut egui:
         .stroke(egui::Stroke::new(if active { 1.5 } else { 1.0 }, stroke))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            ui.set_width((width - 24.0).max(160.0));
-            add(ui);
+            let inner_w = (width - 24.0).max(140.0);
+            ui.vertical(|ui| {
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
+                add(ui);
+            });
         });
 }
 

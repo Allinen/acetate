@@ -62,6 +62,7 @@ pub fn show(ctx: &egui::Context, id: &str, title: &str, size: Vec2, add: impl Fn
             .shadow(Shadow { offset: [0, 16], blur: 48, spread: 0, color: Color32::from_black_alpha(170) })
             .inner_margin(egui::Margin::same(16));
         frame.show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             let inner = size - Vec2::splat(32.0);
             ui.set_width(inner.x);
             ui.set_height(inner.y);

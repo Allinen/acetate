@@ -403,7 +403,7 @@ impl Calibrator {
         let mut done = false;
         let mut cancelled = false;
 
-        let closed = crate::ui::modal::show(&ctx, "lyrics-calibrate", "Calibrate lyrics timing", egui::Vec2::new(560.0, 420.0), |ui| {
+        let closed = crate::ui::modal::show(&ctx, "lyrics-calibrate", "Calibrate lyrics timing", egui::Vec2::new(560.0, 480.0), |ui| {
             let active_ms = if bluetooth { &mut bluetooth_ms } else { &mut other_ms };
 
             // Keys (consumed before widgets so Space/Enter don't also click a focused button).
@@ -431,115 +431,122 @@ impl Calibrator {
                 }
             }
 
+            let footer_h = 44.0;
             let mut switched_to = None;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Calibrating").color(P.muted));
-                if widgets::chip(ui, "Other", !bluetooth) && bluetooth {
-                    switched_to = Some(false);
-                }
-                if widgets::chip(ui, "Bluetooth", bluetooth) && !bluetooth {
-                    switched_to = Some(true);
-                }
-                if player.muted {
-                    ui.label(RichText::new("· Muted").color(P.danger));
-                    if ui.small_button("Unmute").clicked() {
-                        shell.act(Action::ToggleMute);
-                    }
-                } else if player.volume <= 0.01 {
-                    ui.label(RichText::new("· Volume is 0 — turn it up to hear the beats").color(P.danger));
-                }
-            });
-            if let Some(to) = switched_to {
-                bluetooth = to;
-                self.taps.clear();
-            }
-            let active_ms = if bluetooth { &mut bluetooth_ms } else { &mut other_ms };
-
-            ui.add_space(6.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new("Listen to the four beats (tick · tick · tick · ding) and press Space on the 4th beat, without looking at the screen.")
-                        .color(P.muted),
-                )
-                .wrap(),
-            );
-            ui.add_space(10.0);
-
-            egui::Frame::NONE
-                .fill(P.bg)
-                .corner_radius(10)
-                .stroke(egui::Stroke::new(1.0, P.line))
-                .inner_margin(egui::Margin::same(16))
+            egui::ScrollArea::vertical()
+                .id_salt("lyrics-calibrate-body")
+                .max_height((ui.available_height() - footer_h).max(120.0))
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.vertical_centered(|ui| {
-                        ui.label(RichText::new(format!("{} ms", *active_ms)).font(font(34.0, bold())).color(P.accent));
-                        let values: Vec<i64> = self.taps.iter().map(|(_, d)| *d).collect();
-                        let detail = match (position, values.len()) {
-                            (None, _) => "Starting the beat…".to_string(),
-                            (_, 0) => "Waiting for taps on the 4th beat…".to_string(),
-                            (_, 1) => format!("1 tap ({} ms) — tap a few more times to steady it", values[0].max(0)),
-                            (_, n) => {
-                                let last = values.last().copied().unwrap_or(0).max(0);
-                                let spread = calibrate::spread_ms(&values).unwrap_or(0);
-                                format!("from {n} taps · last {last} ms · ±{spread} ms")
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Calibrating").color(P.muted));
+                        if widgets::chip(ui, "Other", !bluetooth) && bluetooth {
+                            switched_to = Some(false);
+                        }
+                        if widgets::chip(ui, "Bluetooth", bluetooth) && !bluetooth {
+                            switched_to = Some(true);
+                        }
+                        if player.muted {
+                            ui.label(RichText::new("· Muted").color(P.danger));
+                            if ui.small_button("Unmute").clicked() {
+                                shell.act(Action::ToggleMute);
                             }
-                        };
-                        ui.label(RichText::new(detail).font(font(12.5, medium())).color(P.faint));
+                        } else if player.volume <= 0.01 {
+                            ui.label(RichText::new("· Volume is 0 — turn it up to hear the beats").color(P.danger));
+                        }
                     });
-                    ui.add_space(12.0);
-                    let flash = self
-                        .last_tap_at
-                        .map(|at| (1.0 - at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0))
-                        .unwrap_or(0.0);
-                    let fill = widgets::lerp(P.surface_hi, P.accent_soft, flash);
-                    let stroke = egui::Stroke::new(1.0, widgets::lerp(P.line, P.accent, flash));
-                    let button = egui::Button::new(RichText::new("Tap on the 4th beat  (Space / Enter)").font(font(14.5, semibold())).color(P.text))
-                        .fill(fill)
-                        .stroke(stroke)
-                        .corner_radius(8);
-                    if ui.add_sized([ui.available_width(), 46.0], button).clicked() {
-                        self.record_tap(position, active_ms);
-                    }
-                });
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Fine-tune").color(P.muted));
-                delay_controls(ui, [200.0, 20.0], active_ms);
-                ui.label(RichText::new("← / →  ±1 ms  (Shift: ±10 ms)").color(P.faint).small());
-            });
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.preview_flash, "Show beat flash to check by eye  (v)");
-                if self.preview_flash {
-                    ui.add_space(12.0);
-                    let heard = position.map(|p| p.as_millis() as i64 - *active_ms as i64).and_then(calibrate::active_beat);
-                    for i in 0..4 {
-                        let lit = heard.filter(|(b, _)| *b == i).map_or(0.0, |(_, k)| k);
-                        let radius = if i == 3 { 8.5 } else { 6.5 };
-                        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
-                        let target = if i == 3 { P.accent } else { P.text };
-                        let fill = widgets::lerp(P.surface_hi, target, lit);
-                        ui.painter().circle_filled(rect.center(), radius, fill);
-                    }
-                }
-            });
-
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("Done").clicked() {
-                        done = true;
-                    }
-                    if ui.add_enabled(!self.taps.is_empty(), egui::Button::new("Reset taps  (r)")).clicked() {
+                    if let Some(to) = switched_to {
+                        bluetooth = to;
                         self.taps.clear();
-                        *active_ms = if bluetooth { self.was.1 } else { self.was.2 };
                     }
-                    if ui.button("Cancel").clicked() {
-                        cancelled = true;
-                    }
+                    let active_ms = if bluetooth { &mut bluetooth_ms } else { &mut other_ms };
+
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Listen to the four beats (tick · tick · tick · ding) and press Space on the 4th beat, without looking at the screen.")
+                                .color(P.muted),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(10.0);
+
+                    egui::Frame::NONE
+                        .fill(P.bg)
+                        .corner_radius(10)
+                        .stroke(egui::Stroke::new(1.0, P.line))
+                        .inner_margin(egui::Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.vertical_centered(|ui| {
+                                ui.label(RichText::new(format!("{} ms", *active_ms)).font(font(34.0, bold())).color(P.accent));
+                                let values: Vec<i64> = self.taps.iter().map(|(_, d)| *d).collect();
+                                let detail = match (position, values.len()) {
+                                    (None, _) => "Starting the beat…".to_string(),
+                                    (_, 0) => "Waiting for taps on the 4th beat…".to_string(),
+                                    (_, 1) => format!("1 tap ({} ms) — tap a few more times to steady it", values[0].max(0)),
+                                    (_, n) => {
+                                        let last = values.last().copied().unwrap_or(0).max(0);
+                                        let spread = calibrate::spread_ms(&values).unwrap_or(0);
+                                        format!("from {n} taps · last {last} ms · ±{spread} ms")
+                                    }
+                                };
+                                ui.label(RichText::new(detail).font(font(12.5, medium())).color(P.faint));
+                            });
+                            ui.add_space(12.0);
+                            let flash = self
+                                .last_tap_at
+                                .map(|at| (1.0 - at.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0))
+                                .unwrap_or(0.0);
+                            let fill = widgets::lerp(P.surface_hi, P.accent_soft, flash);
+                            let stroke = egui::Stroke::new(1.0, widgets::lerp(P.line, P.accent, flash));
+                            let button = egui::Button::new(RichText::new("Tap on the 4th beat  (Space / Enter)").font(font(14.5, semibold())).color(P.text))
+                                .fill(fill)
+                                .stroke(stroke)
+                                .corner_radius(8);
+                            if ui.add_sized([ui.available_width(), 46.0], button).clicked() {
+                                self.record_tap(position, active_ms);
+                            }
+                        });
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Fine-tune").color(P.muted));
+                        delay_controls(ui, [180.0, 20.0], active_ms);
+                        ui.label(RichText::new("← / →  ±1 ms  (Shift: ±10 ms)").color(P.faint).small());
+                    });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.preview_flash, "Show beat flash to check by eye  (v)");
+                        if self.preview_flash {
+                            ui.add_space(12.0);
+                            let heard = position.map(|p| p.as_millis() as i64 - *active_ms as i64).and_then(calibrate::active_beat);
+                            for i in 0..4 {
+                                let lit = heard.filter(|(b, _)| *b == i).map_or(0.0, |(_, k)| k);
+                                let radius = if i == 3 { 8.5 } else { 6.5 };
+                                let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
+                                let target = if i == 3 { P.accent } else { P.text };
+                                let fill = widgets::lerp(P.surface_hi, target, lit);
+                                ui.painter().circle_filled(rect.center(), radius, fill);
+                            }
+                        }
+                    });
                 });
+
+            let active_ms = if bluetooth { &mut bluetooth_ms } else { &mut other_ms };
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if widgets::primary_button(ui, "Done", true).clicked() {
+                    done = true;
+                }
+                if ui.add_enabled(!self.taps.is_empty(), egui::Button::new("Reset taps  (r)")).clicked() {
+                    self.taps.clear();
+                    *active_ms = if bluetooth { self.was.1 } else { self.was.2 };
+                }
+                if ui.button("Cancel").clicked() {
+                    cancelled = true;
+                }
             });
         });
 
@@ -569,8 +576,13 @@ fn choice<T: PartialEq + Copy>(ui: &mut egui::Ui, id: &str, value: &mut T, optio
 /// into.
 fn delay_controls(ui: &mut egui::Ui, slider_size: [f32; 2], ms: &mut u32) -> egui::Response {
     let mut slider_ms = *ms;
-    let slider = egui::Slider::new(&mut slider_ms, 0..=MAX_DELAY_MS).smart_aim(false).show_value(false);
-    let slider_resp = ui.add_sized(slider_size, slider);
+    let slider_resp = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = slider_size[0];
+            let slider = egui::Slider::new(&mut slider_ms, 0..=MAX_DELAY_MS).smart_aim(false).show_value(false);
+            ui.add_sized(slider_size, slider)
+        })
+        .inner;
     if slider_resp.double_clicked() {
         *ms = 0;
     } else if slider_resp.changed() {

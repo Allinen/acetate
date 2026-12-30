@@ -620,6 +620,7 @@ pub fn marks(ui: &mut egui::Ui, shell: &mut Shell, kind: Kind, id: Uuid) {
 /// it (no scrolling of its own, which would catch the page's).
 pub fn panel(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+        crate::ui::theme::on_surface(ui);
         ui.set_width(ui.available_width());
         ui.push_id(id, add);
     });
@@ -628,6 +629,7 @@ pub fn panel(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// A panel for details on a page that doesn't scroll as a whole: framed, scrolling if long.
 pub fn details_panel(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+        crate::ui::theme::on_surface(ui);
         ui.set_width(ui.available_width());
         egui::ScrollArea::vertical().id_salt(id).max_height(300.0).show(ui, add);
     });

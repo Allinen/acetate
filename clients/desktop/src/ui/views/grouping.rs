@@ -382,7 +382,7 @@ impl GroupingPage {
             });
             ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional: kept with the change)").desired_width(420.0));
             ui.horizontal(|ui| {
-                if ui.add_enabled(dirty && !self.saving, egui::Button::new("Save")).clicked() {
+                if widgets::primary_button(ui, "Save", dirty && !self.saving).clicked() {
                     self.saving = true;
                     self.result = None;
                     let body = json!({ "kind": typed.kind.trim(), "name": typed.name.trim(), "description": typed.description.trim(), "reason": self.reason.trim() });

@@ -180,7 +180,7 @@ impl ToCollective {
             ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional: kept with every change)").desired_width(460.0));
             ui.horizontal(|ui| {
                 let text = if self.into.is_some() { "Merge it into the collective" } else { "Turn it into a collective" };
-                go = ui.add_enabled(!self.sending && matches!(self.loaded, Some(Ok(_))), egui::Button::new(text)).clicked();
+                go = widgets::primary_button(ui, text, !self.sending && matches!(self.loaded, Some(Ok(_)))).clicked();
                 cancel = ui.button("Cancel").clicked();
                 if self.sending {
                     ui.label(RichText::new("Working…").color(P.muted));

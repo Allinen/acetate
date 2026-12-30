@@ -98,7 +98,8 @@ impl MarkOg {
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional: kept with every change)").desired_width(360.0));
                 let count = answer.as_ref().map(|a| a.tracks.len()).unwrap_or(0);
-                go = ui.add_enabled(!self.sending && count > 0, egui::Button::new(format!("Mark {} as original files", thousands(count)))).clicked();
+                let label = format!("Mark {} as original files", thousands(count));
+                go = widgets::primary_button(ui, &label, !self.sending && count > 0).clicked();
                 cancel = ui.button("Close").clicked();
                 if self.sending {
                     ui.label(RichText::new("Working…").color(P.muted));

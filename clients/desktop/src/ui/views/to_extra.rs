@@ -210,7 +210,7 @@ impl ToExtra {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ready = matches!(self.loaded, Some(Ok(_))) && !self.sending && !self.name.trim().is_empty();
-                go = ui.add_enabled(ready, egui::Button::new("Turn it into an extra")).clicked();
+                go = widgets::primary_button(ui, "Turn it into an extra", ready).clicked();
                 cancel = ui.button("Cancel").clicked();
                 if self.sending {
                     ui.label(RichText::new("Working…").color(P.muted));

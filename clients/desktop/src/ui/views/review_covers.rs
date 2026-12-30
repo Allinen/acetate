@@ -1450,10 +1450,7 @@ impl DuplicateCovers {
                 } else {
                     format!("Merge {} pair(s)", crate::ui::thousands(count))
                 };
-                if ui
-                    .add_enabled(!self.busy && count > 0 && shell.account.can("edit_metadata"), egui::Button::new(btn))
-                    .clicked()
-                {
+                if widgets::primary_button(ui, &btn, !self.busy && count > 0 && shell.account.can("edit_metadata")).clicked() {
                     start_merge = true;
                 }
                 if ui.add_enabled(!self.busy, egui::Button::new("Cancel")).clicked() {

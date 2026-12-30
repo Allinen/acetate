@@ -368,6 +368,7 @@ impl PlaylistPage {
             let mut cancel = false;
             let mut clear = false;
             egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                crate::ui::theme::on_surface(ui);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Default sort").font(font(13.0, medium())).color(P.muted));
                     let resp = ui.add(
@@ -413,6 +414,7 @@ impl PlaylistPage {
             let mut save_rules = None;
             let mut cancel_rules = false;
             egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                crate::ui::theme::on_surface(ui);
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(

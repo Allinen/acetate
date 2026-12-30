@@ -286,7 +286,7 @@ impl ShareDialog {
             ui.add_space(6.0);
             widget::would_do(ui, &units, "Enter on an empty line makes the link.");
             ui.add_space(12.0);
-            if ui.button(RichText::new("Make the link").font(font(14.0, medium()))).on_hover_text("Ctrl+Enter").clicked() {
+            if widgets::primary_button(ui, "Make the link", true).on_hover_text("Ctrl+Enter").clicked() {
                 make = true;
             }
         });

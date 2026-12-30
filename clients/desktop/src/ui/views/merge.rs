@@ -325,6 +325,7 @@ impl MergeView {
                         .inner_margin(egui::Margin::same(8));
                     let response = frame
                         .show(ui, |ui| {
+                            crate::ui::theme::on_surface(ui);
                             ui.set_width(width);
                             if n == COVERS {
                                 let cover = detail.covers.first().and_then(|c| c.cover());

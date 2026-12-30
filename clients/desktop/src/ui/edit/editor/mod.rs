@@ -1840,10 +1840,11 @@ impl TrackEditor {
         };
         let (mut stage, mut cancel) = (false, false);
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             ui.label(RichText::new(format!("Correcting source #{} ({}): a new snapshot of it when applied, the old ones kept.", n + 1, form.platform)).color(P.muted));
             form.fields(ui, shape);
             ui.horizontal(|ui| {
-                stage = ui.button("Stage the correction").clicked();
+                stage = crate::ui::widgets::primary_button(ui, "Stage the correction", true).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
         });
@@ -2026,77 +2027,84 @@ impl TrackEditor {
         let mut clicked = None;
         // An ambiguous name's candidate clicked: (the flag, the one credited, the one clicked).
         let mut chosen: Option<(Uuid, Uuid, Uuid)> = None;
-        // The value gets the room the key and the flags leave (a grid's cells are only as
-        // wide as they're told: text in them wraps after a word or two otherwise).
-        let value_width = (ui.available_width() - 90.0 - 220.0).max(240.0);
-        egui::Grid::new(("track-editor-rows", self.id)).num_columns(3).spacing([12.0, 4.0]).show(ui, |ui| {
-            for (n, row) in rows.iter().enumerate() {
-                let lit = self.row == Some(n);
-                let key = RichText::new(format!("{}:", row.key)).color(if lit { P.accent } else { P.faint });
-                if ui.add(egui::Label::new(key).sense(egui::Sense::click())).clicked() {
-                    clicked = Some(n);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    ui.set_min_width(value_width);
-                    ui.set_max_width(value_width);
-                    let empty = matches!(row.kind, RowKind::AddArtist | RowKind::AddAlbum | RowKind::AddRelated | RowKind::AddCover | RowKind::AddSource | RowKind::AddGroup);
-                    let mut value = if row.kind == RowKind::Removed {
-                        // Taken off by the staged changes.
-                        RichText::new(row.was.clone().unwrap_or_default()).color(P.faint).strikethrough()
-                    } else {
-                        let text = if row.value.is_empty() { "—".to_string() } else { row.value.clone() };
-                        let color = if row.was.is_some() { P.accent } else if empty || row.kind == RowKind::Other { P.faint } else { P.text };
-                        RichText::new(text).color(color)
-                    };
-                    if lit {
-                        value = value.background_color(P.surface_hi);
-                    }
-                    // A cover: small (a click: the original).
-                    if let Some(key) = row.image.as_deref().and_then(crate::catalog::model::CoverKey::from_hex) {
-                        let (rect, response) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
-                        let cover = crate::catalog::model::Cover { id: Uuid::nil(), key };
-                        shell.cover(ui, Some(cover), Uuid::from_u128(key.0 as u128), rect, 4, 0.0);
-                        if response.on_hover_cursor(egui::CursorIcon::ZoomIn).on_hover_text("The original").clicked() {
-                            original = Some(cover);
-                        }
-                    }
-                    if ui.add(egui::Label::new(value).sense(egui::Sense::click())).clicked() {
+        let has_flags = rows.iter().any(|r| !r.flags.is_empty());
+        let key_width = 74.0;
+        let gap = 12.0;
+        let flags_width = if has_flags { 180.0 } else { 0.0 };
+        let reserved = key_width + gap + if has_flags { flags_width + gap } else { 0.0 };
+        let value_width = (ui.available_width() - reserved).clamp(180.0, 760.0);
+        // Laid out row-by-row with top-aligned columns (not `egui::Grid`, whose `LEFT_CENTER`
+        // cell alignment shifts wrapped multi-line cells downward onto the row below).
+        for (n, row) in rows.iter().enumerate() {
+            let lit = self.row == Some(n);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.vertical(|ui| {
+                    ui.set_width(key_width);
+                    let key = RichText::new(format!("{}:", row.key)).color(if lit { P.accent } else { P.faint });
+                    if ui.add(egui::Label::new(key).sense(egui::Sense::click())).clicked() {
                         clicked = Some(n);
                     }
-                    if row.kind == RowKind::Removed {
-                        ui.label(RichText::new("taken off").color(P.faint).small());
-                    } else if let Some(was) = row.was.as_ref().filter(|w| *w != "new") {
-                        let was = if was.is_empty() { "—" } else { was.as_str() };
-                        ui.label(RichText::new(was).color(P.faint).strikethrough());
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(value_width);
+                    ui.set_max_width(value_width);
+                    let job = row_value_job(ui, row, lit);
+                    if let Some(key) = row.image.as_deref().and_then(crate::catalog::model::CoverKey::from_hex) {
+                        ui.horizontal_top(|ui| {
+                            let (rect, response) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
+                            let cover = crate::catalog::model::Cover { id: Uuid::nil(), key };
+                            shell.cover(ui, Some(cover), Uuid::from_u128(key.0 as u128), rect, 4, 0.0);
+                            if response.on_hover_cursor(egui::CursorIcon::ZoomIn).on_hover_text("The original").clicked() {
+                                original = Some(cover);
+                            }
+                            ui.vertical(|ui| {
+                                let text_w = (value_width - 48.0).max(120.0);
+                                ui.set_width(text_w);
+                                ui.set_max_width(text_w);
+                                if ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click())).clicked() {
+                                    clicked = Some(n);
+                                }
+                            });
+                        });
+                    } else if ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click())).clicked() {
+                        clicked = Some(n);
                     }
                     // An ambiguous name: which of its artists it is (the credited one lit).
                     if let (Some((flag, candidates)), Some(credited)) = (&row.choose, row.artist) {
-                        ui.label(RichText::new("which:").color(P.faint).small());
-                        for c in candidates {
-                            let label = catalog.artist_label(*c).unwrap_or_else(|| "(an artist)".into());
-                            let size = catalog.artist(*c).map(|a| format!(" · {} tracks", a.track_count)).unwrap_or_default();
-                            if ui.selectable_label(*c == credited, RichText::new(format!("{label}{size}")).small()).clicked() {
-                                chosen = Some((*flag, credited, *c));
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("which:").color(P.faint).small());
+                            for c in candidates {
+                                let label = catalog.artist_label(*c).unwrap_or_else(|| "(an artist)".into());
+                                let size = catalog.artist(*c).map(|a| format!(" · {} tracks", a.track_count)).unwrap_or_default();
+                                if ui.selectable_label(*c == credited, RichText::new(format!("{label}{size}")).small()).clicked() {
+                                    chosen = Some((*flag, credited, *c));
+                                }
                             }
-                        }
+                        });
                     }
                 });
-                ui.horizontal_wrapped(|ui| {
-                    ui.set_min_width(200.0);
-                    for (kind, state) in &row.flags {
-                        let name = vocab.review_kind_name(kind).to_lowercase();
-                        let (text, color) = match state {
-                            Flag::Open => (format!("⚠ {name}"), P.danger),
-                            Flag::Still => (format!("⚠ {name} (still)"), P.danger),
-                            Flag::Fixed => (format!("✓ {name}"), P.accent),
-                            Flag::New => (format!("⚠ {name} (new)"), P.danger),
-                        };
-                        ui.label(RichText::new(text).color(color).small());
-                    }
-                });
-                ui.end_row();
-            }
-        });
+                if has_flags {
+                    ui.vertical(|ui| {
+                        ui.set_width(flags_width);
+                        ui.set_max_width(flags_width);
+                        ui.horizontal_wrapped(|ui| {
+                            for (kind, state) in &row.flags {
+                                let name = vocab.review_kind_name(kind).to_lowercase();
+                                let (text, color) = match state {
+                                    Flag::Open => (format!("⚠ {name}"), P.danger),
+                                    Flag::Still => (format!("⚠ {name} (still)"), P.danger),
+                                    Flag::Fixed => (format!("✓ {name}"), P.accent),
+                                    Flag::New => (format!("⚠ {name} (new)"), P.danger),
+                                };
+                                ui.label(RichText::new(text).color(color).small());
+                            }
+                        });
+                    });
+                }
+            });
+            ui.add_space(4.0);
+        }
         if let Some(n) = clicked {
             self.row = Some(n);
             ui.ctx().memory_mut(|m| m.surrender_focus(self.cl.id()));
@@ -2153,7 +2161,7 @@ impl TrackEditor {
                 let mut apply = false;
                 ui.horizontal(|ui| {
                     if changing > 0 {
-                        apply = ui.add_enabled(can, egui::Button::new(text)).clicked();
+                        apply = crate::ui::widgets::primary_button(ui, &text, can).clicked();
                     }
                     if changing == 0 {
                         if self.has_metadata_changes() {
@@ -2496,6 +2504,58 @@ fn summary(values: impl Iterator<Item = String>) -> String {
     }
 }
 
+/// Formats one row's value and optional strikethrough `was` into a single wrapping `LayoutJob`
+/// so multi-line titles and diffs measure their full height without overlapping the next row.
+fn row_value_job(ui: &egui::Ui, row: &Row, lit: bool) -> egui::text::LayoutJob {
+    let body_font = egui::TextStyle::Body.resolve(ui.style());
+    let small_font = egui::TextStyle::Small.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    let bg = if lit { P.surface_hi } else { egui::Color32::TRANSPARENT };
+    if row.kind == RowKind::Removed {
+        job.append(
+            row.was.as_deref().unwrap_or(""),
+            0.0,
+            egui::TextFormat {
+                font_id: body_font,
+                color: P.faint,
+                background: bg,
+                strikethrough: egui::Stroke::new(1.0, P.faint),
+                ..Default::default()
+            },
+        );
+        job.append("  taken off", 0.0, egui::TextFormat { font_id: small_font, color: P.faint, ..Default::default() });
+        return job;
+    }
+    let empty = matches!(
+        row.kind,
+        RowKind::AddArtist | RowKind::AddAlbum | RowKind::AddRelated | RowKind::AddCover | RowKind::AddSource | RowKind::AddGroup
+    );
+    let text = if row.value.is_empty() { "—" } else { row.value.as_str() };
+    let color = if row.was.is_some() {
+        P.accent
+    } else if empty || row.kind == RowKind::Other {
+        P.faint
+    } else {
+        P.text
+    };
+    job.append(text, 0.0, egui::TextFormat { font_id: body_font.clone(), color, background: bg, ..Default::default() });
+    if let Some(was) = row.was.as_ref().filter(|w| *w != "new") {
+        let was = if was.is_empty() { "—" } else { was.as_str() };
+        job.append("  ", 0.0, egui::TextFormat { font_id: body_font.clone(), color: P.faint, ..Default::default() });
+        job.append(
+            was,
+            0.0,
+            egui::TextFormat {
+                font_id: body_font,
+                color: P.faint,
+                strikethrough: egui::Stroke::new(1.0, P.faint),
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
+
 /// The library's matches for what's typed (artists, albums, tracks), found in the
 /// background like the palette's: typing never waits.
 #[derive(Default)]
@@ -2595,5 +2655,67 @@ mod tests {
         assert_eq!(found("merge"), [Verb::MergeTwo]);
         assert_eq!(found("credited"), [Verb::CreditedAs]);
         assert!(found("og").contains(&Verb::MarkOriginal));
+    }
+
+    /// Multi-line wrapped titles and strikethrough diffs expand their row height without
+    /// overlapping the next row.
+    #[test]
+    fn multiline_row_diff_does_not_overlap_next_row() {
+        use eframe::egui;
+        use super::{row_value_job, Row, RowKind};
+
+        let ctx = egui::Context::default();
+        crate::ui::theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(500.0, 400.0));
+        let title_row = Row {
+            key: "title",
+            value: "Midnight Static".into(),
+            was: Some("Velvet Choir — Midnight Static (feat. Juno Lind) [prod. 808 Ferro]".into()),
+            kind: RowKind::Title,
+            flags: Vec::new(),
+            image: None,
+            artist: None,
+            choose: None,
+        };
+        let artist_row = Row {
+            key: "artist",
+            value: "Velvet Choir".into(),
+            was: None,
+            kind: RowKind::Credit(0),
+            flags: Vec::new(),
+            image: None,
+            artist: None,
+            choose: None,
+        };
+        let mut r0 = egui::Rect::NOTHING;
+        let mut r1 = egui::Rect::NOTHING;
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let value_width = 220.0;
+            for (idx, row) in [&title_row, &artist_row].into_iter().enumerate() {
+                let resp = ui
+                    .horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(74.0);
+                            ui.label(format!("{}:", row.key));
+                        });
+                        ui.vertical(|ui| {
+                            ui.set_width(value_width);
+                            ui.set_max_width(value_width);
+                            ui.add(egui::Label::new(row_value_job(ui, row, false)).wrap());
+                        });
+                    })
+                    .response;
+                if idx == 0 {
+                    r0 = resp.rect;
+                } else {
+                    r1 = resp.rect;
+                }
+                ui.add_space(4.0);
+            }
+        });
+        out.textures_delta.clear();
+        assert!(r0.height() > 36.0, "expected wrapped title diff height > 36, got {}", r0.height());
+        assert!(r0.bottom() <= r1.top(), "row 0 bottom ({}) overlapped row 1 top ({})", r0.bottom(), r1.top());
     }
 }

@@ -355,6 +355,7 @@ impl NotesView {
             self.confirm_discard = false;
         }
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             ui.add(egui::TextEdit::singleline(&mut e.title).id(ids[0]).hint_text("Title (optional)").font(font(15.0, semibold())).desired_width(f32::INFINITY));
             let body = ui.add(egui::TextEdit::multiline(&mut e.body).id(ids[1]).hint_text("The note").desired_rows(10).desired_width(f32::INFINITY));
             if std::mem::take(&mut self.focus_body) {
@@ -363,7 +364,8 @@ impl NotesView {
             }
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut e.reason).id(ids[2]).hint_text("Why (optional: kept with it)").desired_width(320.0));
-                save |= ui.add_enabled(ready, egui::Button::new(if e.note.is_some() { "Save  (Ctrl+Enter)" } else { "Add the note  (Ctrl+Enter)" })).clicked();
+                let save_label = if e.note.is_some() { "Save  (Ctrl+Enter)" } else { "Add the note  (Ctrl+Enter)" };
+                save |= crate::ui::widgets::primary_button(ui, save_label, ready).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
             let text = if self.confirm_discard { "Throw this note away? Esc again to throw it away." } else { "Ctrl+Enter saves · Esc leaves the text, then (asked first) throws it away" };
@@ -404,6 +406,7 @@ impl NotesView {
         let mut make = !self.sending && good > 0 && self.editing.is_none() && !shell.modal_was_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         let mut cancel = false;
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             ui.label(RichText::new(format!("{good} notes from text files, named after them")).font(font(14.0, semibold())));
             for f in &mut self.files {
                 ui.horizontal(|ui| match &f.error {
@@ -421,7 +424,7 @@ impl NotesView {
                 });
             }
             ui.horizontal(|ui| {
-                make |= ui.add_enabled(!self.sending && good > 0, egui::Button::new(format!("Make {good} notes  (Ctrl+Enter)"))).clicked();
+                make |= crate::ui::widgets::primary_button(ui, &format!("Make {good} notes  (Ctrl+Enter)"), !self.sending && good > 0).clicked();
                 cancel = ui.add_enabled(!self.sending, egui::Button::new("Cancel")).clicked();
                 if self.sending && self.making > 0 {
                     ui.label(RichText::new(format!("{} of {}…", self.made.load(Ordering::Relaxed), self.making)).color(P.muted));
@@ -472,6 +475,7 @@ impl NotesView {
         let Some((_, arrived)) = &self.history else { return };
         let arrived = arrived.lock().unwrap().clone();
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("History").font(font(13.5, semibold())));
                 if ui.small_button("Close").clicked() {

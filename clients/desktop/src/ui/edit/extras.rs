@@ -401,6 +401,7 @@ impl ExtrasView {
         let mut add_files: Option<Uuid> = None;
         for extra in extras.iter().filter(|e| !e.hidden) {
             egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                crate::ui::theme::on_surface(ui);
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     if widgets::link(ui, &extra.name, font(15.0, semibold()), P.text) {
@@ -523,6 +524,7 @@ impl ExtrasView {
         let mut choose = false;
         let mut choose_folder = false;
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             ui.label(RichText::new("A new extra").font(font(14.0, semibold())));
             ui.horizontal(|ui| {
                 ui.label("Name");

@@ -161,6 +161,22 @@ pub fn apply(ctx: &egui::Context) {
     restyle(ctx);
 }
 
+/// Adjusts widget visuals inside a `P.surface` container (modals and raised edit cards) so
+/// text inputs, buttons, combo boxes, sliders and checkboxes keep clear contrast against
+/// `P.surface` in both dark and light themes.
+pub fn on_surface(ui: &mut egui::Ui) {
+    let p = &*PALETTE;
+    let stroke_color = crate::ui::widgets::lerp(p.line, p.faint, 0.35);
+    let button_fill = crate::ui::widgets::lerp(p.surface, p.surface_hi, 0.55);
+    let visuals = ui.visuals_mut();
+    visuals.extreme_bg_color = p.bg;
+    visuals.widgets.inactive.weak_bg_fill = button_fill;
+    visuals.widgets.inactive.bg_fill = p.surface_hi;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, stroke_color);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, crate::ui::widgets::lerp(stroke_color, p.muted, 0.45));
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, stroke_color);
+}
+
 /// Everything that follows the palette.
 fn restyle(ctx: &egui::Context) {
     let p = &*PALETTE;
@@ -188,8 +204,14 @@ fn restyle(ctx: &egui::Context) {
         widget.bg_stroke = Stroke::NONE;
         widget.fg_stroke.color = p.text;
     }
+    // Slider rails and checkboxes draw with `inactive.bg_fill`, so lift it above both
+    // `p.bg` and `p.surface`; give inactive buttons/inputs/checkboxes a crisp 1px border.
+    visuals.widgets.inactive.bg_fill = p.surface_hi;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, p.line);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, p.line);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, crate::ui::widgets::lerp(p.line, p.muted, 0.45));
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, p.line);
     ctx.set_visuals(visuals);
 
     ctx.all_styles_mut(|style| {

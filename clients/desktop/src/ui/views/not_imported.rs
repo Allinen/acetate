@@ -651,6 +651,7 @@ impl NotImported {
         let t = catalog.track_at(i);
         ui.add_space(6.0);
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             ui.horizontal(|ui| {
                 if play(ui, "not-imported-play-track", 28.0) {
                     shell.act(Action::Play { tracks: vec![i], start: 0 });

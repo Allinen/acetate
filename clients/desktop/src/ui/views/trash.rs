@@ -339,20 +339,32 @@ impl TrashPage {
             };
             let asked = match marked.as_slice() {
                 [one] if one.sha256.is_some() => "the first 6 characters of its hash (or more)".to_string(),
-                [_] => "its id".to_string(),
+                [_] => "the first 6 characters of its id (or more)".to_string(),
                 many => format!("how many there are ({})", many.len()),
             };
             let matches = if marked.len() == 1 { typed.trim().len() >= 6 && expected.starts_with(typed.trim()) } else { typed.trim() == expected };
             let mut go = false;
             let mut cancel = false;
             egui::Frame::NONE.fill(P.surface).stroke(egui::Stroke::new(1.0, P.danger)).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                crate::ui::theme::on_surface(ui);
                 ui.label(RichText::new("Purging deletes them for good: the images, files and snapshots are gone, and can't be brought back.").color(P.text));
-                if let [one] = marked.as_slice()
-                    && let Some(sha) = &one.sha256
-                {
-                    ui.label(RichText::new(format!("Its hash: {sha}")).monospace().small().color(P.muted));
+                if let [one] = marked.as_slice() {
+                    let id_str;
+                    let (label, value) = match &one.sha256 {
+                        Some(sha) => ("Its hash:", sha.as_str()),
+                        None => {
+                            id_str = one.id.to_string();
+                            ("Its id:", id_str.as_str())
+                        }
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("{label} {value}")).monospace().small().color(P.muted));
+                        if ui.small_button("Copy").on_hover_text("Copy to clipboard").clicked() {
+                            ui.ctx().copy_text(value.to_string());
+                        }
+                    });
                 }
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("To go on, type {asked}:")).color(P.muted));
                     ui.add(egui::TextEdit::singleline(typed).desired_width(200.0));
                     go = ui.add_enabled(matches && !self.busy, egui::Button::new(RichText::new("Purge for good").color(P.danger))).clicked();
@@ -398,6 +410,7 @@ impl TrashPage {
                                     "extra" | "lost_song" => Page::Extra(id),
                                     "album" => Page::Album(id),
                                     "artist" => Page::Artist(id),
+                                    "grouping" => Page::Grouping(id),
                                     _ => Page::Track(id),
                                 };
                                 if widgets::link(ui, name, font(14.0, semibold()), P.muted) {

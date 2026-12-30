@@ -494,6 +494,7 @@ impl ExtraPage {
                     .corner_radius(10)
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
+                        crate::ui::theme::on_surface(ui);
                         ui.set_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Merged into another extra: this one is in the trash (taking it out of there undoes the merge).").color(P.accent));
@@ -822,7 +823,7 @@ impl ExtraPage {
         if lost.is_none() {
             ui.label(RichText::new("The length is minutes and seconds (3:05).").color(P.danger));
         }
-        if ui.add_enabled(changed && lost.is_some() && !self.sending && !self.name.trim().is_empty(), egui::Button::new("Save")).clicked() {
+        if widgets::primary_button(ui, "Save", changed && lost.is_some() && !self.sending && !self.name.trim().is_empty()).clicked() {
             let mut body = serde_json::json!({ "name": self.name.trim(), "kind": self.kind.trim(), "description": self.description.trim(), "source": self.source.trim() });
             if lost_song {
                 body["lost"] = lost.unwrap_or_default();
