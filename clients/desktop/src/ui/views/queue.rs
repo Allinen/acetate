@@ -112,11 +112,20 @@ impl QueuePage {
                 self.selected = Some(Row::Current);
             }
             if let Some(item) = item(row) {
+                shell.list_target = Some(crate::links::Target::Track(item.track_id));
                 if moved.star {
                     shell.act(Action::ToggleStar(Kind::Track, item.track_id));
                 }
                 if moved.info {
                     shell.act(Action::Go(Page::Track(item.track_id)));
+                }
+                if moved.add {
+                    shell.act(Action::AddToPlaylist(vec![item.track_id]));
+                }
+                if let Some(next) = moved.queue
+                    && let Some(idx) = shell.catalog.value.as_ref().and_then(|c| c.track_index(item.track_id))
+                {
+                    shell.act(Action::Enqueue { tracks: vec![idx], next });
                 }
             }
             if !ctx.egui_wants_keyboard_input() {
@@ -210,6 +219,7 @@ impl QueuePage {
                 };
                 widgets::text_in(ui.painter(), Rect::from_min_size(Pos2::new(left, rect.center().y + 1.0), Vec2::new(width, 16.0)), &sub, font(12.0, medium()), sub_color);
                 ui.painter().text(rect.right_center() - Vec2::new(16.0, 0.0), Align2::RIGHT_CENTER, widgets::length(item.duration_ms), font(13.0, medium()), P.faint);
+                widgets::item_menu(&response, shell, crate::links::Target::Track(item.track_id), item.cover);
                 if response.clicked() {
                     self.selected = Some(row);
                 }

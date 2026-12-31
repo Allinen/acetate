@@ -116,6 +116,13 @@ impl HealthTab {
             self.extracted = Some((self.extract_preview, done));
         }
         let running = matches!(&self.status, Some(Ok(s)) if s.running.is_some());
+        ui.horizontal(|ui| {
+            let asking = self.status_task.is_running();
+            if crate::ui::widgets::chip(ui, if asking { "Refreshing…" } else { "Refresh" }, false) && !asking {
+                self.ask(shell);
+            }
+        });
+        ui.add_space(6.0);
         if running {
             // Keep asking while a run goes on.
             ui.ctx().request_repaint_after(Duration::from_secs(1));

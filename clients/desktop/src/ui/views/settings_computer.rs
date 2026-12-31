@@ -2,6 +2,8 @@
 //! it, checking it against the server) and the memory the app uses.
 
 
+use std::collections::HashMap;
+
 use eframe::egui::{self, RichText};
 
 use super::settings::{hint, section};
@@ -16,6 +18,8 @@ pub struct ComputerTab {
     /// The size of the kept covers (small, standard, and an earlier version's no longer
     /// used), measured in the background: (files, bytes) each.
     covers_size: Fetched<[(usize, u64); 3]>,
+    /// Cached failed-download sha256 -> track title lookup per catalog generation.
+    failure_titles: HashMap<(u64, String), String>,
 }
 
 impl ComputerTab {
@@ -53,16 +57,22 @@ impl ComputerTab {
                     ui.label(RichText::new(format!("{} couldn't be fetched", status.failed)).color(P.danger));
                     let failures = offline.failures();
                     let catalog = shell.catalog.value.as_ref();
+                    if self.failure_titles.len() > 256 {
+                        self.failure_titles.retain(|(g, _), _| *g == shell.generation);
+                    }
                     const MAX_SHOWN: usize = 10;
                     for (source, why) in failures.iter().take(MAX_SHOWN) {
-                        let label = catalog
-                            .and_then(|c| {
-                                (0..c.track_count() as u32)
-                                    .map(|i| c.track_at(i))
-                                    .find(|t| t.sha256().as_deref() == Some(source.as_str()))
-                                    .map(|t| t.title().to_string())
-                            })
-                            .unwrap_or_else(|| source[..source.len().min(8)].to_string());
+                        let key = (shell.generation, source.clone());
+                        let label = self.failure_titles.entry(key).or_insert_with(|| {
+                            catalog
+                                .and_then(|c| {
+                                    (0..c.track_count() as u32)
+                                        .map(|i| c.track_at(i))
+                                        .find(|t| t.sha256().as_deref() == Some(source.as_str()))
+                                        .map(|t| t.title().to_string())
+                                })
+                                .unwrap_or_else(|| source[..source.len().min(8)].to_string())
+                        });
                         ui.label(RichText::new(format!("{label}: {why}")).color(P.muted).small());
                     }
                     if failures.len() > MAX_SHOWN {
@@ -148,7 +158,15 @@ impl ComputerTab {
 
     /// What the app holds: in all (measured), and its big parts.
     fn memory(&mut self, ui: &mut egui::Ui, shell: &Shell) {
-        let mb = |bytes: u64| format!("{} MB", thousands((bytes / 1_000_000) as usize));
+        let mb = |bytes: u64| {
+            if bytes == 0 {
+                "0 KB".to_string()
+            } else if bytes < 1_000_000 {
+                format!("{} KB", (bytes / 1_000).max(1))
+            } else {
+                format!("{} MB", thousands((bytes / 1_000_000) as usize))
+            }
+        };
         egui::Grid::new("memory").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
             if let Some((now, peak)) = crate::memory::resident() {
                 ui.label(RichText::new("In use").color(P.muted));

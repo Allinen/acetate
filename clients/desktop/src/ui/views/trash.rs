@@ -282,7 +282,8 @@ impl TrashPage {
             Some(Ok(items)) => items.clone(),
         };
         if items.is_empty() {
-            ui.label(RichText::new("The trash is empty.").color(P.muted));
+            let msg = if self.playlists.is_empty() { "The trash is empty." } else { "No other items in the trash." };
+            ui.label(RichText::new(msg).color(P.muted));
             return;
         }
         let now = now_seconds();
@@ -322,10 +323,14 @@ impl TrashPage {
                     self.send(shell, "/api/trash/restore", body, |v| format!("Taken out of the trash: {}.", v["restored"].as_u64().unwrap_or(0)));
                 }
                 if admin && self.purging.is_none() {
-                    let all_purgeable = marked.iter().all(|i| purgeable(i));
+                    let not_ready = marked.iter().filter(|i| !purgeable(i)).count();
+                    let all_purgeable = not_ready == 0;
                     let purge = ui.add_enabled(all_purgeable && !self.busy, egui::Button::new(RichText::new(format!("Purge for good ({})…", marked.len())).color(P.danger)));
                     if purge.on_disabled_hover_text("Only what's been in the trash long enough (see each one's date)").clicked() {
                         self.purging = Some(String::new());
+                    }
+                    if not_ready > 0 {
+                        ui.label(RichText::new(format!("({not_ready} still in 7-day grace period)")).color(P.faint).small());
                     }
                 }
             }
@@ -384,11 +389,12 @@ impl TrashPage {
         }
         ui.add_space(8.0);
 
-        // ---- The items, oldest first ----
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let ids: Vec<Uuid> = shown.iter().map(|i| i.id).collect();
-            for (n, item) in shown.into_iter().enumerate() {
-                ui.horizontal(|ui| {
+        // ---- The items, oldest first (virtualized) ----
+        let ids: Vec<Uuid> = shown.iter().map(|i| i.id).collect();
+        egui::ScrollArea::vertical().id_salt("trash-items").auto_shrink([false, false]).show_rows(ui, 54.0, shown.len(), |ui, range| {
+            for n in range {
+                let item = shown[n];
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 50.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let mut on = self.marked.contains(&item.id);
                     if ui.checkbox(&mut on, "").changed() {
                         // Shift+click: the range from the last one clicked.
@@ -403,7 +409,12 @@ impl TrashPage {
                     }
                     ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(format!("{} · {}", kind_name(&item.kind), item.what)).font(font(14.0, semibold())));
+                            let label = if item.what.eq_ignore_ascii_case(kind_name(&item.kind)) {
+                                kind_name(&item.kind).to_string()
+                            } else {
+                                format!("{} · {}", kind_name(&item.kind), item.what)
+                            };
+                            ui.label(RichText::new(label).font(font(14.0, semibold())));
                             if let (Some(id), Some(kind), Some(name)) = (item.owner_id, item.owner_kind.as_deref(), item.owner.as_deref()) {
                                 ui.label(RichText::new(if kind == "extra" { "into" } else { "of" }).color(P.faint));
                                 let page = match kind {
@@ -428,7 +439,6 @@ impl TrashPage {
                         ui.label(RichText::new(format!("{bytes}trashed {}{by} · {when}", day(&item.trashed_at))).color(P.faint).small());
                     });
                 });
-                ui.add_space(4.0);
             }
         });
     }
@@ -464,10 +474,17 @@ impl TrashPage {
             }
         });
         ui.add_space(8.0);
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let ids: Vec<Uuid> = self.old.iter().map(|f| f.id).collect();
-            for (n, f) in self.old.iter().enumerate() {
-                ui.horizontal(|ui| {
+        if self.old.is_empty() && !self.old_loading {
+            ui.label(RichText::new("None: every stored file is played by a track, or in the trash already.").color(P.muted));
+            return;
+        }
+        let ids: Vec<Uuid> = self.old.iter().map(|f| f.id).collect();
+        let footer_h = if self.old_loading || self.old_more { 36.0 } else { 0.0 };
+        let list_h = (ui.available_height() - footer_h).max(120.0);
+        egui::ScrollArea::vertical().id_salt("trash-old-files").max_height(list_h).auto_shrink([false, false]).show_rows(ui, 46.0, self.old.len(), |ui, range| {
+            for n in range {
+                let f = &self.old[n];
+                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 42.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let mut on = self.old_marked.contains(&f.id);
                     if ui.checkbox(&mut on, "").changed() {
                         let modifiers = ui.input(|i| i.modifiers);
@@ -486,17 +503,13 @@ impl TrashPage {
                         ui.label(RichText::new(format!("{} · {quality} · replaced {}", size(f.size_bytes), day(&f.replaced_at))).color(P.faint).small());
                     });
                 });
-                ui.add_space(4.0);
-            }
-            if self.old.is_empty() && !self.old_loading {
-                ui.label(RichText::new("None: every stored file is played by a track, or in the trash already.").color(P.muted));
-            }
-            if self.old_loading {
-                ui.label(RichText::new("Loading…").color(P.faint));
-            } else if self.old_more && ui.button(format!("Load {PAGE} more")).clicked() {
-                self.load_old(shell);
             }
         });
+        if self.old_loading {
+            ui.label(RichText::new("Loading…").color(P.faint));
+        } else if self.old_more && ui.button(format!("Load {PAGE} more")).clicked() {
+            self.load_old(shell);
+        }
     }
 }
 

@@ -69,6 +69,14 @@ struct NewUser {
     groups: BTreeSet<String>,
 }
 
+#[derive(Clone, Copy)]
+enum UserAction {
+    People,
+    NewUser,
+    Groups,
+    NewGroup,
+}
+
 #[derive(Default)]
 pub struct UsersTab {
     users: Task<Result<Vec<User>, String>>,
@@ -88,8 +96,9 @@ pub struct UsersTab {
     new_group: GroupDraft,
     /// The group asked to be deleted (asked again before it is).
     deleting: Option<Uuid>,
-    action: Task<Result<String, String>>,
-    said: Option<Result<String, String>>,
+    action: Task<(UserAction, Result<String, String>)>,
+    people_said: Option<Result<String, String>>,
+    groups_said: Option<Result<String, String>>,
     /// The person whose token is being asked for, and their password as typed.
     token_for: Option<Uuid>,
     token_password: String,
@@ -125,30 +134,29 @@ impl UsersTab {
         if let Some(Ok(permissions)) = self.permissions.poll() {
             self.loaded_permissions = permissions;
         }
-        if let Some(done) = self.action.poll() {
+        if let Some((kind, done)) = self.action.poll() {
             if done.is_ok() {
                 self.deleting = None;
+                match kind {
+                    UserAction::NewUser => self.new_user = NewUser::default(),
+                    UserAction::NewGroup => self.new_group = GroupDraft::default(),
+                    _ => {}
+                }
                 self.opened(shell);
             }
-            self.said = Some(done);
+            match kind {
+                UserAction::People | UserAction::NewUser => self.people_said = Some(done),
+                UserAction::Groups | UserAction::NewGroup => self.groups_said = Some(done),
+            }
         }
         if let Some(done) = self.token.poll() {
             if done.is_ok() {
                 self.token_for = None;
             }
-            self.said = Some(done.map(|(token, name)| {
+            self.people_said = Some(done.map(|(token, name)| {
                 ui.ctx().copy_text(token);
                 format!("Copied a token for {name} to the clipboard. Sent as “Authorization: Bearer <token>”; it is one of {name}'s sessions, and lasts while it is used.")
             }));
-        }
-        match &self.said {
-            Some(Ok(text)) => {
-                ui.label(RichText::new(text.as_str()).color(P.accent));
-            }
-            Some(Err(err)) => {
-                ui.label(RichText::new(err.as_str()).color(P.danger));
-            }
-            None => {}
         }
         let (Some(Ok(users)), Some(Ok(groups))) = (&self.loaded_users, &self.loaded_groups) else {
             match (&self.loaded_users, &self.loaded_groups) {
@@ -161,6 +169,7 @@ impl UsersTab {
         let busy = self.action.is_running();
         section(ui, "People");
         hint(ui, "What a person may do is what their groups allow. Click a group to put them in it or take them out, then save.");
+        show_said(ui, &self.people_said);
         for user in &users {
             self.user_row(ui, shell, user, &groups, busy);
             ui.separator();
@@ -168,11 +177,21 @@ impl UsersTab {
         self.new_user_form(ui, shell, &groups, busy);
         section(ui, "Groups");
         hint(ui, "Hover a permission for what it allows. “admin” allows everything and can't be changed. Deleting a group takes its members out of it; one that restricted tracks are limited to can't be deleted until their access is changed.");
+        show_said(ui, &self.groups_said);
         for group in &groups {
             self.group_row(ui, shell, group, busy);
         }
         ui.add_space(8.0);
         self.new_group_form(ui, shell, busy);
+        if !self.user_drafts.is_empty()
+            || !self.group_drafts.is_empty()
+            || !self.new_user.username.is_empty()
+            || !self.new_user.password.is_empty()
+            || !self.new_group.name.is_empty()
+            || !self.new_group.description.is_empty()
+        {
+            shell.form_dirty = true;
+        }
     }
 
     fn user_row(&mut self, ui: &mut egui::Ui, shell: &Shell, user: &User, groups: &[Group], busy: bool) {
@@ -201,17 +220,27 @@ impl UsersTab {
         });
         let changed = draft != server_has;
         let mut discard = false;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(changed && !busy, egui::Button::new("Save").small()).clicked() {
-                let body = serde_json::json!({ "groups": &draft });
-                let path = format!("/api/users/{}/groups", user.id);
-                let name = user.username.clone();
-                self.action.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::PUT, &path, Some(body)).await.map(|_| format!("Saved {name}'s groups.")).map_err(|e| e.message) });
-            }
-            if ui.add_enabled(changed, egui::Button::new("Discard").small()).clicked() {
-                discard = true;
-            }
-        });
+        if changed {
+            ui.horizontal(|ui| {
+                if widgets::primary_button(ui, "Save", !busy).clicked() {
+                    let body = serde_json::json!({ "groups": &draft });
+                    let path = format!("/api/users/{}/groups", user.id);
+                    let name = user.username.clone();
+                    self.action.send_with(shell, |api| async move {
+                        (
+                            UserAction::People,
+                            api.send_json::<serde_json::Value>(reqwest::Method::PUT, &path, Some(body))
+                                .await
+                                .map(|_| format!("Saved {name}'s groups."))
+                                .map_err(|e| e.message),
+                        )
+                    });
+                }
+                if ui.add(egui::Button::new("Discard").small()).clicked() {
+                    discard = true;
+                }
+            });
+        }
         if changed && !discard {
             self.user_drafts.insert(user.id, draft);
         }
@@ -253,7 +282,7 @@ impl UsersTab {
         ui.label(RichText::new("New person").strong());
         ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.new_user.username).hint_text("username").desired_width(180.0));
-            ui.add(egui::TextEdit::singleline(&mut self.new_user.password).password(true).hint_text("password").desired_width(180.0));
+            ui.add(egui::TextEdit::singleline(&mut self.new_user.password).password(true).hint_text("password (at least 8 characters)").desired_width(240.0));
         });
         ui.horizontal_wrapped(|ui| {
             for group in groups {
@@ -267,12 +296,23 @@ impl UsersTab {
                 }
             }
         });
-        let ready = !self.new_user.username.trim().is_empty() && !self.new_user.password.is_empty();
+        let short_password = !self.new_user.password.is_empty() && self.new_user.password.chars().count() < 8;
+        if short_password {
+            ui.label(RichText::new("Password must be at least 8 characters.").color(P.danger).small());
+        }
+        let ready = !self.new_user.username.trim().is_empty() && self.new_user.password.chars().count() >= 8;
         if ui.add_enabled(ready && !busy, egui::Button::new("Add person")).clicked() {
-            let new = std::mem::take(&mut self.new_user);
-            let name = new.username.trim().to_string();
-            let body = serde_json::json!({ "username": name, "password": new.password, "groups": new.groups });
-            self.action.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::POST, "/api/users", Some(body)).await.map(|_| format!("Added {name}.")).map_err(|e| e.message) });
+            let name = self.new_user.username.trim().to_string();
+            let body = serde_json::json!({ "username": name, "password": self.new_user.password, "groups": self.new_user.groups });
+            self.action.send_with(shell, |api| async move {
+                (
+                    UserAction::NewUser,
+                    api.send_json::<serde_json::Value>(reqwest::Method::POST, "/api/users", Some(body))
+                        .await
+                        .map(|_| format!("Added {name}."))
+                        .map_err(|e| e.message),
+                )
+            });
         }
     }
 
@@ -291,8 +331,14 @@ impl UsersTab {
             if locked {
                 ui.label(RichText::new("Everything is allowed, and this group can't be changed.").color(P.faint));
             } else {
-                ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(240.0));
-                ui.add(egui::TextEdit::singleline(&mut draft.description).hint_text("what it is for").desired_width(420.0));
+                egui::Grid::new(("group-fields", group.id)).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Name").color(P.muted));
+                    ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text("name").desired_width(240.0));
+                    ui.end_row();
+                    ui.label(RichText::new("Description").color(P.muted));
+                    ui.add(egui::TextEdit::singleline(&mut draft.description).hint_text("what it is for").desired_width(420.0));
+                    ui.end_row();
+                });
                 ui.add_space(4.0);
                 for permission in &permissions {
                     let mut on = draft.permissions.contains(&permission.name);
@@ -315,19 +361,37 @@ impl UsersTab {
             let ready = !draft.name.trim().is_empty();
             let body = draft.body();
             ui.horizontal(|ui| {
-                if ui.add_enabled(changed && ready && !busy, egui::Button::new("Save").small()).clicked() {
-                    let path = format!("/api/groups/{}", group.id);
-                    let name = group.name.clone();
-                    self.action.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::PUT, &path, Some(body)).await.map(|_| format!("Saved {name}.")).map_err(|e| e.message) });
-                }
-                if ui.add_enabled(changed, egui::Button::new("Discard").small()).clicked() {
-                    discard = true;
+                if changed {
+                    if widgets::primary_button(ui, "Save", ready && !busy).clicked() {
+                        let path = format!("/api/groups/{}", group.id);
+                        let name = group.name.clone();
+                        self.action.send_with(shell, |api| async move {
+                            (
+                                UserAction::Groups,
+                                api.send_json::<serde_json::Value>(reqwest::Method::PUT, &path, Some(body))
+                                    .await
+                                    .map(|_| format!("Saved {name}."))
+                                    .map_err(|e| e.message),
+                            )
+                        });
+                    }
+                    if ui.add(egui::Button::new("Discard").small()).clicked() {
+                        discard = true;
+                    }
                 }
                 if self.deleting == Some(group.id) {
                     if ui.add_enabled(!busy, egui::Button::new(RichText::new("Delete it for good").color(P.danger)).small()).clicked() {
                         let path = format!("/api/groups/{}", group.id);
                         let name = group.name.clone();
-                        self.action.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::DELETE, &path, None).await.map(|_| format!("Deleted {name}.")).map_err(|e| e.message) });
+                        self.action.send_with(shell, |api| async move {
+                            (
+                                UserAction::Groups,
+                                api.send_json::<serde_json::Value>(reqwest::Method::DELETE, &path, None)
+                                    .await
+                                    .map(|_| format!("Deleted {name}."))
+                                    .map_err(|e| e.message),
+                            )
+                        });
                     }
                     if ui.add(egui::Button::new("Keep it").small()).clicked() {
                         self.deleting = None;
@@ -346,8 +410,14 @@ impl UsersTab {
 
     fn new_group_form(&mut self, ui: &mut egui::Ui, shell: &Shell, busy: bool) {
         ui.label(RichText::new("New group").strong());
-        ui.add(egui::TextEdit::singleline(&mut self.new_group.name).hint_text("name").desired_width(240.0));
-        ui.add(egui::TextEdit::singleline(&mut self.new_group.description).hint_text("what it is for").desired_width(420.0));
+        egui::Grid::new("new-group-fields").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(RichText::new("Name").color(P.muted));
+            ui.add(egui::TextEdit::singleline(&mut self.new_group.name).hint_text("name").desired_width(240.0));
+            ui.end_row();
+            ui.label(RichText::new("Description").color(P.muted));
+            ui.add(egui::TextEdit::singleline(&mut self.new_group.description).hint_text("what it is for").desired_width(420.0));
+            ui.end_row();
+        });
         for permission in &self.loaded_permissions {
             let mut on = self.new_group.permissions.contains(&permission.name);
             if ui.checkbox(&mut on, permission.name.as_str()).on_hover_text(permission.description.as_str()).changed() {
@@ -359,9 +429,28 @@ impl UsersTab {
             }
         }
         if ui.add_enabled(!self.new_group.name.trim().is_empty() && !busy, egui::Button::new("Add group")).clicked() {
-            let new = std::mem::take(&mut self.new_group);
-            let (body, name) = (new.body(), new.name.trim().to_string());
-            self.action.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::POST, "/api/groups", Some(body)).await.map(|_| format!("Added {name}.")).map_err(|e| e.message) });
+            let (body, name) = (self.new_group.body(), self.new_group.name.trim().to_string());
+            self.action.send_with(shell, |api| async move {
+                (
+                    UserAction::NewGroup,
+                    api.send_json::<serde_json::Value>(reqwest::Method::POST, "/api/groups", Some(body))
+                        .await
+                        .map(|_| format!("Added {name}."))
+                        .map_err(|e| e.message),
+                )
+            });
         }
+    }
+}
+
+fn show_said(ui: &mut egui::Ui, said: &Option<Result<String, String>>) {
+    match said {
+        Some(Ok(text)) => {
+            ui.label(RichText::new(text.as_str()).color(P.accent));
+        }
+        Some(Err(err)) => {
+            ui.label(RichText::new(err.as_str()).color(P.danger));
+        }
+        None => {}
     }
 }

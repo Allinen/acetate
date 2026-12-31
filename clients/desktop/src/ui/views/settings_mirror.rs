@@ -99,7 +99,19 @@ impl MirrorSection {
             ui.label(RichText::new("Volumes").color(P.muted));
             ui.vertical(|ui| {
                 if snapshot.server_volumes.is_empty() {
-                    ui.label(RichText::new("Asking the server…").color(P.faint));
+                    ui.horizontal_wrapped(|ui| {
+                        let msg = if shell.connection.is_offline() {
+                            "Offline (server volumes appear when connected)."
+                        } else if !config.enabled {
+                            "Mirroring is off (no server volume list loaded yet)."
+                        } else {
+                            "Asking the server…"
+                        };
+                        ui.label(RichText::new(msg).color(P.faint));
+                        if !shell.connection.is_offline() && ui.small_button("Refresh").clicked() {
+                            shell.mirror.send(Command::Refresh);
+                        }
+                    });
                 }
                 for volume in &snapshot.server_volumes {
                     let total = snapshot.volumes.iter().find(|v| v.name == volume.name).cloned().unwrap_or_default();
@@ -469,12 +481,12 @@ impl MirrorSection {
             let empty = std::fs::read_dir(&chosen).is_ok_and(|mut d| d.next().is_none());
             let to = if empty { chosen } else { chosen.join("acetate") };
             let (from, slot, ctx) = (shell.data_dir.clone(), self.move_plan.clone(), shell.ctx.clone());
-            *slot.lock().unwrap() = None;
+            // Set the "Measuring…" sentinel before spawning so a fast completion cannot be overwritten.
+            *slot.lock().unwrap() = Some(Err(String::new()));
             shell.runtime.spawn_blocking(move || {
                 *slot.lock().unwrap() = Some(crate::root::plan_move(&from, &to).map_err(|e| format!("{e:#}")));
                 ctx.request_repaint();
             });
-            *self.move_plan.lock().unwrap() = Some(Err(String::new()));
         }
         let plan = self.move_plan.lock().unwrap().clone();
         match plan {

@@ -35,7 +35,7 @@ impl Artists {
         let mut remake = self.made_for != Some(shell.generation);
         super::heading(ui, "Artists", self.list.len());
         ui.add_space(10.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if super::filter_with_pins_scoped(
                 ui,
                 catalog,
@@ -77,6 +77,7 @@ impl Artists {
         }
         if let Some(&i) = self.list.get(self.selected) {
             let id = catalog.artists[i as usize].id;
+            shell.list_target = Some(crate::links::Target::Artist(id));
             if moved.star {
                 shell.act(Action::ToggleStar(Kind::Artist, id));
             }
@@ -119,15 +120,6 @@ impl Artists {
                 let initial = artist.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
                 ui.painter().text(badge, Align2::CENTER_CENTER, initial, font(13.0, medium()), P.text);
 
-                let left = rect.left() + 52.0;
-                let width = rect.width() - 52.0 - 200.0;
-                let aliases = if artist.aliases.is_empty() { None } else { Some(format!("also {}", artist.aliases.join(", "))) };
-                let name = artist.label();
-                let y = if aliases.is_some() { -8.0 } else { 0.0 };
-                widgets::text_in(ui.painter(), Rect::from_min_size(Pos2::new(left, rect.center().y + y - 9.0), Vec2::new(width, 18.0)), &name, font(14.0, medium()), P.text);
-                if let Some(aliases) = aliases {
-                    widgets::text_in(ui.painter(), Rect::from_min_size(Pos2::new(left, rect.center().y + 1.0), Vec2::new(width, 16.0)), &aliases, font(12.0, medium()), P.faint);
-                }
                 let counts = format!(
                     "{} track{} · {} album{}",
                     thousands(artist.track_count as usize),
@@ -140,6 +132,17 @@ impl Artists {
                 if star > 0.0 {
                     widgets::draw_star(ui.painter(), Pos2::new(counts_rect.left() - 14.0, rect.center().y), 6.0 * star, P.accent.gamma_multiply(star));
                 }
+                let left = rect.left() + 52.0;
+                let right_limit = counts_rect.left() - if star > 0.0 { 28.0 } else { 12.0 };
+                let width = (right_limit - left).max(60.0);
+                let aliases = if artist.aliases.is_empty() { None } else { Some(format!("also {}", artist.aliases.join(", "))) };
+                let name = artist.label();
+                let y = if aliases.is_some() { -8.0 } else { 0.0 };
+                widgets::text_in(ui.painter(), Rect::from_min_size(Pos2::new(left, rect.center().y + y - 9.0), Vec2::new(width, 18.0)), &name, font(14.0, medium()), P.text);
+                if let Some(aliases) = aliases {
+                    widgets::text_in(ui.painter(), Rect::from_min_size(Pos2::new(left, rect.center().y + 1.0), Vec2::new(width, 16.0)), &aliases, font(12.0, medium()), P.faint);
+                }
+                widgets::item_menu(&response, shell, crate::links::Target::Artist(artist.id), None);
                 if response.clicked() {
                     self.selected = n;
                     shell.act(Action::Go(Page::Artist(artist.id)));

@@ -19,20 +19,24 @@ pub struct AccountTab {
     checked: Option<(String, Arc<Mutex<Option<AddressCheck>>>)>,
     /// The address was changed just now (until the next edit).
     changed: bool,
+    /// In-flight server address change.
+    changing_address: Task<Result<(), String>>,
     /// Why the change failed, if it did.
-    failed: Arc<Mutex<Option<String>>>,
+    address_error: Option<String>,
     /// The password being changed: the current one, the new one twice.
     password: [String; 3],
     changing: Task<Result<String, String>>,
+    password_said: Option<Result<String, String>>,
     /// The devices logged in (`GET /api/auth/sessions`), asked when the tab opens.
     sessions: Task<Result<Vec<Device>, String>>,
     devices: Option<Result<Vec<Device>, String>>,
     ending: Task<Result<String, String>>,
-    said: Option<Result<String, String>>,
+    sessions_said: Option<Result<String, String>>,
     /// The share links (`GET /api/shares`: yours, everyone's for an admin).
     shares: Task<Result<Vec<Share>, String>>,
     share_list: Option<Result<Vec<Share>, String>>,
     revoking: Task<Result<String, String>>,
+    shares_said: Option<Result<String, String>>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -67,6 +71,20 @@ impl AccountTab {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
+        if let Some(result) = self.changing_address.poll() {
+            match result {
+                Ok(()) => {
+                    self.changed = true;
+                    self.editing = None;
+                    self.checked = None;
+                    self.address_error = None;
+                }
+                Err(why) => {
+                    self.changed = false;
+                    self.address_error = Some(why);
+                }
+            }
+        }
         let session = shell.api.session();
         egui::Grid::new("account").num_columns(2).spacing([24.0, 10.0]).show(ui, |ui| {
             if let Some(session) = &session {
@@ -77,7 +95,7 @@ impl AccountTab {
                         self.editing = Some(session.server.clone());
                         self.checked = None;
                         self.changed = false;
-                        *self.failed.lock().unwrap() = None;
+                        self.address_error = None;
                     }
                 });
                 ui.end_row();
@@ -88,7 +106,7 @@ impl AccountTab {
         });
         if let Some(address) = self.editing.clone() {
             self.editor(ui, shell, address);
-        } else if let Some(why) = self.failed.lock().unwrap().clone() {
+        } else if let Some(why) = &self.address_error {
             ui.add_space(6.0);
             ui.label(RichText::new(why).color(P.danger));
         } else if self.changed {
@@ -99,7 +117,9 @@ impl AccountTab {
         if shell.account.can("share") {
             self.share_links(ui, shell);
         }
-        ui.add_space(12.0);
+        ui.add_space(16.0);
+        ui.separator();
+        ui.add_space(8.0);
         if widgets::chip(ui, "Log out", false) {
             shell.act(Action::LogOut);
         }
@@ -114,9 +134,10 @@ impl AccountTab {
             if done.is_ok() {
                 self.opened(shell);
             }
-            self.said = Some(done);
+            self.shares_said = Some(done);
         }
         section(ui, "Share links");
+        show_said(ui, &self.shares_said);
         match &self.share_list {
             None => {
                 ui.label(RichText::new("Asking…").color(P.faint));
@@ -139,7 +160,7 @@ impl AccountTab {
                         ui.label(RichText::new(format!("plays {plays} · {until} · by {} on {}{state}", share.created_by, day(&share.created_at))).color(P.faint));
                         if share.state == "active" && ui.add_enabled(!busy, egui::Button::new("Revoke").small()).clicked() {
                             let path = format!("/api/shares/{}", share.id);
-                            self.said = None;
+                            self.shares_said = None;
                             self.revoking.send_with(shell, |api| async move { api.send(reqwest::Method::DELETE, &path, None).await.map(|_| "The link is revoked.".to_string()).map_err(|e| e.message) });
                         }
                     });
@@ -159,46 +180,44 @@ impl AccountTab {
                 // (Every other device was logged out by it.)
                 self.opened(shell);
             }
-            self.said = Some(done);
+            self.password_said = Some(done);
         }
         if let Some(done) = self.ending.poll() {
             if done.is_ok() {
                 self.opened(shell);
             }
-            self.said = Some(done);
+            self.sessions_said = Some(done);
         }
         section(ui, "Password");
         let labels = ["Current password", "New password (at least 8 characters)", "The new one again"];
-        for (field, label) in self.password.iter_mut().zip(labels) {
-            ui.horizontal(|ui| {
+        let mut entered = false;
+        egui::Grid::new("account-password").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            for (field, label) in self.password.iter_mut().zip(labels) {
                 ui.label(RichText::new(label).color(P.muted));
-                ui.add(egui::TextEdit::singleline(field).password(true).desired_width(240.0));
-            });
-        }
+                let resp = ui.add(egui::TextEdit::singleline(field).password(true).desired_width(240.0));
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    entered = true;
+                }
+                ui.end_row();
+            }
+        });
         let [current, new, again] = &self.password;
         let mismatch = !new.is_empty() && !again.is_empty() && new != again;
         if mismatch {
             ui.label(RichText::new("The new passwords don't match.").color(P.danger));
         }
         let ready = !current.is_empty() && new.chars().count() >= 8 && new == again && !self.changing.is_running();
-        if ui.add_enabled(ready, egui::Button::new("Change password")).clicked() {
+        if ui.add_enabled(ready, egui::Button::new("Change password")).clicked() || (entered && ready) {
             let body = serde_json::json!({ "current_password": current, "new_password": new });
-            self.said = None;
+            self.password_said = None;
             self.changing.send_with(shell, |api| async move {
                 api.send(reqwest::Method::POST, "/api/auth/password", Some(body)).await.map(|_| "Password changed. Your other devices are logged out.".to_string()).map_err(|e| e.message)
             });
         }
-        match &self.said {
-            Some(Ok(text)) => {
-                ui.label(RichText::new(text.as_str()).color(P.accent));
-            }
-            Some(Err(err)) => {
-                ui.label(RichText::new(err.as_str()).color(P.danger));
-            }
-            None => {}
-        }
+        show_said(ui, &self.password_said);
 
         section(ui, "Logged in on");
+        show_said(ui, &self.sessions_said);
         match &self.devices {
             None => {
                 ui.label(RichText::new("Asking…").color(P.faint));
@@ -217,13 +236,13 @@ impl AccountTab {
                         ui.label(RichText::new(format!("last used {}{ip} · since {}", day(&device.last_used_at), day(&device.created_at))).color(P.faint));
                         if !device.current && ui.add_enabled(!busy, egui::Button::new("Log out").small()).clicked() {
                             let path = format!("/api/auth/sessions/{}", device.id);
-                            self.said = None;
+                            self.sessions_said = None;
                             self.ending.send_with(shell, |api| async move { api.send(reqwest::Method::DELETE, &path, None).await.map(|_| "Logged out.".to_string()).map_err(|e| e.message) });
                         }
                     });
                 }
                 if devices.len() > 1 && ui.add_enabled(!busy, egui::Button::new("Log out all the others")).clicked() {
-                    self.said = None;
+                    self.sessions_said = None;
                     self.ending.send_with(shell, |api| async move { api.send(reqwest::Method::DELETE, "/api/auth/sessions", None).await.map(|_| "Every other device is logged out.".to_string()).map_err(|e| e.message) });
                 }
             }
@@ -239,47 +258,48 @@ impl AccountTab {
         if address != before {
             // Another address than the one asked about.
             self.checked = None;
-            *self.failed.lock().unwrap() = None;
+            self.address_error = None;
         }
         let answer = self.checked.as_ref().filter(|(asked, _)| *asked == address.trim().trim_end_matches('/')).map(|(_, answer)| answer.lock().unwrap().clone());
+        let saving = self.changing_address.is_running();
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            match &answer {
-                Some(Some(AddressCheck::Same)) => {
-                    if widgets::chip(ui, "Use this address", true) || entered {
-                        let (api, failed, ctx, target) = (shell.api.clone(), self.failed.clone(), ui.ctx().clone(), address.clone());
-                        shell.runtime.spawn(async move {
-                            if let Err(why) = api.change_address(&target).await {
-                                *failed.lock().unwrap() = Some(why);
-                            }
-                            ctx.request_repaint();
-                        });
-                        self.changed = true;
-                        self.editing = None;
-                        self.checked = None;
-                        return;
+            if saving {
+                ui.label(RichText::new("Changing address…").color(P.faint));
+            } else {
+                match &answer {
+                    Some(Some(AddressCheck::Same)) => {
+                        if widgets::chip(ui, "Use this address", true) || entered {
+                            self.address_error = None;
+                            let target = address.clone();
+                            self.changing_address.send_with(shell, |api| async move { api.change_address(&target).await });
+                        }
                     }
-                }
-                Some(None) => {
-                    ui.label(RichText::new("Asking…").color(P.faint));
-                }
-                _ => {
-                    if (widgets::chip(ui, "Check", true) || entered) && !address.trim().is_empty() {
-                        let slot = Arc::new(Mutex::new(None));
-                        let (api, out, ctx, target) = (shell.api.clone(), slot.clone(), ui.ctx().clone(), address.trim().trim_end_matches('/').to_string());
-                        self.checked = Some((target.clone(), slot));
-                        shell.runtime.spawn(async move {
-                            *out.lock().unwrap() = Some(api.check_address(&target).await);
-                            ctx.request_repaint();
-                        });
+                    Some(None) => {
+                        ui.label(RichText::new("Asking…").color(P.faint));
+                    }
+                    _ => {
+                        if (widgets::chip(ui, "Check", true) || entered) && !address.trim().is_empty() {
+                            let slot = Arc::new(Mutex::new(None));
+                            let (api, out, ctx, target) = (shell.api.clone(), slot.clone(), ui.ctx().clone(), address.trim().trim_end_matches('/').to_string());
+                            self.checked = Some((target.clone(), slot));
+                            shell.runtime.spawn(async move {
+                                *out.lock().unwrap() = Some(api.check_address(&target).await);
+                                ctx.request_repaint();
+                            });
+                        }
                     }
                 }
             }
-            if widgets::chip(ui, "Cancel", false) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if !saving && (widgets::chip(ui, "Cancel", false) || ui.input(|i| i.key_pressed(egui::Key::Escape))) {
                 self.editing = None;
                 self.checked = None;
+                self.address_error = None;
             }
         });
+        if let Some(why) = &self.address_error {
+            ui.label(RichText::new(why).color(P.danger));
+        }
         match &answer {
             Some(Some(AddressCheck::Same)) => {
                 ui.label(RichText::new("The same server, and your login works there.").color(P.text));
@@ -289,12 +309,21 @@ impl AccountTab {
             }
             _ => {}
         }
-        if let Some(why) = self.failed.lock().unwrap().clone() {
-            ui.label(RichText::new(why).color(P.danger));
-        }
         if self.editing.is_some() {
             self.editing = Some(address);
         }
         hint(ui, "Only the same server is accepted, found by its identity: nothing is fetched again, and the library, downloads and queue stay. A different server needs a log out and a log in.");
+    }
+}
+
+fn show_said(ui: &mut egui::Ui, said: &Option<Result<String, String>>) {
+    match said {
+        Some(Ok(text)) => {
+            ui.label(RichText::new(text.as_str()).color(P.accent));
+        }
+        Some(Err(err)) => {
+            ui.label(RichText::new(err.as_str()).color(P.danger));
+        }
+        None => {}
     }
 }

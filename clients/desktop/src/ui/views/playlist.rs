@@ -285,9 +285,9 @@ impl PlaylistPage {
             ui.label(RichText::new(&detail.description).color(P.muted));
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let (play_rect, _) = ui.allocate_exact_size(Vec2::new(116.0, 42.0), Sense::hover());
-            if play_button(ui, "playlist-play", play_rect) && !live.is_empty() {
+            if super::album::play_button_enabled(ui, "playlist-play", play_rect, !live.is_empty()) {
                 // (Not the ones just taken out.)
                 let mut tracks = self.table.tracks(&rows);
                 if !self.removed.is_empty() {
@@ -295,7 +295,8 @@ impl PlaylistPage {
                 }
                 shell.act(Action::PlayAll { tracks });
             }
-            ui.add_space(8.0);
+            ui.add_space(6.0);
+            widgets::download_chip(ui, shell, "playlist", &id.to_string(), &detail.name);
             if detail.mine {
                 if widgets::chip(ui, if detail.public { "Public" } else { "Private" }, detail.public) && shell.needs_server("changing a playlist") {
                     shell.playlists.update(id, None, Some(!detail.public), None);
@@ -346,6 +347,22 @@ impl PlaylistPage {
                 }
             }
         });
+        // Guard unsaved playlist inline forms against accidental Esc navigation.
+        let editing_inline = self.describing.as_ref().is_some_and(|(d, _)| *d == id)
+            || self.editing_sort.as_ref().is_some_and(|(d, _)| *d == id)
+            || self.editing_rules.as_ref().is_some_and(|(d, _)| *d == id);
+        if editing_inline {
+            shell.form_dirty = true;
+            if !ui.ctx().egui_wants_keyboard_input()
+                && !shell.modal_open
+                && !shell.palette_open
+                && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+            {
+                self.describing = None;
+                self.editing_sort = None;
+                self.editing_rules = None;
+            }
+        }
         // The description, being written.
         if let Some((_, text)) = self.describing.as_mut().filter(|(d, _)| *d == id) {
             ui.add_space(8.0);
@@ -378,7 +395,7 @@ impl PlaylistPage {
                     );
                     let trimmed = text.trim();
                     let valid = trimmed.is_empty() || crate::catalog::query::parse_sort(trimmed).is_some();
-                    if resp.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && valid {
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && valid && shell.needs_server("changing a playlist's sort") {
                         save = Some(trimmed.to_string());
                     }
                     if ui.add_enabled(valid, egui::Button::new("Save")).clicked() && shell.needs_server("changing a playlist's sort") {

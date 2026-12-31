@@ -243,8 +243,8 @@ mod tests {
         // A frame, so the fonts are loaded.
         let mut output = ctx.run_ui(Default::default(), |_| {});
         output.textures_delta.clear();
-        // (Not "✕" (U+2715): it isn't there. "×" is.)
-        let missing: Vec<char> = "→↓↑←▶−×✓✗♪●…·“”’"
+        // (Not "✕" (U+2715), "⏸", "▾", "▸": not in the bundled fonts.)
+        let missing: Vec<char> = "→↓↑←▶▼‖−×✓✗♪●…·“”’⚠★↔↗"
             .chars()
             .filter(|c| !ctx.fonts_mut(|f| f.has_glyph(&font(14.0, medium()), *c)))
             .collect();

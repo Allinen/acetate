@@ -164,7 +164,7 @@ impl SettingsPage {
 
         ui.label(RichText::new("Settings").font(font(30.0, bold())));
         ui.add_space(12.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for &tab in &tabs {
                 if widgets::chip(ui, tab.name(), tab == self.tab) {
                     self.tab = tab;

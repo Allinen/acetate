@@ -34,7 +34,13 @@ impl ServerTab {
         self.storage.start_with(shell, |api| async move { api.send_json::<Vec<StorageVolume>>(reqwest::Method::GET, "/api/storage", None).await.map_err(|e| e.message) });
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, _shell: &mut Shell) {
+    pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell) {
+        ui.horizontal(|ui| {
+            if crate::ui::widgets::chip(ui, "Refresh", false) {
+                self.opened(shell);
+            }
+        });
+        ui.add_space(8.0);
         match self.storage.get().cloned() {
             None => {
                 ui.label(RichText::new("Adding up…").color(P.faint));

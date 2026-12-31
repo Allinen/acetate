@@ -401,14 +401,16 @@ impl Sync {
                 });
             });
         });
-        let mut keys = String::from(
-            "Enter: this line starts now (then the next) · ←/→ 0.1 s earlier/later · Delete: no time · g: from just before it · ↑/↓ or j/k: another line · Space: pause · Shift+←/→: 5 s back/on · F2 or double click: its words · o: a line after it · h: a heading before it (Verse 1: Wrenfield) · Shift+Delete: remove it · x, Shift+↑/↓: mark · Ctrl+Z: undo",
+        ui.label(
+            RichText::new("Timing: Enter mark line now · ←/→ nudge 0.1 s · Delete clear time · g play from line · Space play/pause · Shift+←/→ seek 5 s")
+                .color(P.faint)
+                .small(),
         );
+        let mut edit_keys = String::from("Lines: ↑/↓ or j/k move · F2 / double-click edit · o insert line · h insert heading · Shift+Delete remove · x / Shift+↑/↓ mark · Ctrl+Z undo");
         if self.languages {
-            keys.push_str(" · l: its language (the marked lines')");
+            edit_keys.push_str(" · l set language");
         }
-        keys.push_str(" · Ctrl+Enter: save · Esc: back to the text");
-        ui.label(RichText::new(keys).color(P.faint).small());
+        ui.label(RichText::new(edit_keys).color(P.faint).small());
         if !self.marked.is_empty() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("{} marked", self.marked.len())).color(P.accent));

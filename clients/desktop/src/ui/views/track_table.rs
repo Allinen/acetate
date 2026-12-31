@@ -472,6 +472,19 @@ impl TrackTable {
             }
         }
 
+        // ---- Empty state (rendered before TableBuilder consumes the full viewport height) ----
+        if self.order.is_empty() {
+            ui.add_space(12.0);
+            ui.label(RichText::new(if self.filter.is_empty() { "No tracks" } else { "Nothing matches the filter" }).color(P.muted));
+            return Shown {
+                selected: None,
+                in_own_order: self.sort == TrackSort::Natural && !self.descending && self.filter.trim().is_empty(),
+                clicked: false,
+                remove: false,
+                restore: Vec::new(),
+            };
+        }
+
         // ---- The table ----
         let columns = TrackTable::columns(shell, options);
         let playing = playing_track(player);
@@ -622,7 +635,7 @@ impl TrackTable {
                             }
                             match c {
                             Column::Position => {
-                                ui.label(RichText::new((at + 1).to_string()).font(font(12.5, medium())).color(P.faint));
+                                ui.label(RichText::new((n + 1).to_string()).font(font(12.5, medium())).color(P.faint));
                             }
                             Column::Number => {
                                 let text = numbers.as_ref().map(|nb| nb.label(t)).unwrap_or_default();
@@ -772,9 +785,6 @@ impl TrackTable {
         if let Some(n) = double {
             self.selected = n;
             self.play_from(shell, rows, n);
-        }
-        if self.order.is_empty() {
-            ui.label(RichText::new(if self.filter.is_empty() { "No tracks" } else { "Nothing matches the filter" }).color(P.muted));
         }
         // Ctrl+L on a list: the selected track's link.
         if options.keys

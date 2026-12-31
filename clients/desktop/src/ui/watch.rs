@@ -93,9 +93,12 @@ impl Watch {
             }
             let position = player.position().unwrap_or(0.0);
             let duration = player.duration().unwrap_or(0.0);
-            let track = Rect::from_min_max(Pos2::new(bar.min.x + 150.0, mid - 3.0), Pos2::new(bar.max.x - 330.0, mid + 3.0));
+            let right_controls = if bar.width() < 560.0 { 250.0 } else { 360.0 };
+            let track_left = bar.min.x + 116.0;
+            let track_right = (bar.max.x - right_controls).max(track_left + 40.0);
+            let track = Rect::from_min_max(Pos2::new(track_left, mid - 3.0), Pos2::new(track_right, mid + 3.0));
             let seek = ui.interact(track.expand2(Vec2::new(0.0, 10.0)), egui::Id::unique("watch-seek"), Sense::click_and_drag());
-            let pointer = seek.interact_pointer_pos().map(|p| ((p.x - track.min.x) / track.width()).clamp(0.0, 1.0));
+            let pointer = seek.interact_pointer_pos().map(|p| ((p.x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0));
             if seek.dragged() {
                 self.dragging = pointer;
             }
@@ -112,9 +115,16 @@ impl Watch {
             let shown_at = self.dragging.map(|f| f as f64 * duration).unwrap_or(position);
             ui.painter().text(Pos2::new(track.min.x - 10.0, mid), Align2::RIGHT_CENTER, clock(shown_at), font(12.0, medium()), P.muted);
             ui.painter().text(Pos2::new(track.max.x + 10.0, mid), Align2::LEFT_CENTER, clock(duration), font(12.0, medium()), P.muted);
-            // Volume, fullscreen, close.
-            let volume_rect = Rect::from_min_size(Pos2::new(bar.max.x - 270.0, mid - 10.0), Vec2::new(140.0, 20.0));
-            let mut volume = self.volume;
+            // Mute, volume, fullscreen, close.
+            let mute_rect = Rect::from_center_size(Pos2::new(bar.max.x - 270.0, mid), Vec2::new(56.0, 28.0));
+            let mute_label = if self.muted { egui::RichText::new("Muted").color(P.danger) } else { egui::RichText::new("Mute") };
+            if ui.put(mute_rect, egui::Button::new(mute_label)).on_hover_text("Toggle mute (M)").clicked() {
+                self.muted = !self.muted;
+                player.set("mute", if self.muted { "yes" } else { "no" });
+            }
+            let vol_w = if bar.width() < 560.0 { 70.0 } else { 104.0 };
+            let volume_rect = Rect::from_min_size(Pos2::new(bar.max.x - 134.0 - vol_w, mid - 10.0), Vec2::new(vol_w, 20.0));
+            let mut volume = if self.muted { 0.0 } else { self.volume };
             let slider = ui.put(volume_rect, egui::Slider::new(&mut volume, 0.0..=100.0).show_value(false));
             if slider.changed() {
                 self.volume = volume;

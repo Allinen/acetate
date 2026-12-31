@@ -235,7 +235,7 @@ impl ShareDialog {
         let qualities = self.qualities.clone().unwrap_or_default();
         let mut make = false;
         let closed = modal::show(ctx, "share-dialog", "Share link", egui::vec2(560.0, 520.0), |ui| {
-            ui.label(RichText::new("Anyone with the link can open it, no account needed. You can take it back in the web UI's Shares.").color(P.muted));
+            ui.label(RichText::new("Anyone with the link can open it, no account needed. You can take it back in Settings → Account.").color(P.muted));
             ui.add_space(10.0);
             ui.add_enabled_ui(can_original, |ui| {
                 ui.checkbox(&mut original, RichText::new("Give the original file").font(font(14.0, medium())));

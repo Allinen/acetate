@@ -392,25 +392,23 @@ impl LostSongsList {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             let filter_id = ui.make_persistent_id("lost-songs-filter");
-            let edit = ui.add(
+            let keys = crate::ui::field::keys(&ctx, filter_id, &self.filter, crate::ui::field::Rules::default());
+            if keys.escape && !self.filter.is_empty() {
+                self.filter.clear();
+                self.selected = 0;
+            }
+            let edit = ui.add(crate::ui::field::keeps_esc(
                 egui::TextEdit::singleline(&mut self.filter)
                     .id(filter_id)
                     .hint_text("Filter by title, artist, date, platform…  (/)")
                     .desired_width(260.0),
-            );
+            ));
             if self.focus_filter {
                 edit.request_focus();
                 self.focus_filter = false;
             }
             if edit.changed() {
                 self.selected = 0;
-            }
-            if edit.has_focus() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-                if !self.filter.is_empty() {
-                    self.filter.clear();
-                    self.selected = 0;
-                }
-                edit.surrender_focus();
             }
             if !self.filter.is_empty() && ui.small_button("×").on_hover_text("Clear filter").clicked() {
                 self.filter.clear();

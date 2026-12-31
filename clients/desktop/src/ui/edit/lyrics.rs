@@ -355,7 +355,7 @@ impl LyricsEditor {
             && let Some(revisions) = l.revisions.as_ref().filter(|r| r.len() > 1)
         {
             ui.add_space(6.0);
-            let text = format!("{} History of these lyrics ({})", if self.history_open { "▾" } else { "▸" }, revisions.len());
+            let text = format!("{} History of these lyrics ({})", if self.history_open { "▼" } else { "▶" }, revisions.len());
             if ui.add(egui::Button::new(RichText::new(text).color(P.muted)).frame(false)).clicked() {
                 self.history_open = !self.history_open;
             }
@@ -368,33 +368,50 @@ impl LyricsEditor {
     /// Timing the lines, in a popup over the page (Esc closes it; the changes stay in the
     /// form, to save there or here with Ctrl+Enter).
     fn sync_popup(&mut self, shell: &mut Shell, catalog: &Catalog, d: &TrackDetail, player: &PlayerView) {
-        let Some(sync) = self.sync.as_mut() else { return };
+        let (Some(sync), Some(open)) = (self.sync.as_mut(), self.open) else { return };
         shell.modal_open = true;
         let language = Some(self.fields.language.trim()).filter(|l| !l.is_empty()).unwrap_or("?").to_string();
+        let dirty = self.fields != self.was;
+        let can_save = dirty && !self.saving && !self.fields.body.trim().is_empty();
         let status = if self.saving {
             ("Saving…".to_string(), P.muted)
         } else if let Some(err) = &self.error {
             (err.clone(), P.danger)
-        } else if self.fields != self.was {
-            ("Not saved yet (Ctrl+Enter saves)".to_string(), P.muted)
+        } else if dirty {
+            ("Not saved yet".to_string(), P.muted)
         } else if self.saved_at.is_some_and(|at| at.elapsed().as_secs() < 5) {
             ("Saved".to_string(), P.accent)
         } else {
             (String::new(), P.muted)
         };
         let mut changed = false;
+        let mut save_now = false;
+        let mut close_now = false;
         let ctx = shell.ctx.clone();
         let title = format!("Timing “{}”", d.title);
         let closed = crate::ui::modal::show(&ctx, "lyrics-sync", &title, egui::Vec2::new(1100.0, 900.0), |ui| {
-            if !status.0.is_empty() {
-                ui.label(RichText::new(&status.0).color(status.1));
-            }
+            ui.horizontal_wrapped(|ui| {
+                if crate::ui::widgets::primary_button(ui, "Save  (Ctrl+Enter)", can_save).clicked() {
+                    save_now = true;
+                }
+                if ui.button("Back  (Esc)").clicked() {
+                    close_now = true;
+                }
+                if !status.0.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(&status.0).color(status.1));
+                }
+            });
+            ui.add_space(6.0);
             changed = sync.show(ui, shell, catalog, d, player, &language);
         });
         if changed {
             self.fields.body = sync.text();
         }
-        if closed {
+        if save_now && can_save {
+            self.save(shell, d.id, open);
+        }
+        if closed || close_now {
             self.sync = None;
         }
     }
@@ -484,7 +501,7 @@ impl LyricsEditor {
         if d.removed_lyrics.is_empty() {
             return;
         }
-        let text = format!("{} Removed ({})", if self.removed_open { "▾" } else { "▸" }, d.removed_lyrics.len());
+        let text = format!("{} Removed ({})", if self.removed_open { "▼" } else { "▶" }, d.removed_lyrics.len());
         if ui.add(egui::Button::new(RichText::new(text).color(P.faint)).frame(false)).clicked() {
             self.removed_open = !self.removed_open;
         }

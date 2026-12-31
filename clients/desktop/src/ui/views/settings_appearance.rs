@@ -16,6 +16,8 @@ pub struct AppearanceTab {
     /// Colors changed and not saved yet: saved when the mouse is let go (a dragged color
     /// changes every frame).
     unsaved: bool,
+    /// Theme name awaiting second-click delete confirmation.
+    confirm_delete: Option<String>,
 }
 
 impl AppearanceTab {
@@ -81,13 +83,25 @@ impl AppearanceTab {
             shell.settings.save(&shell.data_dir);
         }
         ui.add_space(10.0);
-        if widgets::chip(ui, "Delete this theme", false) {
-            shell.settings.custom_themes.remove(index);
-            self.choose(ui.ctx(), shell, theme::DEFAULT_THEME.to_string());
-        }
+        let confirming = self.confirm_delete.as_deref() == Some(shell.settings.theme.as_str());
+        ui.horizontal(|ui| {
+            if confirming {
+                if ui.button(RichText::new("Delete this theme for good").color(P.danger)).clicked() {
+                    self.confirm_delete = None;
+                    shell.settings.custom_themes.remove(index);
+                    self.choose(ui.ctx(), shell, theme::DEFAULT_THEME.to_string());
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_delete = None;
+                }
+            } else if widgets::chip(ui, "Delete this theme", false) {
+                self.confirm_delete = Some(shell.settings.theme.clone());
+            }
+        });
     }
 
     fn choose(&mut self, ctx: &egui::Context, shell: &mut Shell, name: String) {
+        self.confirm_delete = None;
         theme::set_palette(ctx, theme::find(&name, &shell.settings.custom_themes).into());
         shell.settings.theme = name;
         shell.settings.save(&shell.data_dir);
