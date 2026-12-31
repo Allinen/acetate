@@ -9,6 +9,7 @@ use std::sync::{Mutex, OnceLock};
 
 use acetate_audioprint::constellation::{self, MAX_HASH_REPEATS, PROFILE as CONSTELLATION_PROFILE};
 use acetate_audioprint::{FORMAT as PRINT_FORMAT, Print};
+use anyhow::Context;
 use futures_util::TryStreamExt;
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::{Semaphore, watch};
@@ -16,13 +17,23 @@ use uuid::Uuid;
 
 use crate::storage::BlobStore;
 
-/// Bounds concurrent on-demand `ffmpeg` decodes in `ensure_printed` so rapid skipping or
-/// parallel requests cannot spawn unbounded ffmpeg processes.
+fn resolve_print_semaphore_permits(env_workers: Option<&str>, available_parallelism: usize) -> usize {
+    let default = available_parallelism.clamp(2, 4);
+    let configured = env_workers
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    default.max(configured).min(Semaphore::MAX_PERMITS)
+}
+
+/// Bounds concurrent `ffmpeg` decodes in `ensure_printed` so rapid skipping or parallel
+/// requests cannot spawn unbounded ffmpeg processes, while still honoring higher
+/// `ACETATE_PRINT_WORKERS` settings.
 fn print_semaphore() -> &'static Semaphore {
     static SEM: OnceLock<Semaphore> = OnceLock::new();
     SEM.get_or_init(|| {
-        let n = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(2).clamp(2, 4);
-        Semaphore::new(n)
+        let parallelism = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(2);
+        let env_workers = std::env::var("ACETATE_PRINT_WORKERS").ok();
+        Semaphore::new(resolve_print_semaphore_permits(env_workers.as_deref(), parallelism))
     })
 }
 
@@ -305,8 +316,9 @@ pub async fn printed_active_prints(conn: &mut PgConnection) -> sqlx::Result<Vec<
     .await
 }
 
-/// Streams `audio_print_hashes` once to build an in-memory forward list and inverted index
-/// for the active prints mapped in `pid_to_idx` (`0..count`).
+/// Streams `audio_print_hashes` filtered in SQL to the active prints mapped in `pid_to_idx`
+/// (`0..count`) at the current print format and constellation profile, building an in-memory
+/// forward list and inverted index.
 /// Caller must be inside `db::as_system`.
 pub async fn load_coarse_index(
     conn: &mut PgConnection,
@@ -315,9 +327,25 @@ pub async fn load_coarse_index(
 ) -> sqlx::Result<(Vec<Vec<(i32, i32)>>, HashMap<i32, Vec<(u32, i32)>>)> {
     let mut by_idx: Vec<Vec<(i32, i32)>> = vec![Vec::new(); count];
     let mut postings: HashMap<i32, Vec<(u32, i32)>> = HashMap::new();
+    if pid_to_idx.is_empty() {
+        return Ok((by_idx, postings));
+    }
+    let mut active_pids: Vec<i64> = pid_to_idx.keys().copied().collect();
+    active_pids.sort_unstable();
+
     let mut stream = sqlx::query_as::<_, (i32, i64, i32)>(
-        "SELECT hash, print_id, offset_frame FROM audio_print_hashes",
+        r#"
+        SELECT h.hash, h.print_id, h.offset_frame
+        FROM audio_print_hashes h
+        JOIN audio_prints p ON p.id = h.print_id
+        WHERE h.print_id = ANY($1)
+          AND p.format = $2
+          AND p.pd_profile = $3
+        "#,
     )
+    .bind(&active_pids)
+    .bind(PRINT_FORMAT as i32)
+    .bind(CONSTELLATION_PROFILE)
     .fetch(&mut *conn);
     while let Some((hash, print_id, offset_frame)) = stream.try_next().await? {
         if let Some(&idx) = pid_to_idx.get(&print_id) {
@@ -369,29 +397,54 @@ async fn has_current_print(conn: &mut PgConnection, sha256: &str) -> sqlx::Resul
     .await
 }
 
+/// Whether a current audio print exists both on disk and in `audio_prints` for `sha256`,
+/// without reading or parsing the `.aprt` file.
+async fn is_currently_printed(pool: &PgPool, store: &BlobStore, sha256: &str) -> anyhow::Result<bool> {
+    if store.find_print(sha256).await.is_none() {
+        return Ok(false);
+    }
+    let mut tx = super::begin(pool, None).await?;
+    let system = super::as_system(&mut tx).await?;
+    let has_row = has_current_print(&mut tx, sha256).await?;
+    system.end(&mut tx).await?;
+    Ok(has_row)
+}
+
 async fn read_current_print(pool: &PgPool, store: &BlobStore, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
-    let Some(bytes) = store.read_print(sha256).await? else {
+    let Some((_, path)) = store.find_print(sha256).await else {
         return Ok(None);
     };
     let mut tx = super::begin(pool, None).await?;
     let system = super::as_system(&mut tx).await?;
     let has_row = has_current_print(&mut tx, sha256).await?;
     system.end(&mut tx).await?;
-    if has_row && Print::from_bytes(&bytes).is_ok() {
+    if !has_row {
+        return Ok(None);
+    }
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| format!("reading print {}", path.display())),
+    };
+    if Print::from_bytes(&bytes).is_ok() {
         return Ok(Some(bytes));
     }
     Ok(None)
 }
 
-/// Computes, writes to disk, and indexes the audio print for `sha256` if not already current.
-/// Returns the raw `APRT` print bytes (or `None` if the blob is missing on disk).
-pub async fn ensure_printed(pool: &PgPool, store: &BlobStore, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
-    if let Some(bytes) = read_current_print(pool, store, sha256).await? {
-        return Ok(Some(bytes));
+/// Deduplicates concurrent print computations for the same `sha256`. Returns `Ok(Err(ready))`
+/// when `check_ready` finds an existing current print (immediately or after a concurrent
+/// leader completes), or `Ok(Ok(guard))` when the caller should compute and store the print.
+async fn acquire_or_wait<T, F, Fut>(sha256: &str, mut check_ready: F) -> anyhow::Result<Result<InFlightGuard, T>>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Option<T>>>,
+{
+    if let Some(ready) = check_ready().await? {
+        return Ok(Err(ready));
     }
 
-    // Deduplicate concurrent prints of the same sha256.
-    let _guard = loop {
+    loop {
         let state = {
             let mut map = in_flight().lock().unwrap_or_else(|e| e.into_inner());
             if let Some(rx) = map.get(sha256) {
@@ -403,21 +456,24 @@ pub async fn ensure_printed(pool: &PgPool, store: &BlobStore, sha256: &str) -> a
             }
         };
         match state {
-            Ok(guard) => break guard,
+            Ok(guard) => {
+                // Re-check after acquiring singleflight leadership in case a previous leader just finished.
+                if let Some(ready) = check_ready().await? {
+                    return Ok(Err(ready));
+                }
+                return Ok(Ok(guard));
+            }
             Err(mut rx) => {
                 let _ = rx.wait_for(|&done| done).await;
-                if let Some(bytes) = read_current_print(pool, store, sha256).await? {
-                    return Ok(Some(bytes));
+                if let Some(ready) = check_ready().await? {
+                    return Ok(Err(ready));
                 }
             }
         }
-    };
-
-    // Re-check after acquiring singleflight leadership in case a previous leader just finished.
-    if let Some(bytes) = read_current_print(pool, store, sha256).await? {
-        return Ok(Some(bytes));
     }
+}
 
+async fn compute_and_store_print(pool: &PgPool, store: &BlobStore, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
     let Some((volume, blob_path)) = store.find(sha256).await else {
         return Ok(None);
     };
@@ -452,4 +508,222 @@ pub async fn ensure_printed(pool: &PgPool, store: &BlobStore, sha256: &str) -> a
     tx.commit().await?;
 
     Ok(Some(print_bytes))
+}
+
+/// Computes, writes to disk, and indexes the audio print for `sha256` if not already current.
+/// Returns the raw `APRT` print bytes (or `None` if the blob is missing on disk).
+pub async fn ensure_printed(pool: &PgPool, store: &BlobStore, sha256: &str) -> anyhow::Result<Option<Vec<u8>>> {
+    let _guard = match acquire_or_wait(sha256, || read_current_print(pool, store, sha256)).await? {
+        Ok(guard) => guard,
+        Err(bytes) => return Ok(Some(bytes)),
+    };
+    compute_and_store_print(pool, store, sha256).await
+}
+
+/// Ensures a current audio print exists on disk and in `audio_prints` for `sha256`, without
+/// reading or parsing `.aprt` bytes from disk when checking existence. Returns `false` if
+/// the source blob is missing on disk.
+pub async fn ensure_print_exists(pool: &PgPool, store: &BlobStore, sha256: &str) -> anyhow::Result<bool> {
+    let _guard = match acquire_or_wait(sha256, || async {
+        Ok(is_currently_printed(pool, store, sha256).await?.then_some(()))
+    })
+    .await?
+    {
+        Ok(guard) => guard,
+        Err(()) => return Ok(true),
+    };
+    Ok(compute_and_store_print(pool, store, sha256).await?.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use serde_json::json;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    use super::*;
+
+    fn fake_sha(seed: u8) -> String {
+        format!("{seed:02x}").repeat(32)
+    }
+
+    #[test]
+    fn print_semaphore_respects_env_workers() {
+        // Without ACETATE_PRINT_WORKERS, defaults to available_parallelism.clamp(2, 4).
+        assert_eq!(resolve_print_semaphore_permits(None, 1), 2);
+        assert_eq!(resolve_print_semaphore_permits(None, 2), 2);
+        assert_eq!(resolve_print_semaphore_permits(None, 3), 3);
+        assert_eq!(resolve_print_semaphore_permits(None, 8), 4);
+        assert_eq!(resolve_print_semaphore_permits(None, 32), 4);
+
+        // Higher ACETATE_PRINT_WORKERS settings are honored rather than capped at 4.
+        assert_eq!(resolve_print_semaphore_permits(Some("6"), 8), 6);
+        assert_eq!(resolve_print_semaphore_permits(Some("8"), 16), 8);
+        assert_eq!(resolve_print_semaphore_permits(Some(" 16 "), 4), 16);
+
+        // Zero (background disabled), default-level 1, or unparseable values keep the
+        // on-demand floor and never yield 0 permits.
+        assert_eq!(resolve_print_semaphore_permits(Some("0"), 8), 4);
+        assert_eq!(resolve_print_semaphore_permits(Some("1"), 8), 4);
+        assert_eq!(resolve_print_semaphore_permits(Some(""), 3), 3);
+        assert_eq!(resolve_print_semaphore_permits(Some("not-a-number"), 8), 4);
+
+        // Extremely large values are clamped so Semaphore::new cannot panic.
+        let max = resolve_print_semaphore_permits(Some(&usize::MAX.to_string()), 8);
+        assert_eq!(max, Semaphore::MAX_PERMITS);
+        let _ = Semaphore::new(max);
+    }
+
+    #[sqlx::test]
+    async fn load_coarse_index_filters_in_sql_to_active_current_prints(
+        _: PgPoolOptions,
+        connect: PgConnectOptions,
+    ) -> anyhow::Result<()> {
+        let pool = crate::db::test_app_pool(connect).await?;
+        let mut tx = crate::db::begin(&pool, None).await?;
+        let system = crate::db::as_system(&mut tx).await?;
+
+        let sha_active = fake_sha(1);
+        let sha_inactive = fake_sha(2);
+        let sha_old_format = fake_sha(3);
+        let sha_old_profile = fake_sha(4);
+        let info = json!({});
+
+        let pid_active = upsert_print(
+            &mut tx,
+            &sha_active,
+            "main",
+            100,
+            2,
+            &info,
+            &[(101, 10), (202, 20)],
+        )
+        .await?;
+
+        // An active-format print not in `pid_to_idx` with many hashes (e.g. merged/purged).
+        let bulk_hashes: Vec<(i32, i32)> = (0..1000).map(|i| (10_000 + i, i)).collect();
+        let _pid_inactive = upsert_print(
+            &mut tx,
+            &sha_inactive,
+            "main",
+            100,
+            bulk_hashes.len() as i32,
+            &info,
+            &bulk_hashes,
+        )
+        .await?;
+
+        // Prints with stale format or stale pd_profile.
+        let pid_old_format: i64 = sqlx::query_scalar(
+            "INSERT INTO audio_prints (sha256, format, pd_profile, volume, size_bytes, hash_count, info) \
+             VALUES ($1, $2, $3, 'main', 100, 1, '{}') RETURNING id",
+        )
+        .bind(&sha_old_format)
+        .bind(PRINT_FORMAT as i32 - 1)
+        .bind(CONSTELLATION_PROFILE)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO audio_print_hashes (hash, print_id, offset_frame) VALUES (303, $1, 30)")
+            .bind(pid_old_format)
+            .execute(&mut *tx)
+            .await?;
+
+        let pid_old_profile: i64 = sqlx::query_scalar(
+            "INSERT INTO audio_prints (sha256, format, pd_profile, volume, size_bytes, hash_count, info) \
+             VALUES ($1, $2, $3, 'main', 100, 1, '{}') RETURNING id",
+        )
+        .bind(&sha_old_profile)
+        .bind(PRINT_FORMAT as i32)
+        .bind(CONSTELLATION_PROFILE - 1)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO audio_print_hashes (hash, print_id, offset_frame) VALUES (404, $1, 40)")
+            .bind(pid_old_profile)
+            .execute(&mut *tx)
+            .await?;
+
+        // Even if stale print IDs are present in `pid_to_idx`, SQL filters them out.
+        let pid_to_idx = HashMap::from([
+            (pid_active, 0u32),
+            (pid_old_format, 1u32),
+            (pid_old_profile, 2u32),
+        ]);
+        let (by_idx, postings) = load_coarse_index(&mut tx, &pid_to_idx, 3).await?;
+        assert_eq!(by_idx[0], vec![(101, 10), (202, 20)]);
+        assert!(by_idx[1].is_empty(), "stale format print must be filtered in SQL");
+        assert!(by_idx[2].is_empty(), "stale pd_profile print must be filtered in SQL");
+        assert_eq!(postings.len(), 2);
+        assert_eq!(postings[&101], vec![(0, 10)]);
+        assert_eq!(postings[&202], vec![(0, 20)]);
+
+        // Empty `pid_to_idx` short-circuits without returning any hashes.
+        let (empty_by_idx, empty_postings) = load_coarse_index(&mut tx, &HashMap::new(), 0).await?;
+        assert!(empty_by_idx.is_empty());
+        assert!(empty_postings.is_empty());
+
+        system.end(&mut tx).await?;
+        Ok(())
+    }
+
+    #[sqlx::test]
+    async fn ensure_print_exists_skips_reading_and_parsing_aprt(
+        _: PgPoolOptions,
+        connect: PgConnectOptions,
+    ) -> anyhow::Result<()> {
+        let pool = crate::db::test_app_pool(connect).await?;
+        let dir = tempfile::tempdir()?;
+        let store = BlobStore::open(dir.path())?;
+
+        // 1. Current DB row + print file on disk (with non-APRT placeholder bytes and no
+        //    audio blob): `ensure_print_exists` checks existence without reading/parsing
+        //    `.aprt`, whereas `ensure_printed` still validates the bytes.
+        let existing_sha = fake_sha(0xaa);
+        store.write_print(&existing_sha, "main", b"not-parsed-by-worker", b"").await?;
+        {
+            let mut tx = crate::db::begin(&pool, None).await?;
+            let system = crate::db::as_system(&mut tx).await?;
+            upsert_print(&mut tx, &existing_sha, "main", 20, 0, &json!({}), &[]).await?;
+            system.end(&mut tx).await?;
+            tx.commit().await?;
+        }
+        assert!(ensure_print_exists(&pool, &store, &existing_sha).await?);
+        assert_eq!(store.read_print(&existing_sha).await?.as_deref(), Some(&b"not-parsed-by-worker"[..]));
+        // `ensure_printed` parses the `.aprt`, rejects the placeholder, and sees no audio blob.
+        assert!(ensure_printed(&pool, &store, &existing_sha).await?.is_none());
+
+        // 2. Missing blob with no current print returns `Ok(false)`.
+        let missing_sha = fake_sha(0xbb);
+        assert!(!ensure_print_exists(&pool, &store, &missing_sha).await?);
+
+        // 3. Stale format/profile print on disk + real audio blob: `ensure_print_exists`
+        //    recomputes and stores a valid current print.
+        let audio_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("test-audio")
+            .join("01 - Glass Harbor.flac");
+        let audio_bytes = tokio::fs::read(&audio_path).await?;
+        let real_sha = store.put_bytes(&audio_bytes).await?;
+        store.write_print(&real_sha, "main", b"stale-aprt", b"").await?;
+        {
+            let mut tx = crate::db::begin(&pool, None).await?;
+            let system = crate::db::as_system(&mut tx).await?;
+            sqlx::query(
+                "INSERT INTO audio_prints (sha256, format, pd_profile, volume, size_bytes, hash_count, info) \
+                 VALUES ($1, $2, $3, 'main', 10, 0, '{}')",
+            )
+            .bind(&real_sha)
+            .bind(PRINT_FORMAT as i32 - 1)
+            .bind(CONSTELLATION_PROFILE)
+            .execute(&mut *tx)
+            .await?;
+            system.end(&mut tx).await?;
+            tx.commit().await?;
+        }
+
+        assert!(ensure_print_exists(&pool, &store, &real_sha).await?);
+        let bytes = ensure_printed(&pool, &store, &real_sha).await?.expect("printed bytes");
+        assert!(Print::from_bytes(&bytes).is_ok());
+
+        Ok(())
+    }
 }

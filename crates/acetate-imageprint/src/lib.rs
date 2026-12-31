@@ -63,7 +63,7 @@ impl MatchKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ImageMatch {
     pub kind: MatchKind,
     pub phash_dist: u8,
@@ -364,6 +364,78 @@ fn compute_128x128_metrics(a: &image::RgbImage, b: &image::RgbImage) -> PixelMet
         mean_chroma,
         p98_chroma,
     }
+}
+
+/// Compact pre-downsampled cover image ready for repeated 128×128 pair comparisons.
+///
+/// Retains only the 128×128 RGB frame (~48 KiB) plus precomputed 32×32 perceptual hashes
+/// and color signature, so a cover participating in many same-owner pairs is read, decoded,
+/// and resized once without keeping full-resolution frames in RAM.
+#[derive(Debug, Clone)]
+pub struct PreparedImage {
+    width: u32,
+    height: u32,
+    rgb_128: image::RgbImage,
+    phash: u64,
+    dhash: u64,
+    color_sig: Vec<u8>,
+}
+
+impl PreparedImage {
+    /// Downsamples an already-decoded image for repeated calls to [`compare_prepared`].
+    pub fn from_image(img: &DynamicImage) -> Self {
+        let (width, height) = img.dimensions();
+        let resized = image::imageops::resize(img, 128, 128, image::imageops::FilterType::Triangle);
+        let rgb_128 = DynamicImage::ImageRgba8(resized).to_rgb8();
+        let small = fast_downsample_32x32_rgb(img, 0, 0, width, height);
+        Self {
+            width,
+            height,
+            rgb_128,
+            phash: compute_phash_from_32x32(&small),
+            dhash: compute_dhash_from_32x32(&small),
+            color_sig: compute_color_sig_from_32x32(&small),
+        }
+    }
+
+    /// Decodes raw image bytes with the standard limits and prepares them for comparison.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let img = decode_bytes(bytes)?;
+        Ok(Self::from_image(&img))
+    }
+}
+
+/// Compares two pre-prepared cover images using the same 128×128 metrics and thresholds
+/// as [`compare_images`].
+pub fn compare_prepared(a: &PreparedImage, b: &PreparedImage) -> Option<ImageMatch> {
+    let ar_a = (a.width as f32) / (a.height.max(1) as f32);
+    let ar_b = (b.width as f32) / (b.height.max(1) as f32);
+    let ar_ratio = ar_a.max(ar_b) / ar_a.min(ar_b).max(0.01);
+
+    if ar_ratio > 1.06 {
+        return None;
+    }
+
+    let m = compute_128x128_metrics(&a.rgb_128, &b.rgb_128);
+    if m.ssim >= 0.94
+        && m.p02_ssim >= 0.85
+        && m.mae <= 8.0
+        && m.mean_chroma <= 12.0
+        && m.p98_chroma <= 35.0
+    {
+        let phash_dist = (a.phash ^ b.phash).count_ones() as u8;
+        let dhash_dist = (a.dhash ^ b.dhash).count_ones() as u8;
+        let color_dist = color_distance(&a.color_sig, &b.color_sig);
+        return Some(ImageMatch {
+            kind: MatchKind::VisualDuplicate,
+            phash_dist,
+            dhash_dist,
+            color_dist,
+            pixel_metrics: Some(m),
+        });
+    }
+
+    None
 }
 
 /// Compares two decoded images directly at 128×128 using area/bilinear downsampling,
@@ -1617,5 +1689,34 @@ mod tests {
         // Same resolution, format, and size: more existing uses wins.
         assert_eq!(pick_identical_winner(&small_jpg, 3, &small_jpg, 1), std::cmp::Ordering::Greater);
         assert_eq!(pick_identical_winner(&small_jpg, 2, &small_jpg, 2), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn compare_prepared_matches_compare_images_across_cases() {
+        let orig = make_realistic_cover(500, 500, false);
+        let resized = orig.resize_exact(320, 320, image::imageops::FilterType::Lanczos3);
+        let wide = make_realistic_cover(960, 540, false);
+        let other = make_realistic_cover(500, 500, true);
+        let mut retinted = orig.to_rgb8();
+        for p in retinted.pixels_mut() {
+            let y = 0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32;
+            p[0] = (y * 1.45).clamp(0.0, 255.0) as u8;
+            p[1] = (y * 0.72).clamp(0.0, 255.0) as u8;
+            p[2] = (y * 0.72).clamp(0.0, 255.0) as u8;
+        }
+        let retinted = DynamicImage::ImageRgb8(retinted);
+
+        let images = [&orig, &resized, &wide, &other, &retinted];
+        let prepared: Vec<PreparedImage> = images.iter().map(|img| PreparedImage::from_image(img)).collect();
+
+        for i in 0..images.len() {
+            for j in i..images.len() {
+                assert_eq!(
+                    compare_prepared(&prepared[i], &prepared[j]),
+                    compare_images(images[i], images[j]),
+                    "mismatch for pair ({i}, {j})"
+                );
+            }
+        }
     }
 }
