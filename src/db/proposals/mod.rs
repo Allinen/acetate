@@ -597,25 +597,24 @@ pub async fn follow_artist_merge(conn: &mut PgConnection, from: Uuid, into: Uuid
 
     // Account proposals targeting `from` (`to.artist_id = from`): retarget to `into`, or
     // settle if moving an account that's already on `into`.
-    let targeting_from: Vec<(Uuid, Option<Uuid>, serde_json::Value)> = sqlx::query_as(
+    let targeting_from = sqlx::query!(
         "SELECT id, artist_id, proposal FROM proposals
          WHERE kind = 'account' AND resolved_at IS NULL
            AND proposal #>> '{to,artist_id}' = $1
          ORDER BY id",
+        from.to_string()
     )
-    .bind(from.to_string())
     .fetch_all(&mut *conn)
     .await?;
-    for (id, artist_id, mut proposal) in targeting_from {
-        if artist_id == Some(into) {
-            resolve(conn, id, "the artists were merged").await?;
+    for row in targeting_from {
+        if row.artist_id == Some(into) {
+            resolve(conn, row.id, "the artists were merged").await?;
         } else {
+            let mut proposal = row.proposal;
             if let Some(to) = proposal.get_mut("to").and_then(|v| v.as_object_mut()) {
                 to.insert("artist_id".into(), serde_json::Value::String(into.to_string()));
             }
-            sqlx::query("UPDATE proposals SET proposal = $2 WHERE id = $1")
-                .bind(id)
-                .bind(&proposal)
+            sqlx::query!("UPDATE proposals SET proposal = $2 WHERE id = $1", row.id, proposal)
                 .execute(&mut *conn)
                 .await?;
         }
@@ -623,13 +622,13 @@ pub async fn follow_artist_merge(conn: &mut PgConnection, from: Uuid, into: Uuid
 
     // Artist proposals on other artists that wanted to merge `from` into them: `from` is
     // already merged now.
-    let merging_from: Vec<Uuid> = sqlx::query_scalar(
+    let merging_from = sqlx::query_scalar!(
         "SELECT id FROM proposals
          WHERE kind = 'artist' AND resolved_at IS NULL
            AND proposal #>> '{patch,merge_from}' = $1
          ORDER BY id",
+        from.to_string()
     )
-    .bind(from.to_string())
     .fetch_all(&mut *conn)
     .await?;
     for id in merging_from {
@@ -641,27 +640,25 @@ pub async fn follow_artist_merge(conn: &mut PgConnection, from: Uuid, into: Uuid
 /// Moves open album proposals from `from` to `into` when albums are merged, settling
 /// duplicates that share the same key on `into`.
 pub async fn follow_album_merge(conn: &mut PgConnection, from: Uuid, into: Uuid) -> anyhow::Result<()> {
-    let open: Vec<(Uuid, serde_json::Value)> = sqlx::query_as(
+    let open = sqlx::query!(
         "SELECT id, proposal FROM proposals WHERE kind = 'album' AND album_id = $1 AND resolved_at IS NULL ORDER BY id",
+        from
     )
-    .bind(from)
     .fetch_all(&mut *conn)
     .await?;
-    for (id, proposal) in open {
-        let key = proposal["key"].as_str().unwrap_or_default();
-        let duplicate: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM proposals WHERE kind = 'album' AND album_id = $1 AND proposal ->> 'key' = $2 AND resolved_at IS NULL)",
+    for row in open {
+        let key = row.proposal["key"].as_str().unwrap_or_default();
+        let duplicate = sqlx::query_scalar!(
+            r#"SELECT EXISTS (SELECT 1 FROM proposals WHERE kind = 'album' AND album_id = $1 AND proposal ->> 'key' = $2 AND resolved_at IS NULL) AS "duplicate!""#,
+            into,
+            key
         )
-        .bind(into)
-        .bind(key)
         .fetch_one(&mut *conn)
         .await?;
         if duplicate {
-            resolve(conn, id, "the same proposal is open on the album it was merged into").await?;
+            resolve(conn, row.id, "the same proposal is open on the album it was merged into").await?;
         } else {
-            sqlx::query("UPDATE proposals SET album_id = $2 WHERE id = $1")
-                .bind(id)
-                .bind(into)
+            sqlx::query!("UPDATE proposals SET album_id = $2 WHERE id = $1", row.id, into)
                 .execute(&mut *conn)
                 .await?;
         }
@@ -671,10 +668,10 @@ pub async fn follow_album_merge(conn: &mut PgConnection, from: Uuid, into: Uuid)
 
 /// Settles open proposals on an extra (e.g. a lost song that was taken off or merged).
 pub async fn resolve_for_extra(conn: &mut PgConnection, extra: Uuid, resolution: &str) -> anyhow::Result<()> {
-    let open: Vec<Uuid> = sqlx::query_scalar(
+    let open = sqlx::query_scalar!(
         "SELECT id FROM proposals WHERE extra_id = $1 AND resolved_at IS NULL ORDER BY id",
+        extra
     )
-    .bind(extra)
     .fetch_all(&mut *conn)
     .await?;
     for id in open {

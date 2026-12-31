@@ -251,3 +251,305 @@ async fn a_duplicate_merged_since_shows_where_it_went(_: PgPoolOptions, connect:
     Ok(())
 }
 
+#[sqlx::test]
+async fn every_automatic_review_kind_is_covered_and_indexed(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let auto_kinds: Vec<String> = sqlx::query_scalar(
+        "SELECT word FROM vocabulary
+         WHERE list = 'review_kind' AND (data ->> 'automatic')::boolean
+         ORDER BY word",
+    )
+    .fetch_all(&lib.owner)
+    .await?;
+    assert_eq!(
+        auto_kinds,
+        [
+            "credits_in_title",
+            "missing_album",
+            "missing_artists",
+            "missing_cover",
+            "missing_date",
+            "missing_title",
+            "weak_source",
+        ],
+        "automatic review_kind vocabulary drifted from the rules covered by review_tests"
+    );
+
+    let indexdef: String = sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'review_flags_one_open_automatic'",
+    )
+    .fetch_one(&lib.owner)
+    .await?;
+    for kind in &auto_kinds {
+        assert!(indexdef.contains(&format!("'{kind}'")), "unique index is missing automatic kind `{kind}`: {indexdef}");
+    }
+
+    // Repeated check_track calls are idempotent and never duplicate open flags.
+    sqlx::query("SELECT check_track($1)").bind(lib.o).execute(&lib.owner).await?;
+    sqlx::query("SELECT check_track($1)").bind(lib.o).execute(&lib.owner).await?;
+    assert_eq!(kinds(&lib, lib.o).await?, ["missing_album", "missing_cover"]);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn missing_title_artists_and_date_rules_raise_and_settle(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    add_cover(&lib, CoverOwner::Album(lib.album)).await?;
+    assert!(kinds(&lib, lib.v).await?.is_empty());
+
+    // missing_title: empty and space-only titles raise; restoring settles.
+    for blank in ["", "   "] {
+        sqlx::query("UPDATE tracks SET title = $2 WHERE id = $1").bind(lib.v).bind(blank).execute(&lib.owner).await?;
+        assert_eq!(kinds(&lib, lib.v).await?, ["missing_title"], "blank title {blank:?}");
+    }
+    sqlx::query("UPDATE tracks SET title = 'Song V' WHERE id = $1").bind(lib.v).execute(&lib.owner).await?;
+    assert!(kinds(&lib, lib.v).await?.is_empty());
+
+    // missing_artists: removing all credits raises; adding one back settles.
+    sqlx::query("DELETE FROM track_credits WHERE track_id = $1").bind(lib.v).execute(&lib.owner).await?;
+    assert_eq!(kinds(&lib, lib.v).await?, ["missing_artists"]);
+    sqlx::query("INSERT INTO track_credits (track_id, artist_id, role, position) VALUES ($1, $2, 'primary', 0)")
+        .bind(lib.v)
+        .bind(lib.both)
+        .execute(&lib.owner)
+        .await?;
+    assert!(kinds(&lib, lib.v).await?.is_empty());
+
+    // missing_date: off by default, then catches NULL/empty/whitespace once enabled.
+    let mut tx = db::begin(&lib.owner, None).await?;
+    db::review::set_checked(&mut tx, "missing_date", true).await?;
+    tx.commit().await?;
+    assert_eq!(kinds(&lib, lib.v).await?, ["missing_date"]);
+    sqlx::query("UPDATE tracks SET release_date = '2025-01-02' WHERE id = $1").bind(lib.v).execute(&lib.owner).await?;
+    assert!(kinds(&lib, lib.v).await?.is_empty());
+    sqlx::query("UPDATE tracks SET release_date = '   ' WHERE id = $1").bind(lib.v).execute(&lib.owner).await?;
+    assert_eq!(kinds(&lib, lib.v).await?, ["missing_date"]);
+    sqlx::query("UPDATE tracks SET release_date = '2025' WHERE id = $1").bind(lib.v).execute(&lib.owner).await?;
+    assert!(kinds(&lib, lib.v).await?.is_empty());
+    Ok(())
+}
+
+#[sqlx::test]
+async fn credits_in_title_matches_every_pattern_and_respects_boundaries(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let cases = [
+        ("Song (feat. Ann)", true),
+        ("Song (FEAT Ann)", true),
+        ("Song [ft. Ann]", true),
+        ("Song {ft Ann}", true),
+        ("Song - featuring Ann", true),
+        ("feat. Ann", true),
+        ("Song w/ Ann", true),
+        ("Song W/ Ann", true),
+        ("Song [prod. Bo]", true),
+        ("Song (prod Bo)", true),
+        ("Song - produced by Bo", true),
+        ("Song prod.", true),
+        ("Defeat", false),
+        ("Defeat w/o you", false),
+        ("Song W/O You", false),
+        ("Featured Track", false),
+        ("Production Notes", false),
+        ("Soft Landing", false),
+        ("Reproduced by Hand", false),
+        ("Plain Title", false),
+    ];
+    for (title, expected) in cases {
+        sqlx::query("UPDATE tracks SET title = $2 WHERE id = $1").bind(lib.v).bind(title).execute(&lib.owner).await?;
+        assert_eq!(
+            kinds(&lib, lib.v).await?.contains(&"credits_in_title".to_string()),
+            expected,
+            "title {title:?}"
+        );
+    }
+    Ok(())
+}
+
+#[sqlx::test]
+async fn main_album_precedence_and_album_updates_recheck_tracks(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    // Create a covered single and an uncovered real album.
+    let mut tx = db::begin(&lib.owner, None).await?;
+    let single = db::revisions::create_album(
+        &mut tx,
+        &crate::model::AlbumData { title: "Single S".into(), kind: "single".into(), ..Default::default() },
+        crate::db::revisions::Source::Import,
+        "",
+    )
+    .await?;
+    let real_album = db::revisions::create_album(
+        &mut tx,
+        &crate::model::AlbumData { title: "Real Album".into(), kind: "album".into(), ..Default::default() },
+        crate::db::revisions::Source::Import,
+        "",
+    )
+    .await?;
+    tx.commit().await?;
+    add_cover(&lib, CoverOwner::Album(single)).await?;
+
+    // Putting O on the covered single satisfies both missing_album and missing_cover.
+    sqlx::query("INSERT INTO album_tracks (album_id, track_id) VALUES ($1, $2)")
+        .bind(single)
+        .bind(lib.o)
+        .execute(&lib.owner)
+        .await?;
+    assert!(kinds(&lib, lib.o).await?.is_empty());
+
+    // Adding O to an uncovered real album makes the real album its main_album -> missing_cover returns.
+    sqlx::query("INSERT INTO album_tracks (album_id, track_id) VALUES ($1, $2)")
+        .bind(real_album)
+        .bind(lib.o)
+        .execute(&lib.owner)
+        .await?;
+    assert_eq!(kinds(&lib, lib.o).await?, ["missing_cover"]);
+
+    // Changing the real album to a single (albums_check_missing trigger) makes the older covered single win again.
+    sqlx::query("UPDATE albums SET kind = 'single' WHERE id = $1")
+        .bind(real_album)
+        .execute(&lib.owner)
+        .await?;
+    assert!(kinds(&lib, lib.o).await?.is_empty());
+
+    // Removing O from real_album and merging `single` away leaves O with no unmerged album -> missing_album + missing_cover.
+    sqlx::query("DELETE FROM album_tracks WHERE album_id = $1 AND track_id = $2")
+        .bind(real_album)
+        .bind(lib.o)
+        .execute(&lib.owner)
+        .await?;
+    sqlx::query("UPDATE albums SET merged_into = $2 WHERE id = $1")
+        .bind(single)
+        .bind(real_album)
+        .execute(&lib.owner)
+        .await?;
+    assert_eq!(kinds(&lib, lib.o).await?, ["missing_album", "missing_cover"]);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn weak_source_treats_unknown_trashed_and_bare_custom_as_weak(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    add_cover(&lib, CoverOwner::Album(lib.album)).await?;
+    assert!(kinds(&lib, lib.v).await?.is_empty());
+
+    // Trash V's initial source -> no sources left -> weak_source.
+    let initial: Uuid = sqlx::query_scalar("SELECT id FROM sources WHERE track_id = $1").bind(lib.v).fetch_one(&lib.owner).await?;
+    sqlx::query("UPDATE sources SET trashed_at = now() WHERE id = $1").bind(initial).execute(&lib.owner).await?;
+    assert_eq!(kinds(&lib, lib.v).await?, ["weak_source"]);
+
+    // An `unknown` platform source is still weak even with a description (migration 0089 rule).
+    let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
+    let unknown = crate::model::sources::validate(
+        crate::model::sources::Kind::Track,
+        crate::model::sources::NewSource {
+            platform: "unknown".into(),
+            source_id: None,
+            captured_at: None,
+            secondary_source: None,
+            data: serde_json::json!({ "description": "found on an old hard drive" }),
+        },
+    )?;
+    db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.v), &unknown).await?;
+    tx.commit().await?;
+    assert_eq!(kinds(&lib, lib.v).await?, ["weak_source"]);
+
+    // A custom source with whitespace-only description and url is still weak.
+    let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
+    let blank_custom = crate::model::sources::validate(
+        crate::model::sources::Kind::Track,
+        crate::model::sources::NewSource {
+            platform: "custom".into(),
+            source_id: None,
+            captured_at: None,
+            secondary_source: None,
+            data: serde_json::json!({ "label": "archive", "description": "   ", "url": "  " }),
+        },
+    )?;
+    let custom_id = db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.v), &blank_custom).await?.source_id;
+    tx.commit().await?;
+    assert_eq!(kinds(&lib, lib.v).await?, ["weak_source"]);
+
+    // Adding a snapshot with a url (no description) makes the custom source strong.
+    let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
+    let url_custom = crate::model::sources::validate(
+        crate::model::sources::Kind::Track,
+        crate::model::sources::NewSource {
+            platform: "custom".into(),
+            source_id: Some(custom_id),
+            captured_at: None,
+            secondary_source: None,
+            data: serde_json::json!({ "label": "archive", "url": "https://example.com/track" }),
+        },
+    )?;
+    db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.v), &url_custom).await?;
+    tx.commit().await?;
+    assert!(kinds(&lib, lib.v).await?.is_empty());
+
+    // A newer bare snapshot makes it weak again; a structured platform source (qobuz) settles it.
+    let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
+    let bare_again = crate::model::sources::validate(
+        crate::model::sources::Kind::Track,
+        crate::model::sources::NewSource {
+            platform: "custom".into(),
+            source_id: Some(custom_id),
+            captured_at: None,
+            secondary_source: None,
+            data: serde_json::json!({ "label": "archive" }),
+        },
+    )?;
+    db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.v), &bare_again).await?;
+    tx.commit().await?;
+    assert_eq!(kinds(&lib, lib.v).await?, ["weak_source"]);
+
+    let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
+    let qobuz = crate::model::sources::validate(
+        crate::model::sources::Kind::Track,
+        crate::model::sources::NewSource {
+            platform: "qobuz".into(),
+            source_id: None,
+            captured_at: None,
+            secondary_source: None,
+            data: serde_json::json!({ "song_id": 123456 }),
+        },
+    )?;
+    let qobuz_id = db::sources::add_snapshot(&mut tx, crate::model::sources::SourceOwner::Track(lib.v), &qobuz).await?.source_id;
+    tx.commit().await?;
+    assert!(kinds(&lib, lib.v).await?.is_empty());
+
+    // Trashing the strong source raises weak_source again.
+    let mut tx = db::begin(&lib.app, Some(lib.carol)).await?;
+    db::sources::trash(&mut tx, qobuz_id).await?;
+    tx.commit().await?;
+    assert_eq!(kinds(&lib, lib.v).await?, ["weak_source"]);
+    Ok(())
+}
+
+#[sqlx::test]
+async fn merging_a_track_settles_all_its_automatic_flags(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    // Make O lack title, artists, album, cover, and strong source all at once.
+    sqlx::query("UPDATE tracks SET title = '' WHERE id = $1").bind(lib.o).execute(&lib.owner).await?;
+    sqlx::query("DELETE FROM track_credits WHERE track_id = $1").bind(lib.o).execute(&lib.owner).await?;
+    sqlx::query("UPDATE sources SET trashed_at = now() WHERE track_id = $1").bind(lib.o).execute(&lib.owner).await?;
+    assert_eq!(
+        kinds(&lib, lib.o).await?,
+        ["missing_album", "missing_artists", "missing_cover", "missing_title", "weak_source"]
+    );
+
+    // Merging O into V settles every open automatic flag as `fixed` and empties track_missing.
+    sqlx::query("UPDATE tracks SET merged_into = $2 WHERE id = $1").bind(lib.o).bind(lib.v).execute(&lib.owner).await?;
+    assert!(kinds(&lib, lib.o).await?.is_empty());
+    let unresolved_or_wrong: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM review_flags WHERE track_id = $1 AND (resolved_at IS NULL OR resolution <> 'fixed')",
+    )
+    .bind(lib.o)
+    .fetch_one(&lib.owner)
+    .await?;
+    assert_eq!(unresolved_or_wrong, 0);
+    let recorded: Vec<String> = sqlx::query_scalar("SELECT missing FROM track_missing WHERE track_id = $1")
+        .bind(lib.o)
+        .fetch_one(&lib.owner)
+        .await?;
+    assert!(recorded.is_empty());
+    Ok(())
+}
+

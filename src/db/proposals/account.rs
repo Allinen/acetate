@@ -276,11 +276,11 @@ async fn create_target_artist(conn: &mut PgConnection, new: &NewArtist, reason: 
     let disambiguation = new.disambiguation.trim();
     // Reuse a unique existing artist with the same name and disambiguation so bulk-adopting
     // multiple account proposals for the same newcomer doesn't create duplicate artists.
-    let existing: Vec<Uuid> = sqlx::query_scalar(
+    let existing = sqlx::query_scalar!(
         "SELECT id FROM artists WHERE merged_into IS NULL AND lower(name) = lower($1) AND lower(disambiguation) = lower($2) LIMIT 2",
+        name,
+        disambiguation
     )
-    .bind(name)
-    .bind(disambiguation)
     .fetch_all(&mut *conn)
     .await?;
     if existing.len() == 1 {

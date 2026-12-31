@@ -3,14 +3,8 @@
 # is a source counts).
 [extension]
 name = "stores"
-title = "Stores (Qobuz, Amazon Music, Tidal, Deezer)"
+title = "Stores (Amazon Music, Tidal, Deezer)"
 api = 3
-
-[[link]]
-kind = "any"
-custom = "qobuz"
-comment = true
-hosts = ["qobuz.com"]
 
 [[link]]
 kind = "any"

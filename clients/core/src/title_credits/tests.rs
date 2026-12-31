@@ -373,10 +373,10 @@ fn the_servers_regex_is_the_same() {
         .iter()
         .rev()
         .map(|f| std::fs::read_to_string(f).unwrap())
-        .find(|sql| sql.contains("lacks || 'credits_in_title'"))
+        .find(|sql| sql.contains("FUNCTION track_has_credits_in_title") || sql.contains("lacks || 'credits_in_title'"))
         .expect("a migration with the check");
-    let line = sql.lines().find(|l| l.contains("t.title ~* '")).unwrap();
-    let regex = line.split("~* '").nth(1).unwrap().split("' THEN").next().unwrap();
+    let line = sql.lines().find(|l| l.contains("~* '")).unwrap();
+    let regex = line.split("~* '").nth(1).unwrap().split('\'').next().unwrap();
     assert_eq!(regex, SERVER_REGEX);
 }
 
