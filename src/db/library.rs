@@ -479,16 +479,20 @@ pub async fn merged(conn: &mut PgConnection, tracks: &[Uuid], albums: &[Uuid], a
     Ok((tracks, albums, artists))
 }
 
-/// Deletes changes older than `days` days, noting how far (clients with an older copy
-/// then get the whole catalog). Run as the owner, at startup.
+/// Deletes changes (and their `library_audience` records) older than `days` days, noting
+/// how far (clients with an older copy then get the whole catalog).
 pub async fn trim_changes(conn: &mut PgConnection, days: i32) -> sqlx::Result<u64> {
+    let system = super::as_system(conn).await?;
     let before = sqlx::query_scalar!(
         r#"SELECT max(xid)::text::bigint AS "before" FROM library_changes WHERE at < now() - make_interval(days => $1)"#,
         days
     )
     .fetch_one(&mut *conn)
     .await?;
-    let Some(before) = before else { return Ok(0) };
+    let Some(before) = before else {
+        system.end(conn).await?;
+        return Ok(0);
+    };
     let deleted = sqlx::query!("DELETE FROM library_changes WHERE xid <= $1::text::xid8", before.to_string())
         .execute(&mut *conn)
         .await?
@@ -503,6 +507,7 @@ pub async fn trim_changes(conn: &mut PgConnection, days: i32) -> sqlx::Result<u6
     )
     .execute(&mut *conn)
     .await?;
+    system.end(conn).await?;
     Ok(deleted)
 }
 

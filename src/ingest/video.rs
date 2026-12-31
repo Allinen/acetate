@@ -4,9 +4,15 @@
 
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use serde::Deserialize;
 use tokio::process::Command;
+
+/// Maximum time allowed for `ffprobe` to inspect a video file.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum time allowed for `ffmpeg` to extract a single thumbnail frame.
+const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// File names taken for videos.
 pub const EXTENSIONS: &[&str] = &["mp4", "m4v", "mkv", "webm", "mov", "avi"];
@@ -81,15 +87,27 @@ struct Format {
     duration: Option<String>,
 }
 
-/// Reads a video's facts with `ffprobe` (None: not installed, or not a video it can read).
+/// Runs `cmd` with `kill_on_drop(true)` and a timeout, returning its output on completion.
+/// Dropping the future on timeout kills the child process.
+async fn run_with_timeout(mut cmd: Command, timeout: Duration, label: &str, path: &Path) -> Option<std::process::Output> {
+    cmd.stdin(Stdio::null()).kill_on_drop(true);
+    match tokio::time::timeout(timeout, cmd.output()).await {
+        Ok(Ok(output)) => Some(output),
+        Ok(Err(_)) => None,
+        Err(_) => {
+            tracing::warn!("{label} timed out after {}s for {}", timeout.as_secs(), path.display());
+            None
+        }
+    }
+}
+
+/// Reads a video's facts with `ffprobe` (None: not installed, timed out, or not a video it
+/// can read).
 pub async fn probe(path: &Path) -> Option<VideoFacts> {
-    let output = Command::new("ffprobe")
-        .args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format", "-format_whitelist", CONTAINERS])
-        .arg(path)
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .ok()?;
+    let mut cmd = Command::new("ffprobe");
+    cmd.args(["-v", "error", "-print_format", "json", "-show_streams", "-show_format", "-format_whitelist", CONTAINERS])
+        .arg(path);
+    let output = run_with_timeout(cmd, PROBE_TIMEOUT, "ffprobe", path).await?;
     if !output.status.success() {
         return None;
     }
@@ -165,16 +183,35 @@ pub async fn examine(store: &crate::storage::BlobStore, path: &Path, name: &str)
     }
 }
 
+/// Reads an image's format and dimensions from its headers on disk without loading the
+/// whole file into memory. None if it isn't a JPEG, PNG, WebP or GIF image.
+pub fn read_image_info(path: &Path) -> Option<crate::model::ImageInfo> {
+    let file = std::fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len() as i64;
+    let mut reader = std::io::BufReader::new(file);
+    let kind = imagesize::reader_type(&mut reader).ok()?;
+    let mime = match kind {
+        imagesize::ImageType::Jpeg => "image/jpeg",
+        imagesize::ImageType::Png => "image/png",
+        imagesize::ImageType::Webp => "image/webp",
+        imagesize::ImageType::Gif => "image/gif",
+        _ => return None,
+    };
+    let size = kind.reader_size(&mut reader).ok();
+    Some(crate::model::ImageInfo {
+        mime,
+        width: size.and_then(|s| i32::try_from(s.width).ok()),
+        height: size.and_then(|s| i32::try_from(s.height).ok()),
+        size: file_len,
+    })
+}
+
 /// An image's facts: its size in `width`/`height` and its format in `container` ("jpeg",
 /// "png", "webp", "gif"). With no `video_codec`, which is what tells it from a video. No
 /// thumbnail: `/api/images` sizes the image itself.
 pub async fn image_facts(path: &Path) -> Option<crate::db::extras::FileFacts> {
-    use tokio::io::AsyncReadExt;
-    let mut head = [0u8; 16];
-    let read = tokio::fs::File::open(path).await.ok()?.read(&mut head).await.ok()?;
-    imagesize::image_type(&head[..read]).ok()?;
-    let bytes = tokio::fs::read(path).await.ok()?;
-    let image = crate::model::image_info(&bytes)?;
+    let path = path.to_path_buf();
+    let image = tokio::task::spawn_blocking(move || read_image_info(&path)).await.ok()??;
     Some(crate::db::extras::FileFacts {
         container: Some(image.mime.trim_start_matches("image/").to_string()),
         width: image.width,
@@ -184,17 +221,14 @@ pub async fn image_facts(path: &Path) -> Option<crate::db::extras::FileFacts> {
 }
 
 /// A thumbnail: a JPEG frame a tenth of the way in (at most 10 s), at most 640 wide. None:
-/// `ffmpeg` isn't installed, or couldn't.
+/// `ffmpeg` isn't installed, timed out, or couldn't.
 pub async fn thumbnail(path: &Path, duration_ms: Option<i64>) -> Option<Vec<u8>> {
     let at = duration_ms.map(|ms| (ms as f64 / 10_000.0).min(10.0)).unwrap_or(0.0);
-    let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-format_whitelist", CONTAINERS, "-ss", &format!("{at:.2}"), "-i"])
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-v", "error", "-format_whitelist", CONTAINERS, "-ss", &format!("{at:.2}"), "-i"])
         .arg(path)
-        .args(["-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-f", "image2pipe", "-vcodec", "mjpeg", "-"])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .ok()?;
+        .args(["-frames:v", "1", "-vf", "scale='min(640,iw)':-2", "-f", "image2pipe", "-vcodec", "mjpeg", "-"]);
+    let output = run_with_timeout(cmd, THUMBNAIL_TIMEOUT, "ffmpeg thumbnail", path).await?;
     (output.status.success() && !output.stdout.is_empty()).then_some(output.stdout)
 }
 
@@ -314,5 +348,32 @@ mod tests {
         assert!(facts.duration_ms.unwrap() >= 1900);
         let jpeg = thumbnail(&path, facts.duration_ms).await.unwrap();
         assert_eq!(&jpeg[..2], &[0xFF, 0xD8], "a JPEG");
+    }
+
+    #[tokio::test]
+    async fn image_facts_reads_headers_without_decoding_or_accepting_non_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let img_path = dir.path().join("cover.png");
+        let img = image::RgbImage::from_pixel(320, 240, image::Rgb([10, 20, 30]));
+        img.save(&img_path).unwrap();
+
+        let facts = image_facts(&img_path).await.unwrap();
+        assert_eq!(facts.container.as_deref(), Some("png"));
+        assert_eq!((facts.width, facts.height), (Some(320), Some(240)));
+        assert_eq!(facts.video_codec, None);
+
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, b"not an image").unwrap();
+        assert!(image_facts(&text).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn subprocess_timeout_cancels_and_kills_slow_child() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let started = std::time::Instant::now();
+        let out = run_with_timeout(cmd, Duration::from_millis(50), "sleep", Path::new("test")).await;
+        assert!(out.is_none(), "timed out");
+        assert!(started.elapsed() < Duration::from_secs(2), "returned promptly after timeout");
     }
 }

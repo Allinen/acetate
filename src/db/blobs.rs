@@ -220,15 +220,19 @@ pub async fn mirror_changed_since(conn: &mut PgConnection, since: &str) -> anyho
 }
 
 /// Deletes blob changes older than `days` days, noting how far (mirrors with an older
-/// version then get the whole list). Run as the owner, at startup.
+/// version then get the whole list).
 pub async fn trim_changes(conn: &mut PgConnection, days: i32) -> sqlx::Result<u64> {
+    let system = super::as_system(conn).await?;
     let before = sqlx::query_scalar!(
         r#"SELECT max(xid)::text::bigint AS "before" FROM blob_changes WHERE at < now() - make_interval(days => $1)"#,
         days
     )
     .fetch_one(&mut *conn)
     .await?;
-    let Some(before) = before else { return Ok(0) };
+    let Some(before) = before else {
+        system.end(conn).await?;
+        return Ok(0);
+    };
     let deleted = sqlx::query!("DELETE FROM blob_changes WHERE xid <= $1::text::xid8", before.to_string())
         .execute(&mut *conn)
         .await?
@@ -240,5 +244,6 @@ pub async fn trim_changes(conn: &mut PgConnection, days: i32) -> sqlx::Result<u6
     )
     .execute(&mut *conn)
     .await?;
+    system.end(conn).await?;
     Ok(deleted)
 }

@@ -5,6 +5,7 @@
 //! them from their pages, or Review's "Unlinked extras"); one an extra has already (the same
 //! bytes) is left out.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -210,8 +211,14 @@ pub async fn run(target: Target<'_>, dir: &Path, options: Options) -> anyhow::Re
         // Nothing from the path: a SoundCloud or store link in the comment says where the
         // file is from (see `comment_links`), before --origin.
         if info.track.is_none() && options.comment_links {
-            let extension = path.extension().and_then(|e| e.to_str());
-            let comment = crate::ingest::tags::read_tags(path, extension).ok().and_then(|t| t.comment);
+            let path_buf = path.to_path_buf();
+            let comment = tokio::task::spawn_blocking(move || {
+                let extension = path_buf.extension().and_then(|e| e.to_str());
+                crate::ingest::tags::read_tags(&path_buf, extension).ok().and_then(|t| t.comment)
+            })
+            .await
+            .ok()
+            .flatten();
             if let Some(origin) = comment.as_deref().and_then(comment_links::origin_from_comment) {
                 let what = match (origin.data["song_permalinks"][0].as_str(), origin.data["url"].as_str()) {
                     (Some(permalink), _) => format!("SoundCloud {permalink}"),
@@ -393,19 +400,28 @@ async fn add_video(pool: &PgPool, store: &BlobStore, path: &Path, options: &Opti
     };
     let result = async {
         let (sha256, size) = (pending.sha256.clone(), pending.size as i64);
-        let mut tx = db::begin(pool, None).await?;
-        if let Some(stored) = db::extras::stored_as(&mut tx, &sha256).await? {
-            return Ok(Outcome::VideoStored(stored));
+        // Check for an existing extra in a short transaction so no DB connection is held
+        // open while committing the blob or running `ffprobe`/`ffmpeg` in `video::examine`.
+        {
+            let mut tx = db::begin(pool, None).await?;
+            if let Some(stored) = db::extras::stored_as(&mut tx, &sha256).await? {
+                return Ok(Outcome::VideoStored(stored));
+            }
         }
         if options.dry_run {
             return Ok(Outcome::VideoAdded { extra_id: None, note: None });
         }
         let volume = options.volume.as_deref().unwrap_or(store.default_volume());
         let (volume, stored_at) = store.commit(pending, volume).await?;
-        db::blobs::register(&mut tx, &sha256, &volume, Some(size)).await?;
         let name = file_name(path);
         let mut facts = video::examine(store, &stored_at, &name).await;
         facts.imported_from = Some(path.to_string_lossy().to_string());
+
+        let mut tx = db::begin(pool, None).await?;
+        if let Some(stored) = db::extras::stored_as(&mut tx, &sha256).await? {
+            return Ok(Outcome::VideoStored(stored));
+        }
+        db::blobs::register(&mut tx, &sha256, &volume, Some(size)).await?;
         let title = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| name.clone());
         let access = options.restrict_to.clone().map(|groups| db::extras::Access { restricted: true, groups });
         let (extra, _) = db::extras::create(&mut tx, &title, "video", &Default::default(), &[], access, None, IMPORTED).await?;
@@ -469,13 +485,72 @@ fn matched(by: MatchedBy) -> &'static str {
 }
 
 /// All audio and video files below `dir` (or only videos, by their names), recursively.
+/// Tracks canonicalized directories to avoid symlink cycles and skips unreadable
+/// subdirectories or broken symlinks with a warning instead of aborting the run.
 fn find_files(dir: &Path, videos_only: bool, out: &mut Vec<PathBuf>) -> anyhow::Result<()> {
-    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let path = entry?.path();
-        if path.is_dir() {
-            find_files(&path, videos_only, out)?;
-        } else if video::is_video_name(&path.to_string_lossy()) || (!videos_only && is_audio(&path)) {
-            out.push(path);
+    // Check the top-level directory up front so an unreadable root still fails clearly.
+    let _ = std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))?;
+    let mut visited = HashSet::new();
+    if let Ok(real) = std::fs::canonicalize(dir) {
+        visited.insert(real);
+    }
+    let mut pending_dirs = vec![dir.to_path_buf()];
+    while let Some(current) = pending_dirs.pop() {
+        let entries = match std::fs::read_dir(&current) {
+            Ok(entries) => entries,
+            Err(err) => {
+                tracing::warn!("skipping unreadable directory {}: {err}", current.display());
+                eprintln!("warning: skipping directory {}: {err}", current.display());
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    tracing::warn!("skipping unreadable entry in {}: {err}", current.display());
+                    eprintln!("warning: skipping unreadable entry in {}: {err}", current.display());
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let ft = match entry.file_type() {
+                Ok(ft) => ft,
+                Err(err) => {
+                    tracing::warn!("skipping {}: {err}", path.display());
+                    eprintln!("warning: skipping {}: {err}", path.display());
+                    continue;
+                }
+            };
+            let (is_dir, is_file) = if ft.is_symlink() {
+                match std::fs::metadata(&path) {
+                    Ok(meta) => (meta.is_dir(), meta.is_file()),
+                    Err(err) => {
+                        tracing::warn!("skipping broken or unreadable symlink {}: {err}", path.display());
+                        eprintln!("warning: skipping symlink {}: {err}", path.display());
+                        continue;
+                    }
+                }
+            } else {
+                (ft.is_dir(), ft.is_file())
+            };
+            if is_dir {
+                match std::fs::canonicalize(&path) {
+                    Ok(real) => {
+                        if visited.insert(real) {
+                            pending_dirs.push(path);
+                        } else {
+                            tracing::warn!("skipping already-visited directory {}", path.display());
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!("skipping {}: {err}", path.display());
+                        eprintln!("warning: skipping {}: {err}", path.display());
+                    }
+                }
+            } else if is_file && (video::is_video_name(&path.to_string_lossy()) || (!videos_only && is_audio(&path))) {
+                out.push(path);
+            }
         }
     }
     Ok(())
@@ -509,5 +584,41 @@ mod tests {
         let wavs = PathFilter::new(&["*.wav".into()], &[]).unwrap();
         assert!(wavs.allows(Path::new("a/b/c.wav")));
         assert!(PathFilter::new(&["[".into()], &[]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_files_survives_symlink_cycles_broken_links_and_unreadable_dirs() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("album");
+        let blocked = dir.path().join("blocked");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&blocked).unwrap();
+
+        let track = sub.join("01.flac");
+        let clip = sub.join("clip.mp4");
+        std::fs::write(&track, b"x").unwrap();
+        std::fs::write(&clip, b"x").unwrap();
+        std::fs::write(blocked.join("hidden.flac"), b"x").unwrap();
+
+        // Symlink cycle back to the root, plus a broken symlink.
+        symlink(dir.path(), sub.join("loop")).unwrap();
+        symlink(dir.path().join("does-not-exist.flac"), sub.join("dangling.flac")).unwrap();
+        // Unreadable subdirectory.
+        std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut found = Vec::new();
+        let res = find_files(dir.path(), false, &mut found);
+
+        // Restore permissions before asserting so tempdir cleanup always succeeds.
+        let _ = std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o755));
+
+        res.unwrap();
+        found.sort();
+        assert!(found.contains(&track), "found real audio: {found:?}");
+        assert!(found.contains(&clip), "found real video: {found:?}");
+        assert_eq!(found.len(), 2, "no duplicates from cycle and no broken links: {found:?}");
     }
 }

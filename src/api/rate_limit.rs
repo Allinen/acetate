@@ -58,8 +58,13 @@ pub struct RateLimits {
     fetch_reads: Limiter,
     /// Where the failures are kept between runs (none: not kept, e.g. in unit tests).
     pool: Option<PgPool>,
-    /// A write of the failures is on its way.
+    /// Failure state has changed since the last completed write.
+    dirty: AtomicBool,
+    /// A debounced write task is currently scheduled.
     keeping: AtomicBool,
+    /// Serializes database writes so a shutdown flush waits for any in-flight write and
+    /// newer snapshots cannot be overwritten by older ones.
+    persist_lock: tokio::sync::Mutex<()>,
 }
 
 impl RateLimits {
@@ -69,7 +74,9 @@ impl RateLimits {
             share_requests: Limiter::new(SHARE_REQUEST_WINDOW),
             fetch_reads: Limiter::new(FETCH_WINDOW),
             pool: None,
+            dirty: AtomicBool::new(false),
             keeping: AtomicBool::new(false),
+            persist_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -88,23 +95,38 @@ impl RateLimits {
     /// Writes the failures to the database in a moment (in the background: the answer
     /// doesn't wait), unless a write is on its way already.
     fn keep(self: &Arc<Self>) {
+        self.dirty.store(true, Ordering::Release);
         if self.pool.is_none() || self.keeping.swap(true, Ordering::AcqRel) {
             return;
         }
         let limits = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(KEEP_EVERY).await;
-            // Before reading them: a failure from now on starts another write.
+            // Before flushing: a failure arriving from now on schedules another write.
             limits.keeping.store(false, Ordering::Release);
-            if let Err(err) = limits.keep_now().await {
+            if let Err(err) = limits.flush().await {
                 tracing::warn!("couldn't keep the rate limits' failures: {err:#}");
             }
         });
     }
 
-    /// Writes the failures to the database now.
-    async fn keep_now(&self) -> anyhow::Result<()> {
+    /// Persists any pending debounced failure changes to the database immediately.
+    /// Waits for any in-flight write to finish before returning.
+    pub async fn flush(&self) -> anyhow::Result<()> {
         let Some(pool) = &self.pool else { return Ok(()) };
+        let _guard = self.persist_lock.lock().await;
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let result = self.keep_now(pool).await;
+        if result.is_err() {
+            self.dirty.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    /// Writes the failures to the database now.
+    async fn keep_now(&self, pool: &PgPool) -> anyhow::Result<()> {
         let kept = self.failures.snapshot();
         let mut tx = crate::db::begin(pool, None).await?;
         crate::db::state::set(&mut tx, KEPT_AS, &kept).await?;
@@ -354,17 +376,19 @@ mod tests {
         assert!(!restarted.snapshot().contains_key("old"));
     }
 
-    /// Through the database, as a restart does.
+    /// Through the database, as a restart does (including flushing pending debounced state).
     #[sqlx::test]
     async fn failures_are_kept_between_runs(pool: PgPool) -> anyhow::Result<()> {
         let limits = Arc::new(RateLimits::load(&pool).await?);
         for i in 0..LOGIN_FAILURES_PER_USERNAME as u8 {
             limits.login_failed(ip(i), "alice");
         }
-        limits.keep_now().await?;
+        limits.flush().await?;
         let restarted = RateLimits::load(&pool).await?;
         assert!(restarted.check_login(ip(200), "alice").is_some(), "alice is still limited");
         assert!(restarted.check_login(ip(200), "bob").is_none());
+        // Flushing again when clean is a no-op.
+        limits.flush().await?;
         Ok(())
     }
 
