@@ -81,6 +81,7 @@ impl Mode {
         Self::DuplicateCovers, Self::NotImported, Self::Unused,
     ];
 
+    #[cfg(debug_assertions)]
     fn id(self) -> &'static str {
         match self {
             Self::Flags => "flags",
