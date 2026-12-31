@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE proposals\n         SET proposal = jsonb_set(proposal, '{to,artist_id}', to_jsonb($2::text))\n         WHERE kind = 'account' AND resolved_at IS NULL\n           AND proposal #>> '{to,artist_id}' = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0977d0383f509ffeca97f931556b60e7ddc88cfc9c89ee7d149aea492600cea5"
+}

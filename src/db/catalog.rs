@@ -27,6 +27,20 @@ pub struct AliasInfo {
     pub name: String,
 }
 
+/// A merge into an artist, for its page (see `artist_merges`).
+#[derive(Debug, Serialize)]
+pub struct ArtistMergeInfo {
+    pub id: Uuid,
+    pub from_artist_id: Uuid,
+    /// None if the merged artist isn't visible to the user.
+    pub from_name: Option<String>,
+    pub keep_name: bool,
+    pub merged_at: DateTime<Utc>,
+    pub merged_by: Option<String>,
+    pub reason: String,
+    pub undone_at: Option<DateTime<Utc>>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct ArtistDetail {
     pub id: Uuid,
@@ -43,6 +57,8 @@ pub struct ArtistDetail {
     pub sources: Vec<Source>,
     /// The first page of the artist's tracks (more via `artist_tracks`).
     pub tracks: Vec<TrackSummary>,
+    /// Artists merged into this one, newest first (see `artist_merges`).
+    pub merges: Vec<ArtistMergeInfo>,
     /// Its notes (and those of artists merged into it), oldest first; hidden ones flagged.
     pub notes: Vec<super::notes::Note>,
     /// Extras linked to it (stems, samples…); taken-off ones flagged.
@@ -115,10 +131,30 @@ pub async fn get_artist(
         revision_id: row.revision_id,
         sources: super::sources::list_for(conn, id).await?,
         tracks: artist_tracks(conn, id, None, 100).await?,
+        merges: artist_merges_into(conn, id).await?,
         notes: super::notes::list(conn, super::notes::Owner::Artist(id)).await?,
         extras: super::extras::linked_to(conn, super::extras::Link::Artist(id)).await?,
         revisions,
     }))
+}
+
+/// The merges into an artist, newest first.
+pub async fn artist_merges_into(conn: &mut PgConnection, artist_id: Uuid) -> sqlx::Result<Vec<ArtistMergeInfo>> {
+    sqlx::query_as!(
+        ArtistMergeInfo,
+        r#"
+        SELECT m.id, m.from_artist_id, a.name AS "from_name?", m.keep_name, m.merged_at,
+               u.username AS "merged_by?", m.reason, m.undone_at
+        FROM artist_merges m
+        LEFT JOIN artists a ON a.id = m.from_artist_id
+        LEFT JOIN users u ON u.id = m.merged_by
+        WHERE m.into_artist_id = $1
+        ORDER BY m.id DESC
+        "#,
+        artist_id
+    )
+    .fetch_all(conn)
+    .await
 }
 
 /// Tracks crediting an artist (in the primary variant), newest first, a page at a time.

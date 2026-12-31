@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                WITH RECURSIVE alias_chain(start_id, cur_id, next_id, depth) AS (\n                    SELECT al.id, al.id, al.merged_into, 0\n                    FROM artist_aliases al\n                    WHERE al.id = ANY($1)\n                    UNION ALL\n                    SELECT c.start_id, al.id, al.merged_into, c.depth + 1\n                    FROM alias_chain c\n                    JOIN artist_aliases al ON al.id = c.next_id\n                    WHERE c.depth < 15\n                ),\n                resolved_alias AS (\n                    SELECT DISTINCT ON (start_id)\n                        start_id,\n                        COALESCE(next_id, cur_id) AS target_id\n                    FROM alias_chain\n                    ORDER BY start_id, depth DESC\n                )\n                SELECT r.start_id AS \"start_id!\",\n                       r.target_id AS \"target_id!\",\n                       al.artist_id AS \"artist_id?\",\n                       COALESCE(NOT al.listed AND al.alias = a.name, false) AS \"is_own_name!\"\n                FROM resolved_alias r\n                LEFT JOIN artist_aliases al ON al.id = r.target_id\n                LEFT JOIN artists a ON a.id = al.artist_id\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "start_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "target_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "artist_id?",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "artist_aliases",
+            "name": "artist_id"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "is_own_name!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "55d053541b67e6c2873f5159a1b07bb4c725e4b913066c2085504da74a6ad5f6"
+}

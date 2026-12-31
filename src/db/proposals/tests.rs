@@ -977,3 +977,51 @@ async fn album_proposal_adds_and_removes_sources(_: PgPoolOptions, connect: PgCo
     assert_eq!(ids, ["222"]);
     Ok(())
 }
+
+#[sqlx::test]
+async fn proposals_follow_album_merge_settling_duplicates_and_moving_the_rest(
+    _: PgPoolOptions,
+    connect: PgConnectOptions,
+) -> anyhow::Result<()> {
+    use crate::db::proposals::album;
+    let lib = setup(connect).await?;
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let from = db::revisions::create_album(
+        &mut tx,
+        &crate::model::AlbumData { title: "Other Album".into(), ..Default::default() },
+        db::revisions::Source::Edit,
+        "",
+    )
+    .await?;
+    let prop = |key: &str, ext_id: i64| {
+        Proposal::Album(album::Proposal {
+            key: key.into(),
+            agent: "research/code".into(),
+            job_id: None,
+            sources: vec![ProposedSource { platform: "netease".into(), secondary_source: None, data: json!({ "album_id": ext_id }) }],
+            remove_sources: Vec::new(),
+            reason: String::new(),
+            evidence: Vec::new(),
+        })
+    };
+    assert!(db::proposals::propose(&mut tx, MAY, Some(lib.album), &prop("shared", 10)).await?.unwrap());
+    assert!(db::proposals::propose(&mut tx, MAY, Some(from), &prop("shared", 11)).await?.unwrap());
+    assert!(db::proposals::propose(&mut tx, MAY, Some(from), &prop("only_from", 12)).await?.unwrap());
+
+    db::album_merges::merge_album(&mut tx, from, lib.album, "").await?;
+    tx.commit().await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.alice)).await?;
+    let open = db::proposals::list(&mut tx, &Filter { kind: Some(Kind::Album), ..Default::default() }, 10).await?;
+    let mut open_keys: Vec<&str> = open.iter().map(|p| p.proposal["key"].as_str().unwrap()).collect();
+    open_keys.sort();
+    assert_eq!(open_keys, ["only_from", "shared"]);
+    assert!(open.iter().all(|p| p.album_id == Some(lib.album)));
+
+    let settled = db::proposals::list(&mut tx, &Filter { kind: Some(Kind::Album), resolved: true, ..Default::default() }, 10).await?;
+    assert_eq!(settled.len(), 1);
+    assert_eq!(settled[0].album_id, Some(from));
+    assert_eq!(settled[0].proposal["key"], "shared");
+    assert_eq!(settled[0].resolution, "the same proposal is open on the album it was merged into");
+    Ok(())
+}

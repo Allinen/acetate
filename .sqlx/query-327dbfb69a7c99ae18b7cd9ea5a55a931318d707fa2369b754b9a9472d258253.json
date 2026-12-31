@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE proposals\n         SET resolved_at = now(), resolved_by = current_app_user(), resolution = $2\n         WHERE extra_id = $1 AND resolved_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "327dbfb69a7c99ae18b7cd9ea5a55a931318d707fa2369b754b9a9472d258253"
+}

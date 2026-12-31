@@ -145,15 +145,25 @@ impl Proposal {
     }
 }
 
-/// The part of every proposal that isn't about its kind.
-fn check_header(kind: Kind, key: &str, agent: &str) -> anyhow::Result<()> {
-    if key.trim().is_empty() || key.chars().count() > 200 {
-        return Err(invalid(kind, "`key` is 1–200 characters"));
+/// Maximum length (in Unicode scalar values) of a proposal's deduplication key.
+pub(crate) const MAX_KEY_CHARS: usize = 200;
+
+/// Checks the header fields (`key` and `agent`) shared by track proposals (`db::review`)
+/// and entity proposals (`db::proposals`). `noun` prefixes refusal messages (e.g.
+/// `"proposal"` or `"artist proposal"`).
+pub(crate) fn check_proposal_header(noun: &str, key: &str, agent: &str) -> anyhow::Result<()> {
+    if key.trim().is_empty() || key.chars().count() > MAX_KEY_CHARS {
+        return Err(EditRejected::Invalid(format!("{noun}: `key` is 1–{MAX_KEY_CHARS} characters")).into());
     }
     if agent.trim().is_empty() {
-        return Err(invalid(kind, "`agent` names who proposed it"));
+        return Err(EditRejected::Invalid(format!("{noun}: `agent` names who proposed it")).into());
     }
     Ok(())
+}
+
+/// The part of every proposal that isn't about its kind.
+fn check_header(kind: Kind, key: &str, agent: &str) -> anyhow::Result<()> {
+    check_proposal_header(kind.noun(), key, agent)
 }
 
 /// What a kind's check made of a proposal, as stored.
@@ -467,6 +477,81 @@ pub async fn adopt(conn: &mut PgConnection, id: Uuid, may: May) -> anyhow::Resul
     Ok(Some(Adopted { id, kind, details }))
 }
 
+/// Outcome of attempting to adopt a single proposal inside its own savepoint.
+pub(crate) enum AdoptOutcome<T, R> {
+    Adopted(T),
+    Missing,
+    Stale,
+    Refused(R),
+}
+
+/// Partitioned outcomes of adopting a batch of proposals (`proposals::adopt_many` and
+/// `review_bulk::adopt_proposals`).
+#[derive(Debug, Serialize, PartialEq)]
+pub struct BatchAdoption<T, R> {
+    /// Applied and settled.
+    pub adopted: Vec<T>,
+    /// Left open: what it was made over was changed since (a person changes it by hand, then
+    /// rejects the proposal).
+    pub stale: Vec<Uuid>,
+    /// Left open: refused for another reason.
+    pub refused: Vec<R>,
+    /// Not an open proposal the user can see (settled since, or never one).
+    pub missing: Vec<Uuid>,
+}
+
+impl<T, R> Default for BatchAdoption<T, R> {
+    fn default() -> Self {
+        Self { adopted: Vec::new(), stale: Vec::new(), refused: Vec::new(), missing: Vec::new() }
+    }
+}
+
+/// Deduplicates `ids` in order, keeping the first occurrence of each.
+pub(crate) fn unique_ids(ids: &[Uuid]) -> Vec<Uuid> {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    ids.iter().copied().filter(|id| seen.insert(*id)).collect()
+}
+
+impl<T, R> BatchAdoption<T, R> {
+    /// Finishes one item's savepoint and records its partitioned outcome: commits on
+    /// `Adopted`, rolls back on `Missing`/`Stale`/`Refused`, and rolls back + propagates
+    /// on `Err`.
+    pub(crate) async fn record(
+        &mut self,
+        id: Uuid,
+        savepoint: sqlx::Transaction<'_, sqlx::Postgres>,
+        outcome: anyhow::Result<AdoptOutcome<T, R>>,
+    ) -> anyhow::Result<()> {
+        match outcome {
+            Ok(AdoptOutcome::Adopted(item)) => {
+                savepoint.commit().await?;
+                self.adopted.push(item);
+            }
+            Ok(AdoptOutcome::Missing) => {
+                savepoint.rollback().await?;
+                self.missing.push(id);
+            }
+            Ok(AdoptOutcome::Stale) => {
+                savepoint.rollback().await?;
+                self.stale.push(id);
+            }
+            Ok(AdoptOutcome::Refused(refused)) => {
+                savepoint.rollback().await?;
+                self.refused.push(refused);
+            }
+            Err(err) => {
+                savepoint.rollback().await?;
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn is_stale(err: &anyhow::Error) -> bool {
+    matches!(err.downcast_ref::<EditRejected>(), Some(EditRejected::Stale { .. }))
+}
+
 /// A proposal `adopt_many` left open because it was refused.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Refused {
@@ -476,19 +561,7 @@ pub struct Refused {
 }
 
 /// What `adopt_many` did, by proposal.
-#[derive(Debug, Default, Serialize)]
-pub struct AdoptedMany {
-    /// Applied and settled.
-    pub adopted: Vec<Adopted>,
-    /// Left open: what it was made over was changed since (a person changes it by hand, then
-    /// rejects the proposal).
-    pub stale: Vec<Uuid>,
-    /// Left open: refused for another reason (it no longer fits the library, the user may not
-    /// adopt that kind).
-    pub refused: Vec<Refused>,
-    /// Not an open proposal the user can see (settled since, or never one).
-    pub missing: Vec<Uuid>,
-}
+pub type AdoptedMany = BatchAdoption<Adopted, Refused>;
 
 /// Adopts each proposal as `adopt` would, in the order given, each in a savepoint of its own:
 /// one that is stale or refused is rolled back whole and left open, and the rest go on.
@@ -501,31 +574,18 @@ pub async fn adopt_many(
     describe: impl Fn(anyhow::Error) -> super::track_edits::Failure,
 ) -> anyhow::Result<AdoptedMany> {
     let mut done = AdoptedMany::default();
-    let mut seen = std::collections::HashSet::new();
-    for &id in ids {
-        if !seen.insert(id) {
-            continue;
-        }
+    for id in unique_ids(ids) {
         let mut savepoint = conn.begin().await?;
-        match adopt(&mut savepoint, id, may).await {
-            Ok(Some(adopted)) => {
-                savepoint.commit().await?;
-                done.adopted.push(adopted);
-            }
-            Ok(None) => {
-                savepoint.rollback().await?;
-                done.missing.push(id);
-            }
+        let outcome = Ok(match adopt(&mut savepoint, id, may).await {
+            Ok(Some(adopted)) => AdoptOutcome::Adopted(adopted),
+            Ok(None) => AdoptOutcome::Missing,
+            Err(err) if is_stale(&err) => AdoptOutcome::Stale,
             Err(err) => {
-                savepoint.rollback().await?;
-                if matches!(err.downcast_ref::<EditRejected>(), Some(EditRejected::Stale { .. })) {
-                    done.stale.push(id);
-                } else {
-                    let failure = describe(err);
-                    done.refused.push(Refused { id, code: failure.code, message: failure.message });
-                }
+                let failure = describe(err);
+                AdoptOutcome::Refused(Refused { id, code: failure.code, message: failure.message })
             }
-        }
+        });
+        done.record(id, savepoint, outcome).await?;
     }
     Ok(done)
 }
@@ -564,120 +624,135 @@ pub async fn resolve_many(conn: &mut PgConnection, ids: &[Uuid], resolution: &st
 /// `from`) and keeps `was`: a rename proposed over `from`'s name is stale on `into` unless
 /// it has the same name, for a person to look at.
 pub async fn follow_artist_merge(conn: &mut PgConnection, from: Uuid, into: Uuid) -> anyhow::Result<()> {
-    let open = sqlx::query!("SELECT id, kind, proposal FROM proposals WHERE artist_id = $1 AND resolved_at IS NULL ORDER BY id", from)
-        .fetch_all(&mut *conn)
-        .await?;
-    for row in open {
-        let key = row.proposal["key"].as_str().unwrap_or_default();
-        let duplicate = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM proposals WHERE kind = $1 AND artist_id = $2 AND proposal ->> 'key' = $3
-                              AND resolved_at IS NULL) AS "duplicate!""#,
-            row.kind,
-            into,
-            key
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        if duplicate {
-            resolve(conn, row.id, "the same proposal is open on the artist it was merged into").await?;
-        } else if row.kind == "artist" && row.proposal["patch"]["merge_from"].as_str().and_then(|m| m.parse::<Uuid>().ok()) == Some(into) {
-            resolve(conn, row.id, "the artists were merged").await?;
-        } else if row.kind == "artist" {
-            // Its `base` named a revision of the artist merged away.
-            let mut proposal = row.proposal;
-            if let Some(object) = proposal.as_object_mut() {
-                object.remove("base");
-            }
-            sqlx::query!("UPDATE proposals SET artist_id = $2, proposal = $3 WHERE id = $1", row.id, into, proposal)
-                .execute(&mut *conn)
-                .await?;
-        } else {
-            sqlx::query!("UPDATE proposals SET artist_id = $2 WHERE id = $1", row.id, into).execute(&mut *conn).await?;
-        }
-    }
+    let from_str = from.to_string();
+    let into_str = into.to_string();
 
-    // Account proposals targeting `from` (`to.artist_id = from`): retarget to `into`, or
-    // settle if moving an account that's already on `into`.
-    let targeting_from = sqlx::query!(
-        "SELECT id, artist_id, proposal FROM proposals
+    // 1. Settle open proposals on `from` whose (kind, key) is already open on `into`.
+    sqlx::query!(
+        "UPDATE proposals p
+         SET resolved_at = now(), resolved_by = current_app_user(),
+             resolution = 'the same proposal is open on the artist it was merged into'
+         WHERE p.artist_id = $1 AND p.resolved_at IS NULL
+           AND EXISTS (
+               SELECT 1 FROM proposals dup
+               WHERE dup.kind = p.kind AND dup.artist_id = $2
+                 AND dup.proposal ->> 'key' = p.proposal ->> 'key'
+                 AND dup.resolved_at IS NULL
+           )",
+        from,
+        into
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    // 2. Settle remaining open artist proposals on `from` that wanted to merge `into` into `from`.
+    sqlx::query!(
+        "UPDATE proposals
+         SET resolved_at = now(), resolved_by = current_app_user(),
+             resolution = 'the artists were merged'
+         WHERE artist_id = $1 AND kind = 'artist' AND resolved_at IS NULL
+           AND proposal #>> '{patch,merge_from}' = $2",
+        from,
+        into_str
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    // 3. Move all remaining open proposals on `from` to `into` (dropping `base` on artist
+    //    proposals, since it named a revision of the artist merged away).
+    sqlx::query!(
+        "UPDATE proposals
+         SET artist_id = $2,
+             proposal = CASE WHEN kind = 'artist' THEN proposal - 'base' ELSE proposal END
+         WHERE artist_id = $1 AND resolved_at IS NULL",
+        from,
+        into
+    )
+    .execute(&mut *conn)
+    .await?;
+
+    // 4. Account proposals targeting `from` (`to.artist_id = from`): settle those already on
+    //    `into`, and retarget the rest to `into`.
+    sqlx::query!(
+        "UPDATE proposals
+         SET resolved_at = now(), resolved_by = current_app_user(),
+             resolution = 'the artists were merged'
          WHERE kind = 'account' AND resolved_at IS NULL
-           AND proposal #>> '{to,artist_id}' = $1
-         ORDER BY id",
-        from.to_string()
+           AND artist_id = $2
+           AND proposal #>> '{to,artist_id}' = $1",
+        from_str,
+        into
     )
-    .fetch_all(&mut *conn)
+    .execute(&mut *conn)
     .await?;
-    for row in targeting_from {
-        if row.artist_id == Some(into) {
-            resolve(conn, row.id, "the artists were merged").await?;
-        } else {
-            let mut proposal = row.proposal;
-            if let Some(to) = proposal.get_mut("to").and_then(|v| v.as_object_mut()) {
-                to.insert("artist_id".into(), serde_json::Value::String(into.to_string()));
-            }
-            sqlx::query!("UPDATE proposals SET proposal = $2 WHERE id = $1", row.id, proposal)
-                .execute(&mut *conn)
-                .await?;
-        }
-    }
+    sqlx::query!(
+        "UPDATE proposals
+         SET proposal = jsonb_set(proposal, '{to,artist_id}', to_jsonb($2::text))
+         WHERE kind = 'account' AND resolved_at IS NULL
+           AND proposal #>> '{to,artist_id}' = $1",
+        from_str,
+        into_str
+    )
+    .execute(&mut *conn)
+    .await?;
 
-    // Artist proposals on other artists that wanted to merge `from` into them: `from` is
-    // already merged now.
-    let merging_from = sqlx::query_scalar!(
-        "SELECT id FROM proposals
+    // 5. Artist proposals on other artists that wanted to merge `from` into them: `from` is
+    //    already merged now.
+    sqlx::query!(
+        "UPDATE proposals
+         SET resolved_at = now(), resolved_by = current_app_user(),
+             resolution = 'the artist was merged'
          WHERE kind = 'artist' AND resolved_at IS NULL
-           AND proposal #>> '{patch,merge_from}' = $1
-         ORDER BY id",
-        from.to_string()
+           AND proposal #>> '{patch,merge_from}' = $1",
+        from_str
     )
-    .fetch_all(&mut *conn)
+    .execute(&mut *conn)
     .await?;
-    for id in merging_from {
-        resolve(conn, id, "the artist was merged").await?;
-    }
     Ok(())
 }
 
 /// Moves open album proposals from `from` to `into` when albums are merged, settling
 /// duplicates that share the same key on `into`.
 pub async fn follow_album_merge(conn: &mut PgConnection, from: Uuid, into: Uuid) -> anyhow::Result<()> {
-    let open = sqlx::query!(
-        "SELECT id, proposal FROM proposals WHERE kind = 'album' AND album_id = $1 AND resolved_at IS NULL ORDER BY id",
-        from
+    sqlx::query!(
+        "UPDATE proposals p
+         SET resolved_at = now(), resolved_by = current_app_user(),
+             resolution = 'the same proposal is open on the album it was merged into'
+         WHERE p.kind = 'album' AND p.album_id = $1 AND p.resolved_at IS NULL
+           AND EXISTS (
+               SELECT 1 FROM proposals dup
+               WHERE dup.kind = 'album' AND dup.album_id = $2
+                 AND dup.proposal ->> 'key' = p.proposal ->> 'key'
+                 AND dup.resolved_at IS NULL
+           )",
+        from,
+        into
     )
-    .fetch_all(&mut *conn)
+    .execute(&mut *conn)
     .await?;
-    for row in open {
-        let key = row.proposal["key"].as_str().unwrap_or_default();
-        let duplicate = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM proposals WHERE kind = 'album' AND album_id = $1 AND proposal ->> 'key' = $2 AND resolved_at IS NULL) AS "duplicate!""#,
-            into,
-            key
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        if duplicate {
-            resolve(conn, row.id, "the same proposal is open on the album it was merged into").await?;
-        } else {
-            sqlx::query!("UPDATE proposals SET album_id = $2 WHERE id = $1", row.id, into)
-                .execute(&mut *conn)
-                .await?;
-        }
-    }
+    sqlx::query!(
+        "UPDATE proposals
+         SET album_id = $2
+         WHERE kind = 'album' AND album_id = $1 AND resolved_at IS NULL",
+        from,
+        into
+    )
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
 /// Settles open proposals on an extra (e.g. a lost song that was taken off or merged).
 pub async fn resolve_for_extra(conn: &mut PgConnection, extra: Uuid, resolution: &str) -> anyhow::Result<()> {
-    let open = sqlx::query_scalar!(
-        "SELECT id FROM proposals WHERE extra_id = $1 AND resolved_at IS NULL ORDER BY id",
-        extra
+    sqlx::query!(
+        "UPDATE proposals
+         SET resolved_at = now(), resolved_by = current_app_user(), resolution = $2
+         WHERE extra_id = $1 AND resolved_at IS NULL",
+        extra,
+        resolution.trim()
     )
-    .fetch_all(&mut *conn)
+    .execute(&mut *conn)
     .await?;
-    for id in open {
-        resolve(conn, id, resolution).await?;
-    }
     Ok(())
 }
 

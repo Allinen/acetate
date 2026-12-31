@@ -1,0 +1,112 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT m.id, m.from_artist_id, a.name AS \"from_name?\", m.keep_name, m.merged_at,\n               u.username AS \"merged_by?\", m.reason, m.undone_at\n        FROM artist_merges m\n        LEFT JOIN artists a ON a.id = m.from_artist_id\n        LEFT JOIN users u ON u.id = m.merged_by\n        WHERE m.into_artist_id = $1\n        ORDER BY m.id DESC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "artist_merges",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "from_artist_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "artist_merges",
+            "name": "from_artist_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "from_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artists",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "keep_name",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "artist_merges",
+            "name": "keep_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "merged_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "artist_merges",
+            "name": "merged_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "merged_by?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "username"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "artist_merges",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "undone_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "artist_merges",
+            "name": "undone_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4aaad72976342d6232b114819e7d2fbc2c6416b21ec56e15d6ab94dcfec81fe6"
+}

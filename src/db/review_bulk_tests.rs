@@ -379,3 +379,73 @@ async fn bulk_merge_picks_smarter_metadata_fields(_: PgPoolOptions, connect: PgC
     assert_eq!(file_id, og_file_id);
     Ok(())
 }
+
+#[sqlx::test]
+async fn bulk_merge_follows_multi_hop_redirect_chains_like_final_track(
+    _: PgPoolOptions,
+    connect: PgConnectOptions,
+) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    // Create an extra unmerged track `d` and a two-hop merge chain: `o -> h` then `h -> v`
+    // (simulating an unflattened multi-hop chain in the database so `final_track(o) == v`).
+    let mut tx = db::begin(&lib.owner, None).await?;
+    let (d, _) = super::rls_tests::make_track(&mut tx, "Fourth", &[lib.both], None).await?;
+    // First merge `o` into `h`, then manually point `h.merged_into = v` (without flattening
+    // `o.merged_into`) to exercise multi-hop traversal in `review_bulk::current()`.
+    db::revisions::merge_tracks(&mut tx, lib.h, lib.o, &db::revisions::MergePicks::default(), None, None, "hop 1").await?;
+    db::revisions::merge_tracks(&mut tx, lib.v, lib.h, &db::revisions::MergePicks::default(), None, None, "hop 2").await?;
+    sqlx::query("UPDATE tracks SET merged_into = $2 WHERE id = $1").bind(lib.o).bind(lib.h).execute(&mut *tx).await?;
+    tx.commit().await?;
+
+    // Flag `d` as identical to the stale two-hop-merged track `o`: `current(o)` must resolve
+    // through `final_track(o)` to `v` and merge `d` with `v`.
+    let related = json!({
+        "tracks": [lib.o],
+        "audio": { lib.o.to_string(): { "verdict": "identical", "summary": "identical" } }
+    });
+    let flag_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO review_flags (kind, track_id, related) VALUES ('possible_duplicate', $1, $2) RETURNING id",
+    )
+    .bind(d)
+    .bind(&related)
+    .fetch_one(&lib.owner)
+    .await?;
+
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let done = db::review_bulk::merge_duplicates(&mut tx, Some(&[flag_id]), "multi-hop").await?;
+    tx.commit().await?;
+    assert_eq!(done.merged.len(), 1);
+    let pair = &done.merged[0];
+    let mut ids = [pair.kept.id, pair.merged.id];
+    ids.sort();
+    let mut expected = [lib.v, d];
+    expected.sort();
+    assert_eq!(ids, expected, "resolved two-hop redirect to final track");
+    Ok(())
+}
+
+#[sqlx::test]
+async fn proposal_header_validation_counts_unicode_characters_consistently(
+    _: PgPoolOptions,
+    connect: PgConnectOptions,
+) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let key_200 = "é".repeat(200); // 200 chars, 400 UTF-8 bytes
+    let key_201 = "é".repeat(201);
+
+    let mut tx = db::begin(&lib.app, Some(lib.bob)).await?;
+    let ok_prop: db::review::Proposal = serde_json::from_value(json!({
+        "key": key_200,
+        "agent": "test",
+        "status": "unreleased"
+    }))?;
+    assert!(db::review::propose(&mut tx, lib.v, &ok_prop).await?);
+
+    let too_long: db::review::Proposal = serde_json::from_value(json!({
+        "key": key_201,
+        "agent": "test",
+        "status": "unreleased"
+    }))?;
+    assert!(db::review::propose(&mut tx, lib.v, &too_long).await.is_err());
+    Ok(())
+}

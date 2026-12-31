@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE proposals p\n         SET resolved_at = now(), resolved_by = current_app_user(),\n             resolution = 'the same proposal is open on the album it was merged into'\n         WHERE p.kind = 'album' AND p.album_id = $1 AND p.resolved_at IS NULL\n           AND EXISTS (\n               SELECT 1 FROM proposals dup\n               WHERE dup.kind = 'album' AND dup.album_id = $2\n                 AND dup.proposal ->> 'key' = p.proposal ->> 'key'\n                 AND dup.resolved_at IS NULL\n           )",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "27745c9dcd918805137a21c50eb4e13146e6555c6ec1b1c8cffaa75d9a6fb099"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE proposals\n         SET artist_id = $2,\n             proposal = CASE WHEN kind = 'artist' THEN proposal - 'base' ELSE proposal END\n         WHERE artist_id = $1 AND resolved_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "434e45fa21cb709c8e5f92e37ef11f183a2e4851e0601c5ab6f0bc7437f148fd"
+}

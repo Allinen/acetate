@@ -193,6 +193,18 @@ pub async fn run(pool: &PgPool, mut options: Options) -> anyhow::Result<()> {
         artists: HashMap::new(),
         stats: Stats::default(),
     };
+    // Prefetch and hash all annotated media files in parallel before the matching loop.
+    let annotated_media_files: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            let nd_user: String = row.try_get("user_id").ok()?;
+            user_ids.contains_key(&nd_user).then_some(())?;
+            let item_type: String = row.try_get("item_type").ok()?;
+            (item_type == "media_file").then(|| row.try_get::<String, _>("item_id").ok()).flatten()
+        })
+        .collect();
+    matcher.prefetch_tracks(&mut tx, &annotated_media_files).await?;
+
     // (Acetate user, Acetate item) → the combined annotation.
     let mut found: HashMap<(Uuid, Uuid), (Item, Annotation)> = HashMap::new();
     let total = rows.len();
@@ -261,14 +273,18 @@ pub async fn run(pool: &PgPool, mut options: Options) -> anyhow::Result<()> {
             .bind(&nd_id)
             .fetch_all(&nd)
             .await?;
+        let entry_ids: Vec<String> = entries
+            .iter()
+            .map(|e| e.try_get::<String, _>("media_file_id"))
+            .collect::<Result<_, _>>()?;
+        matcher.prefetch_tracks(&mut tx, &entry_ids).await?;
         let (mut tracks, mut missing, mut elsewhere) = (Vec::new(), 0, 0);
-        for entry in &entries {
-            let media_file: String = entry.try_get("media_file_id")?;
-            if !matcher.in_libraries("media_file", &media_file).await? {
+        for media_file in &entry_ids {
+            if !matcher.in_libraries("media_file", media_file).await? {
                 elsewhere += 1;
                 continue;
             }
-            match matcher.track(&mut tx, &media_file).await? {
+            match matcher.track(&mut tx, media_file).await? {
                 Some(track) => tracks.push(track),
                 None => missing += 1,
             }
@@ -324,6 +340,15 @@ pub async fn run(pool: &PgPool, mut options: Options) -> anyhow::Result<()> {
         let scrobbles = sqlx::query("SELECT media_file_id, user_id, submission_time FROM scrobbles ORDER BY submission_time")
             .fetch_all(&nd)
             .await?;
+        let scrobble_media_files: Vec<String> = scrobbles
+            .iter()
+            .filter_map(|row| {
+                let nd_user: String = row.try_get("user_id").ok()?;
+                user_ids.contains_key(&nd_user).then_some(())?;
+                row.try_get::<String, _>("media_file_id").ok()
+            })
+            .collect();
+        matcher.prefetch_tracks(&mut tx, &scrobble_media_files).await?;
         for (n, row) in scrobbles.iter().enumerate() {
             if n % 5000 == 0 {
                 println!("  plays {n}/{}", scrobbles.len());
@@ -540,61 +565,117 @@ impl Matcher<'_> {
         Ok(libraries.iter().any(|id| only.contains(id)))
     }
 
+    /// Resolves any uncached `media_file_ids` in batch, hashing files that don't match an
+    /// `imported_from` path in parallel (via `verify_command::hash_all`).
+    async fn prefetch_tracks(&mut self, conn: &mut PgConnection, media_file_ids: &[String]) -> anyhow::Result<()> {
+        let mut uncached = Vec::new();
+        let mut queued = HashSet::new();
+        for id in media_file_ids {
+            if !self.tracks.contains_key(id.as_str()) && queued.insert(id.clone()) {
+                uncached.push(id.clone());
+            }
+        }
+        if uncached.is_empty() {
+            return Ok(());
+        }
+
+        let mut to_hash: Vec<(String, PathBuf)> = Vec::new();
+        for id in uncached {
+            let Some(path) = self.path_of(&id).await? else {
+                self.tracks.insert(id, None);
+                continue;
+            };
+            // Imported from this very path: that's it, no need to read the file. (Only if
+            // it's one track: a path reused for several imports says nothing.)
+            if let Some(text) = path.to_str()
+                && let [track] = db::ingest::tracks_imported_from(conn, text).await?[..]
+            {
+                let track = sqlx::query_scalar!(r#"SELECT COALESCE(final_track($1), $1) AS "id!""#, track)
+                    .fetch_one(&mut *conn)
+                    .await?;
+                self.stats.tracks_found += 1;
+                self.stats.tracks_found_by_path += 1;
+                self.tracks.insert(id, Some(track));
+                continue;
+            }
+            to_hash.push((id, path));
+        }
+        if to_hash.is_empty() {
+            return Ok(());
+        }
+
+        // Hash each unique path once, concurrently.
+        let mut unique_paths = Vec::new();
+        let mut seen_paths = HashSet::new();
+        for (_, path) in &to_hash {
+            if seen_paths.insert(path.clone()) {
+                unique_paths.push(path.clone());
+            }
+        }
+        let hashed_list = crate::verify_command::hash_all(unique_paths, &|done, total| {
+            if total >= 500 && done.is_multiple_of(500) {
+                println!("  hashing {done}/{total}");
+            }
+        })
+        .await;
+        let hashed: HashMap<PathBuf, Result<String, (std::io::ErrorKind, String)>> = hashed_list
+            .into_iter()
+            .map(|(path, res)| {
+                let mapped = match res {
+                    Ok((sha, _)) => Ok(sha),
+                    Err(err) => Err((err.kind(), err.to_string())),
+                };
+                (path, mapped)
+            })
+            .collect();
+
+        for (id, path) in to_hash {
+            let sha = match hashed.get(&path) {
+                Some(Ok(sha)) => sha,
+                Some(Err((std::io::ErrorKind::NotFound, _))) => {
+                    self.stats.tracks_not_on_disk += 1;
+                    self.stats.notes.push(format!("not on disk: {}", path.display()));
+                    self.tracks.insert(id, None);
+                    continue;
+                }
+                // There, but it can't be read (permissions, usually): say why.
+                Some(Err((_, error))) => {
+                    self.stats.tracks_unreadable += 1;
+                    self.stats.notes.push(format!("can't read ({error}): {}", path.display()));
+                    self.tracks.insert(id, None);
+                    continue;
+                }
+                None => {
+                    self.stats.tracks_unreadable += 1;
+                    self.stats.notes.push(format!("can't read (hashing task failed): {}", path.display()));
+                    self.tracks.insert(id, None);
+                    continue;
+                }
+            };
+            let track = db::ingest::find_file_by_sha256(conn, sha).await?.and_then(|f| f.track_id);
+            let Some(track) = track else {
+                self.stats.tracks_not_in_acetate += 1;
+                self.stats.notes.push(format!("not in Acetate: {}", path.display()));
+                self.tracks.insert(id, None);
+                continue;
+            };
+            // A track merged into another counts as that one (following chains via `final_track`).
+            let track = sqlx::query_scalar!(r#"SELECT COALESCE(final_track($1), $1) AS "id!""#, track)
+                .fetch_one(&mut *conn)
+                .await?;
+            self.stats.tracks_found += 1;
+            self.tracks.insert(id, Some(track));
+        }
+        Ok(())
+    }
+
     /// The Acetate track a Navidrome file is: same bytes.
     async fn track(&mut self, conn: &mut PgConnection, media_file_id: &str) -> anyhow::Result<Option<Uuid>> {
         if let Some(found) = self.tracks.get(media_file_id) {
             return Ok(*found);
         }
-        let found = self.find_track(conn, media_file_id).await?;
-        self.tracks.insert(media_file_id.to_string(), found);
-        Ok(found)
-    }
-
-    async fn find_track(&mut self, conn: &mut PgConnection, media_file_id: &str) -> anyhow::Result<Option<Uuid>> {
-        let Some(path) = self.path_of(media_file_id).await? else {
-            return Ok(None);
-        };
-        // Imported from this very path: that's it, no need to read the file. (Only if
-        // it's one track: a path reused for several imports says nothing.)
-        if let Some(text) = path.to_str()
-            && let [track] = db::ingest::tracks_imported_from(conn, text).await?[..] {
-                let track = sqlx::query_scalar!(r#"SELECT COALESCE(merged_into, id) AS "id!" FROM tracks WHERE id = $1"#, track)
-                    .fetch_one(&mut *conn)
-                    .await?;
-                self.stats.tracks_found += 1;
-                self.stats.tracks_found_by_path += 1;
-                return Ok(Some(track));
-            }
-        let hashed = {
-            let path = path.clone();
-            tokio::task::spawn_blocking(move || crate::storage::hash_file(&path)).await?
-        };
-        let sha = match hashed {
-            Ok((sha, _)) => sha,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.stats.tracks_not_on_disk += 1;
-                self.stats.notes.push(format!("not on disk: {}", path.display()));
-                return Ok(None);
-            }
-            // There, but it can't be read (permissions, usually): say why.
-            Err(error) => {
-                self.stats.tracks_unreadable += 1;
-                self.stats.notes.push(format!("can't read ({error}): {}", path.display()));
-                return Ok(None);
-            }
-        };
-        let track = db::ingest::find_file_by_sha256(conn, &sha).await?.and_then(|f| f.track_id);
-        let Some(track) = track else {
-            self.stats.tracks_not_in_acetate += 1;
-            self.stats.notes.push(format!("not in Acetate: {}", path.display()));
-            return Ok(None);
-        };
-        // A track merged into another counts as that one.
-        let track = sqlx::query_scalar!(r#"SELECT COALESCE(merged_into, id) AS "id!" FROM tracks WHERE id = $1"#, track)
-            .fetch_one(&mut *conn)
-            .await?;
-        self.stats.tracks_found += 1;
-        Ok(Some(track))
+        self.prefetch_tracks(conn, &[media_file_id.to_string()]).await?;
+        Ok(self.tracks.get(media_file_id).copied().flatten())
     }
 
     /// Where a Navidrome file is on this machine.
@@ -715,6 +796,7 @@ impl Matcher<'_> {
             .fetch_all(self.nd)
             .await
             .unwrap_or_default();
+            self.prefetch_tracks(conn, &files).await?;
             let mut credited = Vec::new();
             for file in files {
                 if let Some(track) = self.track(conn, &file).await? {

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO track_revisions (track_id, variant_id, kind, source, reason, is_canon, data)\n            SELECT u.track_id, u.variant_id, 'internal', 'edit', $4, false, u.data\n            FROM unnest($1::uuid[], $2::uuid[], $3::jsonb[]) AS u(track_id, variant_id, data)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "JsonbArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa676193479ee6f6e9d8a5234d4f2545f2dd420bab0227c65c8db891289cec9a"
+}

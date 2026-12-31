@@ -309,12 +309,7 @@ async fn credit_named(
 /// `fields` (what it changes) filled in, for the Review page. Returns whether it was added.
 pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposal) -> anyhow::Result<bool> {
     let invalid = |msg: String| -> anyhow::Error { EditRejected::Invalid(format!("proposal: {msg}")).into() };
-    if proposal.key.trim().is_empty() || proposal.key.len() > 200 {
-        return Err(invalid("`key` is 1–200 characters".into()));
-    }
-    if proposal.agent.trim().is_empty() {
-        return Err(invalid("`agent` names who proposed it".into()));
-    }
+    crate::db::proposals::check_proposal_header("proposal", &proposal.key, &proposal.agent)?;
     if proposal.patch.is_none()
         && proposal.new_variant.is_none()
         && proposal.status.is_none()

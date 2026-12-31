@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO album_revisions (album_id, source, reason, data)\n            SELECT u.album_id, 'edit', $3, u.data\n            FROM unnest($1::uuid[], $2::jsonb[]) AS u(album_id, data)\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "JsonbArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa0b0a3b81cec26924fced7e908f5c990f3119850be8310ff7d4a18f255ce4cc"
+}

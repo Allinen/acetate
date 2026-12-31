@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT t.id, t.title, f.duration_ms, f.codec, f.size_bytes\n        FROM tracks t\n        JOIN files f ON f.id = t.file_id\n        WHERE t.id = COALESCE((SELECT merged_into FROM tracks WHERE id = $1), $1)\n        ",
+  "query": "\n        SELECT t.id, t.title, f.duration_ms, f.codec, f.size_bytes\n        FROM tracks t\n        JOIN files f ON f.id = t.file_id\n        WHERE t.id = final_track($1) AND t.merged_into IS NULL\n        ",
   "describe": {
     "columns": [
       {
@@ -72,5 +72,5 @@
       false
     ]
   },
-  "hash": "f6fbf53e5754a4a2a93863f2d22d169db27e3c18c848c354b506e63513a97774"
+  "hash": "beaf264ddaabfa17053b2aeb86574b83d84743cff270481e78277b194ce3b9c4"
 }

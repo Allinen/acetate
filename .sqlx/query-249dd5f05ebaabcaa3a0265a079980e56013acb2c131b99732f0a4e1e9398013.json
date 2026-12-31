@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH RECURSIVE chain(start_id, cur_id, next_id, depth) AS (\n            SELECT a.id, a.id, a.merged_into, 0\n            FROM albums a\n            WHERE a.id = ANY($1)\n            UNION ALL\n            SELECT c.start_id, a.id, a.merged_into, c.depth + 1\n            FROM chain c\n            JOIN albums a ON a.id = c.next_id\n            WHERE c.depth < 15\n        )\n        SELECT DISTINCT ON (start_id)\n            start_id AS \"start_id!\",\n            COALESCE(next_id, cur_id) AS \"target_id!\"\n        FROM chain\n        ORDER BY start_id, depth DESC\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "start_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "target_id!",
+        "type_info": "Uuid",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "249dd5f05ebaabcaa3a0265a079980e56013acb2c131b99732f0a4e1e9398013"
+}
