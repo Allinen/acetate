@@ -1352,3 +1352,33 @@ async fn relation_proposal_adopts_and_writes_inverse(_: PgPoolOptions, connect: 
     assert_eq!(inverse.as_deref(), Some("contained_in"));
     Ok(())
 }
+
+/// `propose_audio_relations` skips expected `EditRejected` refusals (e.g. a missing target
+/// track) without aborting the transaction, so valid relations in the same batch still commit.
+#[sqlx::test]
+async fn propose_audio_relations_skips_edit_rejected_and_commits_valid(
+    _: PgPoolOptions,
+    connect: PgConnectOptions,
+) -> anyhow::Result<()> {
+    let lib = setup(connect).await?;
+    let rel = acetate_audioprint::RelationMatch {
+        kind: acetate_audioprint::RelationKind::SameBeat,
+        reason: "Audio: same beat".into(),
+    };
+    let missing_track = Uuid::now_v7();
+
+    let mut tx = db::begin(&lib.owner, None).await?;
+    let sys = db::as_system(&mut tx).await?;
+    db::review::propose_audio_relations(&mut tx, lib.o, &[(missing_track, rel.clone()), (lib.v, rel)]).await?;
+    sys.end(&mut tx).await?;
+    tx.commit().await?;
+
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM review_flags WHERE track_id = $1 AND kind = 'proposal' AND resolved_at IS NULL",
+    )
+    .bind(lib.o)
+    .fetch_one(&lib.owner)
+    .await?;
+    assert_eq!(count, 1);
+    Ok(())
+}

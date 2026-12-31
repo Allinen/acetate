@@ -41,14 +41,15 @@ const COOKIE_MAX_AGE_SECS: u32 = 30 * 24 * 60 * 60;
 /// Middleware in front of every API route: finds out who is making the request and makes
 /// it available to handlers (take a `CurrentUser` argument).
 ///
-/// No session token: a guest. A token that doesn't work (expired, logged out): 401, so
-/// the client knows to log in again instead of silently continuing as a guest.
+/// No session token: a guest. A malformed/non-Bearer `Authorization` header, or a token
+/// that doesn't work (expired, logged out): 401, so the client knows to fix its
+/// credentials or log in again instead of silently continuing as a guest.
 pub async fn authenticate(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, AppError> {
-    let user = match session_token(request.headers()) {
+    let user = match session_token(request.headers())? {
         None => CurrentUser::guest(),
         Some(token) => {
             let Some(session) =
@@ -143,12 +144,33 @@ fn parse_permissions(names: Vec<String>) -> Vec<Permission> {
 }
 
 /// The token from `Authorization: Bearer ...`, or else from the session cookie.
-fn session_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(value) = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        return value.strip_prefix("Bearer ").map(|t| t.trim().to_string());
+///
+/// Any present `Authorization` header that is malformed or uses a scheme other than
+/// `Bearer` is rejected with 401 instead of falling back to a cookie or guest.
+fn session_token(headers: &HeaderMap) -> Result<Option<String>, AppError> {
+    let mut auth_headers = headers.get_all(AUTHORIZATION).iter();
+    if let Some(first) = auth_headers.next() {
+        if auth_headers.next().is_some() {
+            return Err(AppError::Unauthorized("multiple Authorization headers"));
+        }
+        let value = first
+            .to_str()
+            .map_err(|_| AppError::Unauthorized("invalid Authorization header"))?;
+        let (scheme, rest) = value
+            .trim()
+            .split_once(char::is_whitespace)
+            .ok_or(AppError::Unauthorized("expected Authorization: Bearer <token>"))?;
+        if !scheme.eq_ignore_ascii_case("bearer") {
+            return Err(AppError::Unauthorized("only Bearer authorization is supported"));
+        }
+        let token = rest.trim();
+        if token.is_empty() {
+            return Err(AppError::Unauthorized("missing Bearer token"));
+        }
+        return Ok(Some(token.to_string()));
     }
     // A request can have several Cookie headers, each `name=value; name2=value2`.
-    headers
+    Ok(headers
         .get_all(COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
@@ -156,7 +178,7 @@ fn session_token(headers: &HeaderMap) -> Option<String> {
         .find_map(|pair| {
             let (name, value) = pair.trim().split_once('=')?;
             (name == COOKIE_NAME).then(|| value.to_string())
-        })
+        }))
 }
 
 fn session_cookie(token: &str, secure: bool, max_age: u32) -> String {
@@ -287,9 +309,9 @@ pub async fn change_password(
     }
     let new_hash = auth::hash_password_async(body.new_password).await?;
     db::users::set_password(&mut tx, login.id, &new_hash).await?;
+    db::users::delete_sessions_of(&mut *tx, login.id, Some(login.session_id)).await?;
     tx.commit().await?;
 
-    db::users::delete_sessions_of(&state.pool, login.id, Some(login.session_id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -336,4 +358,102 @@ pub fn check_password(password: &str) -> Result<(), AppError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn session_token_accepts_bearer_or_cookie_and_rejects_other_auth_schemes() {
+        let empty = HeaderMap::new();
+        assert_eq!(session_token(&empty).unwrap(), None);
+
+        let mut bearer = HeaderMap::new();
+        bearer.insert(AUTHORIZATION, HeaderValue::from_static("Bearer secret-token"));
+        assert_eq!(session_token(&bearer).unwrap().as_deref(), Some("secret-token"));
+
+        let mut lower = HeaderMap::new();
+        lower.insert(AUTHORIZATION, HeaderValue::from_static("bearer  spaced-token  "));
+        assert_eq!(session_token(&lower).unwrap().as_deref(), Some("spaced-token"));
+
+        let mut cookie = HeaderMap::new();
+        cookie.insert(COOKIE, HeaderValue::from_static("other=1; acetate_session=cookie-tok"));
+        assert_eq!(session_token(&cookie).unwrap().as_deref(), Some("cookie-tok"));
+
+        // Non-Bearer or malformed Authorization headers must fail (401), never fall back to guest/cookie.
+        for bad in ["Basic dXNlcjpwYXNz", "Token abc", "Bearer", "Bearer   ", ""] {
+            let mut headers = HeaderMap::new();
+            headers.insert(AUTHORIZATION, HeaderValue::from_str(bad).unwrap());
+            headers.insert(COOKIE, HeaderValue::from_static("acetate_session=cookie-tok"));
+            assert!(
+                matches!(session_token(&headers), Err(AppError::Unauthorized(_))),
+                "expected Unauthorized for {bad:?}"
+            );
+        }
+
+        let mut non_utf8 = HeaderMap::new();
+        non_utf8.insert(AUTHORIZATION, HeaderValue::from_bytes(b"Bearer \xff").unwrap());
+        assert!(matches!(session_token(&non_utf8), Err(AppError::Unauthorized(_))));
+
+        let mut duplicate = HeaderMap::new();
+        duplicate.append(AUTHORIZATION, HeaderValue::from_static("Bearer one"));
+        duplicate.append(AUTHORIZATION, HeaderValue::from_static("Bearer two"));
+        assert!(matches!(session_token(&duplicate), Err(AppError::Unauthorized(_))));
+    }
+
+    #[sqlx::test]
+    async fn non_bearer_auth_gets_401_and_password_change_revokes_other_sessions(
+        _: sqlx::postgres::PgPoolOptions,
+        connect: sqlx::postgres::PgConnectOptions,
+    ) -> anyhow::Result<()> {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let (owner, app, _dir) = crate::api::uploads::tests::app(connect).await?;
+        let token1 = crate::api::uploads::tests::user(&owner, "alice").await?;
+
+        // Non-Bearer header on /api/auth/me must return 401 rather than 200 guest.
+        let req = Request::builder()
+            .uri("/api/auth/me")
+            .header(AUTHORIZATION, "Basic dXNlcjpwYXNz")
+            .body(Body::empty())?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Give alice a password and a second session, then change password from session 1.
+        let mut tx = db::begin(&owner, None).await?;
+        let uid = db::users::find_user_id(&mut tx, "alice").await?.unwrap();
+        let old_hash = auth::hash_password_async("old-password-123".into()).await?;
+        db::users::set_password(&mut tx, uid, &old_hash).await?;
+        tx.commit().await?;
+
+        let token2 = auth::new_token();
+        db::users::create_session(&owner, uid, &auth::token_hash(&token2), None, "127.0.0.1").await?;
+
+        let mut change_req = Request::builder()
+            .method("POST")
+            .uri("/api/auth/password")
+            .header(AUTHORIZATION, format!("Bearer {token1}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "current_password": "old-password-123",
+                    "new_password": "new-password-456"
+                })
+                .to_string(),
+            ))?;
+        change_req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 12345))));
+        let resp = app.clone().oneshot(change_req).await?;
+        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+
+        // Current session stays valid; other session is revoked; password hash was updated.
+        assert!(db::users::find_session(&owner, &auth::token_hash(&token1)).await?.is_some());
+        assert!(db::users::find_session(&owner, &auth::token_hash(&token2)).await?.is_none());
+        let login = db::users::find_login(&owner, "alice").await?.unwrap();
+        assert!(auth::verify_password_async("new-password-456".into(), login.password_hash).await);
+        Ok(())
+    }
 }

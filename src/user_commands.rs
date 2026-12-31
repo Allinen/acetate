@@ -71,8 +71,8 @@ pub async fn run(pool: &PgPool, command: UserCommand) -> anyhow::Result<()> {
             let password = read_password(password_stdin)?;
             let hash = auth::hash_password_async(password).await?;
             db::users::set_password(&mut tx, id, &hash).await?;
+            db::users::delete_sessions_of(&mut *tx, id, None).await?;
             tx.commit().await?;
-            db::users::delete_sessions_of(pool, id, None).await?;
             println!("password of {username} changed, all their sessions logged out");
         }
         UserCommand::SetGroups { username, groups } => {

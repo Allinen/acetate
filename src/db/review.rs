@@ -436,6 +436,29 @@ pub async fn insert_audio_duplicate_flag(
     Ok(true)
 }
 
+/// Proposes audio-detected relations for `track_id` that are not already in `track_relations`.
+/// Logs and skips expected validation refusals (`EditRejected`, e.g. a concurrently merged
+/// track or removed vocabulary kind), while propagating DB errors so a failed query never
+/// leaves the caller's transaction silently aborted. Caller must be inside `db::as_system`.
+pub async fn propose_audio_relations(
+    conn: &mut PgConnection,
+    track_id: Uuid,
+    relations: &[(Uuid, RelationMatch)],
+) -> anyhow::Result<()> {
+    for (other_id, rel) in relations {
+        if !pair_already_related(conn, track_id, *other_id).await? {
+            if let Err(err) = propose_audio_relation(conn, track_id, *other_id, rel).await {
+                if err.is::<EditRejected>() {
+                    tracing::warn!("skipping audio relation proposal ({track_id} <-> {other_id}): {err:#}");
+                } else {
+                    return Err(err);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs Stage 1 + Stage 2 (`.pdh`) + Stage 3 (`APRT`) audio duplicate & relation detection on `conn`.
 /// Caller must already be inside `db::as_system`.
 #[allow(clippy::too_many_arguments)]
@@ -458,11 +481,7 @@ pub async fn flag_audio_duplicates(
     let primary_artists = primary_artists_for_tracks(conn, &ids).await?;
     let matches = compare_audio_duplicate_candidates(store, print, query_pdh, track_id, &primary_artists, to_check).await?;
     let flagged = insert_audio_duplicate_flag(conn, track_id, matches.dup_tracks, matches.audio_map).await?;
-    for (other_id, rel) in matches.relations {
-        if !pair_already_related(conn, track_id, other_id).await? {
-            let _ = propose_audio_relation(conn, track_id, other_id, &rel).await;
-        }
-    }
+    propose_audio_relations(conn, track_id, &matches.relations).await?;
     Ok(flagged)
 }
 

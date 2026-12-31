@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{AppError, AppState};
 use crate::auth::{CurrentUser, Permission};
-use crate::ingest::{self, IngestOptions, IngestOutcome, Rejected, ReplaceOptions};
+use crate::ingest::{self, IngestOptions, IngestOutcome, ReplaceOptions};
 use crate::model::sources::{self, Kind, NewSource, ValidSource};
 
 #[derive(Debug, Serialize)]
@@ -114,7 +114,7 @@ pub async fn upload(
             match ingest::ingest(&state.pool, &state.store, pending, options).await {
                 Ok(IngestOutcome::Created(id)) => ("created", Some(id), None),
                 Ok(IngestOutcome::Duplicate(id)) => ("duplicate", id, None),
-                Err(err) if err.downcast_ref::<Rejected>().is_some() => {
+                Err(err) if ingest::is_refusal(&err) => {
                     tracing::warn!("skipped {filename}: {err}");
                     ("skipped", None, Some(err.to_string()))
                 }
@@ -221,4 +221,51 @@ fn parse_sources(json: &str) -> Result<Vec<ValidSource>, AppError> {
 
 fn bad_request(err: axum::extract::multipart::MultipartError) -> AppError {
     AppError::BadRequest(err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use uuid::Uuid;
+
+    use crate::api::uploads::tests::{app, send, user};
+
+    #[sqlx::test]
+    async fn edit_rejected_during_upload_reports_skipped(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+        let (owner, app, _dir) = app(connect).await?;
+        let alice = user(&owner, "alice").await?;
+        let flac = std::fs::read("test-audio/01 - Glass Harbor.flac")?;
+        let missing_group = Uuid::now_v7();
+
+        let mut body = Vec::new();
+        body.extend_from_slice(
+            format!(
+                "--b\r\nContent-Disposition: form-data; name=\"restrict_to\"\r\n\r\n[\"{missing_group}\"]\r\n\
+                 --b\r\nContent-Disposition: form-data; name=\"origin\"\r\n\r\n{{\"platform\":\"custom\",\"data\":{{\"label\":\"test\"}}}}\r\n\
+                 --b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"01 - Glass Harbor.flac\"\r\nContent-Type: audio/flac\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&flac);
+        body.extend_from_slice(b"\r\n--b--\r\n");
+
+        let (status, got) = send(
+            &app,
+            "POST",
+            "/api/upload",
+            &alice,
+            Body::from(body),
+            Some("multipart/form-data; boundary=b"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{got}");
+        assert_eq!(got[0]["status"], "skipped", "{got}");
+        assert!(
+            got[0]["error"].as_str().is_some_and(|e| e.contains("unknown group")),
+            "{got}"
+        );
+        Ok(())
+    }
 }

@@ -11,3 +11,5 @@ netease_id.json
 deploy
 desktop
 clients
+__pycache__
+*.py[cod]

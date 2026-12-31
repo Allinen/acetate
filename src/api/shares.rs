@@ -261,9 +261,7 @@ pub async fn download(
         .await
         .map_err(|e| AppError::Internal(e.into()))?
         .map_err(AppError::Internal)?;
-    let response = serve_blob(zip.path().to_path_buf(), &"application/zip".parse().expect("a mime type"), request).await?;
-    // (On Linux an open file lives on until it's sent.)
-    drop(zip);
+    let response = media::serve_temp_blob(zip, &"application/zip".parse().expect("a mime type"), request).await?;
     Ok(media::attach(response, &name))
 }
 
@@ -292,8 +290,10 @@ async fn send_track(state: &AppState, share: &ActiveShare, track_id: Option<Uuid
     })
     .await
     .map_err(|e| AppError::Internal(e.into()))?;
-    let response = serve_blob(copy.as_ref().map_or(path, |c| c.path().to_path_buf()), &mime, request).await?;
-    drop(copy);
+    let response = match copy {
+        Some(copy) => media::serve_temp_blob(copy, &mime, request).await?,
+        None => serve_blob(path, &mime, request).await?,
+    };
     Ok(media::attach(response, &name))
 }
 

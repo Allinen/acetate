@@ -134,13 +134,17 @@ pub async fn list_sessions(
 }
 
 /// Logs a user out everywhere, except (optionally) the session `keep`.
-pub async fn delete_sessions_of(pool: &PgPool, user_id: Uuid, keep: Option<Uuid>) -> sqlx::Result<()> {
+pub async fn delete_sessions_of<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    user_id: Uuid,
+    keep: Option<Uuid>,
+) -> sqlx::Result<()> {
     sqlx::query!(
         "DELETE FROM sessions WHERE user_id = $1 AND id IS DISTINCT FROM $2",
         user_id,
         keep
     )
-    .execute(pool)
+    .execute(executor)
     .await?;
     Ok(())
 }

@@ -87,8 +87,8 @@ impl Room {
     fn view(&self, id: Uuid) -> RoomView {
         let mut playing = self.playing.clone();
         // The position as of now, so a client needs no clock of ours.
-        if !playing.paused && !playing.list.is_empty() {
-            playing.position_ms += self.set_at.elapsed().as_millis() as u64;
+        if !playing.paused && (!playing.list.is_empty() || playing.current_queued.is_some()) {
+            playing.position_ms = playing.position_ms.saturating_add(self.set_at.elapsed().as_millis() as u64);
         }
         RoomView {
             id,
@@ -499,6 +499,40 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         let seen = runtime.block_on(together.get(room.id, ann.user_id, None, Duration::ZERO)).unwrap();
         assert_eq!(seen.playing.position_ms, 5_000);
+    }
+
+    #[test]
+    fn position_moves_on_when_playing_from_current_queued_with_empty_list() {
+        let together = Together::default();
+        let ann = member(1, "ann");
+        let room = together.create(ann.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+
+        // Empty list and no current_queued: nothing is playing, so position stays at 0.
+        std::thread::sleep(Duration::from_millis(25));
+        let idle = runtime.block_on(together.get(room.id, ann.user_id, None, Duration::ZERO)).unwrap();
+        assert_eq!(idle.playing.position_ms, 0);
+
+        // Playing a track from current_queued with an empty list advances position_ms.
+        let mut state = Playing {
+            list: Vec::new(),
+            index: 0,
+            queued: Vec::new(),
+            current_queued: Some(Uuid::from_u128(42)),
+            paused: false,
+            position_ms: 2_000,
+        };
+        together.set(room.id, &ann, idle.version, state.clone()).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let seen = runtime.block_on(together.get(room.id, ann.user_id, None, Duration::ZERO)).unwrap();
+        assert!(seen.playing.position_ms >= 2_030, "got {}", seen.playing.position_ms);
+
+        // Pausing stops advancement.
+        state.paused = true;
+        together.set(room.id, &ann, seen.version, state).unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let paused = runtime.block_on(together.get(room.id, ann.user_id, None, Duration::ZERO)).unwrap();
+        assert_eq!(paused.playing.position_ms, 2_000);
     }
 
     #[test]

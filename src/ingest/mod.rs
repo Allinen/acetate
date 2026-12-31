@@ -823,11 +823,7 @@ pub async fn print_and_flag_duplicates(
             if !matches.dup_tracks.is_empty() {
                 db::review::insert_audio_duplicate_flag(&mut tx, track_id, matches.dup_tracks, matches.audio_map).await?;
             }
-            for (other_id, rel) in matches.relations {
-                if !db::review::pair_already_related(&mut tx, track_id, other_id).await? {
-                    let _ = db::review::propose_audio_relation(&mut tx, track_id, other_id, &rel).await;
-                }
-            }
+            db::review::propose_audio_relations(&mut tx, track_id, &matches.relations).await?;
             system.end(&mut tx).await?;
             tx.commit().await?;
         }

@@ -46,6 +46,12 @@ services:
       ACETATE_EXTENSIONS_DIR: /extensions
     ports:
       - "${ACETATE_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "python3", "-B", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/api/version', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     volumes:
       # Host folders for Acetate's files and for music to import. Tip: if the music and
       # Acetate's volume are under the same mount, imports can be reflinks (instant, no

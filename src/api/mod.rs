@@ -117,12 +117,44 @@ async fn same_version(request: axum::extract::Request, next: middleware::Next) -
     next.run(request).await
 }
 
+enum VersionHeader {
+    Absent,
+    Valid(u32),
+    Malformed,
+}
+
+fn parse_version_header(headers: &axum::http::HeaderMap, name: &str) -> VersionHeader {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return VersionHeader::Absent;
+    };
+    if values.next().is_some() {
+        return VersionHeader::Malformed;
+    }
+    match first.to_str().ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+        Some(n) => VersionHeader::Valid(n),
+        None => VersionHeader::Malformed,
+    }
+}
+
 fn version_refusal(request: &axum::extract::Request) -> Option<Response> {
-    let number = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u32>().ok());
     if request.uri().path() == "/api/version" {
         return None;
     }
-    let (api, catalog) = (number("x-acetate-api"), number("x-acetate-catalog"));
+    let api = match parse_version_header(request.headers(), "x-acetate-api") {
+        VersionHeader::Absent => None,
+        VersionHeader::Valid(n) => Some(n),
+        VersionHeader::Malformed => {
+            return Some(AppError::BadRequest("invalid X-Acetate-Api header: expected a number".into()).into_response());
+        }
+    };
+    let catalog = match parse_version_header(request.headers(), "x-acetate-catalog") {
+        VersionHeader::Absent => None,
+        VersionHeader::Valid(n) => Some(n),
+        VersionHeader::Malformed => {
+            return Some(AppError::BadRequest("invalid X-Acetate-Catalog header: expected a number".into()).into_response());
+        }
+    };
     if api.is_some_and(|a| a != api_version()) || catalog.is_some_and(|c| c != library::FORMAT) {
         let message = format!(
             "this app (API {}, catalog {}) and this server (Acetate {}, API {}, catalog {}) are not the same version: update whichever is older",
@@ -790,6 +822,21 @@ mod version_tests {
         assert_eq!((status, body["code"].as_str()), (StatusCode::UPGRADE_REQUIRED, Some("incompatible")), "{body}");
         assert!(body["message"].as_str().unwrap().contains("not the same version"), "{body}");
         assert_eq!(ask("/api/catalog", &[("x-acetate-api", api.clone()), ("x-acetate-catalog", (library::FORMAT + 1).to_string())]).await.0, StatusCode::UPGRADE_REQUIRED);
+        // Malformed or non-numeric version headers must be rejected rather than bypassing the check.
+        for bad in ["abc", "", "-1", "1.0"] {
+            let (status, body) = ask("/api/vocab", &[("x-acetate-api", bad.into())]).await;
+            assert_eq!((status, body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid")), "{bad}: {body}");
+            let (status, body) = ask("/api/vocab", &[("x-acetate-catalog", bad.into())]).await;
+            assert_eq!((status, body["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid")), "{bad}: {body}");
+        }
+        // Duplicate version headers are also malformed.
+        let dup_req = Request::builder()
+            .uri("/api/vocab")
+            .header("authorization", format!("Bearer {token}"))
+            .header("x-acetate-api", api.as_str())
+            .header("x-acetate-api", "999")
+            .body(Body::empty())?;
+        assert_eq!(app.clone().oneshot(dup_req).await?.status(), StatusCode::BAD_REQUEST);
         // How an app finds out, always.
         let (status, body) = ask("/api/version", &[("x-acetate-api", "999".into())]).await;
         assert_eq!((status, body["api"].as_u64(), body["catalog_format"].as_u64()), (StatusCode::OK, Some(api_version() as u64), Some(library::FORMAT as u64)));

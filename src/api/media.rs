@@ -254,10 +254,7 @@ pub async fn download(
     .await
     .map_err(|e| AppError::Internal(e.into()))?
     .map_err(|err| AppError::Conflict(format!("couldn't write tags into this file ({err:#}): download it untouched with ?tags=false")))?;
-    // (On Linux an open file lives on until it's sent, so the copy can go once the
-    // response is made.)
-    let response = serve_blob(copy.path().to_path_buf(), &mime, request).await?;
-    drop(copy);
+    let response = serve_temp_blob(copy, &mime, request).await?;
     Ok(attach(response, &name))
 }
 
@@ -491,6 +488,33 @@ pub(super) async fn serve_blob(
     Ok(response.map(Body::new).into_response())
 }
 
+/// Serves a temporary file and keeps `file` alive until the response body finishes
+/// streaming or is dropped, closing the file reader before unlinking the temp file.
+pub(super) async fn serve_temp_blob(
+    file: tempfile::NamedTempFile,
+    mime: &mime::Mime,
+    request: Request,
+) -> Result<Response, AppError> {
+    let response = serve_blob(file.path().to_path_buf(), mime, request).await?;
+    Ok(keep_alive(response, file))
+}
+
+/// Keeps `guard` alive until `response`'s body is fully streamed or dropped.
+/// Tuple field order drops the body stream (closing file handles) before `guard`.
+fn keep_alive<T: Send + 'static>(response: Response, guard: T) -> Response {
+    use futures_util::StreamExt;
+
+    response.map(|body| {
+        let stream = futures_util::stream::unfold(
+            (body.into_data_stream(), guard),
+            |(mut stream, guard)| async move {
+                stream.next().await.map(|item| (item, (stream, guard)))
+            },
+        );
+        Body::from_stream(stream)
+    })
+}
+
 /// The content type browsers need to play the file, from what symphonia detected.
 pub(super) fn audio_mime(container: Option<&str>, codec: Option<&str>) -> mime::Mime {
     let name = match (container, codec) {
@@ -510,7 +534,12 @@ pub(super) fn audio_mime(container: Option<&str>, codec: Option<&str>) -> mime::
 
 #[cfg(test)]
 mod tests {
-    use super::image_mime;
+    use std::io::Write;
+
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+
+    use super::{image_mime, serve_temp_blob};
 
     #[test]
     fn a_stored_image_goes_out_as_an_image_or_as_bytes() {
@@ -520,5 +549,36 @@ mod tests {
         for claimed in [Some("text/html"), Some("image/svg+xml"), Some("application/xhtml+xml"), Some(""), None] {
             assert_eq!(image_mime(claimed), mime::APPLICATION_OCTET_STREAM, "{claimed:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn serve_temp_blob_keeps_file_until_body_is_consumed_or_dropped() {
+        let mut temp = tempfile::NamedTempFile::new().unwrap();
+        temp.write_all(b"tagged audio bytes").unwrap();
+        temp.flush().unwrap();
+        let path = temp.path().to_path_buf();
+
+        let req = Request::builder().uri("/download").body(Body::empty()).unwrap();
+        let response = serve_temp_blob(temp, &mime::APPLICATION_OCTET_STREAM, req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        // The temp file must stay on disk while the response body has not been consumed yet.
+        assert!(path.exists());
+
+        let bytes = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(&bytes[..], b"tagged audio bytes");
+        // Once the body finishes streaming and drops, the temp file is cleaned up.
+        assert!(!path.exists());
+
+        // Dropping the response early (e.g. client disconnect) also cleans up the temp file.
+        let mut temp2 = tempfile::NamedTempFile::new().unwrap();
+        temp2.write_all(b"aborted download").unwrap();
+        temp2.flush().unwrap();
+        let path2 = temp2.path().to_path_buf();
+
+        let req2 = Request::builder().uri("/download").body(Body::empty()).unwrap();
+        let response2 = serve_temp_blob(temp2, &mime::APPLICATION_OCTET_STREAM, req2).await.unwrap();
+        assert!(path2.exists());
+        drop(response2);
+        assert!(!path2.exists());
     }
 }
