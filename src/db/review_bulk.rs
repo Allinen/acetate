@@ -304,17 +304,6 @@ async fn current(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<PairT
     .await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::format_rank;
-
-    #[test]
-    fn wav_over_flac_over_mp3() {
-        let order = [None, Some("mp3"), Some("aac"), Some("flac"), Some("pcm_s16le"), Some("pcm_s24le")].map(format_rank);
-        assert_eq!(order, [0, 1, 1, 2, 3, 3]);
-    }
-}
-
 /// A proposal `adopt_proposals` left open because its edit was refused.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct RefusedProposal {
@@ -410,4 +399,15 @@ pub async fn adopt_proposals(
         }
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_rank;
+
+    #[test]
+    fn wav_over_flac_over_mp3() {
+        let order = [None, Some("mp3"), Some("aac"), Some("flac"), Some("pcm_s16le"), Some("pcm_s24le")].map(format_rank);
+        assert_eq!(order, [0, 1, 1, 2, 3, 3]);
+    }
 }

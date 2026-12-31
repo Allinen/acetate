@@ -118,7 +118,7 @@ fn facts_from(json: &[u8]) -> Option<VideoFacts> {
 fn rate(text: &str) -> Option<f32> {
     let (n, d) = text.split_once('/')?;
     let (n, d): (f32, f32) = (n.parse().ok()?, d.parse().ok()?);
-    (d > 0.0 && n > 0.0).then(|| n / d)
+    (d > 0.0 && n > 0.0).then_some(n / d)
 }
 
 /// What an extra's new file is: a video (read with `ffprobe`, a thumbnail stored in `store`),
