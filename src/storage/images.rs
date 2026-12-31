@@ -232,10 +232,12 @@ async fn scan_images(dir: &Path) -> Vec<(PathBuf, Entry)> {
     found
 }
 
+type InFlightMap = Arc<Mutex<HashMap<(Size, String), Arc<tokio::sync::Mutex<()>>>>>;
+
 /// Cleans up an in-flight coalescing entry when the last waiter leaves (including on
 /// task cancellation).
 struct InFlightGuard {
-    making: Arc<Mutex<HashMap<(Size, String), Arc<tokio::sync::Mutex<()>>>>>,
+    making: InFlightMap,
     key: (Size, String),
     lock: Arc<tokio::sync::Mutex<()>>,
 }
@@ -257,7 +259,7 @@ pub struct ImageCache {
     working: Semaphore,
     /// Images being scaled right now, so concurrent requests for the same `(size, sha256)`
     /// decode and scale it once.
-    making: Arc<Mutex<HashMap<(Size, String), Arc<tokio::sync::Mutex<()>>>>>,
+    making: InFlightMap,
     /// Tracks cached copies in memory for LRU disk eviction without repeated full walks.
     index: Arc<DiskIndex>,
     #[cfg(test)]

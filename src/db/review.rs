@@ -446,13 +446,13 @@ pub async fn propose_audio_relations(
     relations: &[(Uuid, RelationMatch)],
 ) -> anyhow::Result<()> {
     for (other_id, rel) in relations {
-        if !pair_already_related(conn, track_id, *other_id).await? {
-            if let Err(err) = propose_audio_relation(conn, track_id, *other_id, rel).await {
-                if err.is::<EditRejected>() {
-                    tracing::warn!("skipping audio relation proposal ({track_id} <-> {other_id}): {err:#}");
-                } else {
-                    return Err(err);
-                }
+        if !pair_already_related(conn, track_id, *other_id).await?
+            && let Err(err) = propose_audio_relation(conn, track_id, *other_id, rel).await
+        {
+            if err.is::<EditRejected>() {
+                tracing::warn!("skipping audio relation proposal ({track_id} <-> {other_id}): {err:#}");
+            } else {
+                return Err(err);
             }
         }
     }
