@@ -215,6 +215,48 @@ fn the_built_in_ones_load() {
     let r = Registry::builtin();
     assert!(r.shape("youtube", "track").is_some() && r.shape("custom", "artist").is_some());
     assert!(r.shape("vk", "track").is_some() && r.shape("spotify", "album").is_some());
+    assert!(r.shape("qobuz", "track").is_some() && r.shape("qobuz", "album").is_some() && r.shape("qobuz", "artist").is_some());
+}
+
+#[test]
+fn every_shipped_extension_manifest_is_registered_in_builtin() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions");
+    let mut disk: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("extension.toml").is_file())
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    disk.sort();
+    let mut registered: Vec<String> = BUILTIN.iter().map(|(name, _)| (*name).to_string()).collect();
+    registered.sort();
+    assert_eq!(disk, registered, "extensions/*/extension.toml must match BUILTIN");
+}
+
+#[test]
+fn qobuz_links_are_read() {
+    let r = Registry::builtin();
+    assert_eq!(found(r, "https://open.qobuz.com/track/123456", "track"), one("qobuz", "song_id", "123456"));
+    assert_eq!(found(r, "https://play.qobuz.com/track/123456?utm_source=x", "track"), one("qobuz", "song_id", "123456"));
+    assert_eq!(found(r, "https://open.qobuz.com/track/notanumber", "track"), None);
+    assert_eq!(found(r, "https://open.qobuz.com/track/123456", "album"), None);
+    assert_eq!(found(r, "https://open.qobuz.com/album/0060254797268", "album"), one("qobuz", "album_id", "0060254797268"));
+    assert_eq!(found(r, "https://play.qobuz.com/album/a8x9y0z1b2c3d", "album"), one("qobuz", "album_id", "a8x9y0z1b2c3d"));
+    assert_eq!(
+        found(r, "https://www.qobuz.com/us-en/album/saltwater-sessions-velvet-choir/0012345678901", "album"),
+        one("qobuz", "album_id", "0012345678901")
+    );
+    assert_eq!(found(r, "https://open.qobuz.com/artist/98765", "artist"), one("qobuz", "artist_id", "98765"));
+    assert_eq!(found(r, "https://play.qobuz.com/artist/98765", "artist"), one("qobuz", "artist_id", "98765"));
+    assert_eq!(found(r, "https://open.qobuz.com/artist/abc", "artist"), None);
+    // Track links also count in file comments, unlike albums/artists.
+    assert!(r.match_link("https://open.qobuz.com/track/123456", "track", true).is_some());
+    assert!(r.match_link("https://open.qobuz.com/album/0060254797268", "album", true).is_none());
+    // Opening links from stored source data.
+    assert_eq!(r.open_url("qobuz", "track", &serde_json::json!({ "song_id": 123456 })).as_deref(), Some("https://open.qobuz.com/track/123456"));
+    assert_eq!(r.open_url("qobuz", "album", &serde_json::json!({ "album_id": "0060254797268" })).as_deref(), Some("https://open.qobuz.com/album/0060254797268"));
+    assert_eq!(r.open_url("qobuz", "artist", &serde_json::json!({ "artist_id": 98765 })).as_deref(), Some("https://open.qobuz.com/artist/98765"));
 }
 
 #[test]

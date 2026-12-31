@@ -137,6 +137,18 @@ SHAPES: dict[tuple[str, str], Shape] = {
         "art_id": Field("int", required=False),
         "url": Field("str", required=False),
     }),
+    ("qobuz", "track"): Shape(id_field="song_id", fields={
+        "song_id": Field("int", required=True),
+        "isrc": Field("str", required=False),
+        "album_id": Field("str", required=False),
+        "release_date": Field("str", required=False),
+    }),
+    ("qobuz", "album"): Shape(id_field="album_id", fields={
+        "album_id": Field("str", required=True),
+    }),
+    ("qobuz", "artist"): Shape(id_field="artist_id", fields={
+        "artist_id": Field("int", required=True),
+    }),
     ("custom", "track"): Shape(id_field=None, fields={
         "label": Field("str", required=True),
         "description": Field("str", required=False),
@@ -476,6 +488,36 @@ class BandcampCover(ShapedSource):
 
 
 @dataclass(frozen=True, kw_only=True)
+class QobuzTrack(ShapedSource):
+    """A track's source on qobuz. Its id: `song_id`."""
+
+    platform: ClassVar[str] = "qobuz"
+    kind: ClassVar[str] = "track"
+    song_id: int
+    isrc: str | None = None
+    album_id: str | None = None
+    release_date: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class QobuzAlbum(ShapedSource):
+    """A album's source on qobuz. Its id: `album_id`."""
+
+    platform: ClassVar[str] = "qobuz"
+    kind: ClassVar[str] = "album"
+    album_id: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class QobuzArtist(ShapedSource):
+    """A artist's source on qobuz. Its id: `artist_id`."""
+
+    platform: ClassVar[str] = "qobuz"
+    kind: ClassVar[str] = "artist"
+    artist_id: int
+
+
+@dataclass(frozen=True, kw_only=True)
 class CustomTrack(ShapedSource):
     """A track's source on custom. Its id: none: sources with the same data are the same."""
 
@@ -585,6 +627,9 @@ __all__ = [
     "BandcampAlbum",
     "BandcampArtist",
     "BandcampCover",
+    "QobuzTrack",
+    "QobuzAlbum",
+    "QobuzArtist",
     "CustomTrack",
     "CustomAlbum",
     "CustomArtist",

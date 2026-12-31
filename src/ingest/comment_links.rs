@@ -4,9 +4,9 @@
 //!
 //! Which links count, and what source each is, is for the extensions to say (`[[link]]`
 //! with `comment = true`): a SoundCloud track link is the SoundCloud song, by permalink
-//! ("a/b"), the same source as SoundCloud downloads, found by their permalinks; Qobuz,
-//! Amazon Music, Tidal and Deezer links are custom sources labelled with the store's name,
-//! with the link as `url`.
+//! ("a/b"), the same source as SoundCloud downloads, found by their permalinks; a Qobuz
+//! track link is the Qobuz song, by numeric `song_id`; Amazon Music, Tidal and Deezer
+//! links are custom sources labelled with the store's name, with the link as `url`.
 //!
 //! Only one link counts: the first one that is a source. Anything else (a SoundCloud
 //! playlist, another site) is no link.
@@ -58,7 +58,7 @@ mod tests {
     #[test]
     fn stores_are_custom_with_the_link() {
         let custom = |label: &str, url: &str| Some(("custom".to_string(), json!({ "label": label, "url": url })));
-        assert_eq!(origin("https://open.qobuz.com/track/123456"), custom("qobuz", "https://open.qobuz.com/track/123456"));
+        assert_eq!(origin("https://open.qobuz.com/track/123456"), Some(("qobuz".into(), json!({ "song_id": 123456 }))));
         assert_eq!(origin("from https://tidal.com/browse/track/42."), custom("tidal", "https://tidal.com/browse/track/42"));
         assert_eq!(origin("www.deezer.com/en/track/7"), custom("deezer", "https://www.deezer.com/en/track/7"));
         assert_eq!(

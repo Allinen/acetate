@@ -26,3 +26,33 @@ id = "artist_id"
 fields = [
   { name = "artist_id", type = "int", required = true },
 ]
+
+[[link]]
+kind = "track"
+comment = true
+open = "https://open.qobuz.com/track/{song_id}"
+match = [
+  "https://open.qobuz.com/track/{song_id}",
+  "https://play.qobuz.com/track/{song_id}",
+]
+captures = { song_id = { class = "digits" } }
+
+[[link]]
+kind = "album"
+open = "https://open.qobuz.com/album/{album_id}"
+match = [
+  "https://open.qobuz.com/album/{album_id}",
+  "https://play.qobuz.com/album/{album_id}",
+  "https://qobuz.com/{locale}/album/{slug}/{album_id}",
+]
+set = { album_id = "{album_id}" }
+captures = { album_id = { class = "id" } }
+
+[[link]]
+kind = "artist"
+open = "https://open.qobuz.com/artist/{artist_id}"
+match = [
+  "https://open.qobuz.com/artist/{artist_id}",
+  "https://play.qobuz.com/artist/{artist_id}",
+]
+captures = { artist_id = { class = "digits" } }

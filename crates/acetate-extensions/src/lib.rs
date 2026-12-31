@@ -266,6 +266,7 @@ const BUILTIN: &[(&str, &str)] = &[
     ("spotify", include_str!("../../../extensions/spotify/extension.toml")),
     ("vk", include_str!("../../../extensions/vk/extension.toml")),
     ("bandcamp", include_str!("../../../extensions/bandcamp/extension.toml")),
+    ("qobuz", include_str!("../../../extensions/qobuz/extension.toml")),
     ("custom", include_str!("../../../extensions/custom/extension.toml")),
     ("unknown", include_str!("../../../extensions/unknown/extension.toml")),
     ("stores", include_str!("../../../extensions/stores/extension.toml")),

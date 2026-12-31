@@ -92,9 +92,9 @@ env = ["ACETATE_YTDLP_COOKIES"]           # the only environment variables it is
 thumbnail_hosts = ["ytimg.com"]           # where the server may fetch a thumbnail from
 ```
 
-A store with no shape of its own (Qobuz, Tidal...) is the same file with no `[[shape]]`:
-a `[[link]]` with `kind = "any"`, `custom = "qobuz"` and `hosts = ["qobuz.com"]` makes its links
-`custom` sources labelled "qobuz" (`amazon.*` is any ending; `path_contains` narrows it).
+A store with no shape of its own (Tidal, Deezer...) is the same file with no `[[shape]]`:
+a `[[link]]` with `kind = "any"`, `custom = "tidal"` and `hosts = ["tidal.com"]` makes its links
+`custom` sources labelled "tidal" (`amazon.*` is any ending; `path_contains` narrows it).
 See `extensions/stores/extension.toml`.
 A platform like NetEase is a manifest and nothing else, and so are the private ones
 (a beat-selling site, a distributor, a private archive): they live in the admin's own folder
