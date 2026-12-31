@@ -49,7 +49,7 @@ pub const EXTRA_COLUMNS: &[&str] = &["id", "name", "kind", "is_restricted", "hid
 
 /// The extras (all, or these ones) the user can see, see `EXTRA_COLUMNS`.
 pub async fn extras_json(conn: &mut PgConnection, ids: Option<&[Uuid]>) -> sqlx::Result<String> {
-    sqlx::query_scalar!(
+    sqlx::query_scalar::<_, String>(
         r#"
         SELECT COALESCE(json_agg(json_build_array(
                    e.id, e.name, e.kind, e.is_restricted, e.hidden_at IS NOT NULL,
@@ -60,8 +60,8 @@ pub async fn extras_json(conn: &mut PgConnection, ids: Option<&[Uuid]>) -> sqlx:
                                  COALESCE(final_track(l.track_id), final_album(l.album_id), final_artist(l.artist_id), l.grouping_id)) ORDER BY l.id)
                              FROM extra_links l WHERE l.extra_id = e.id), '[]'::json),
                    (SELECT count(*) FROM extra_files f WHERE f.extra_id = e.id AND f.hidden_at IS NULL),
-                   first.id, first.duration_ms, video.id, left(video.thumb_sha256, 16), e.lost
-               ) ORDER BY e.id), '[]'::json)::text AS "rows!"
+                   first.id, first.duration_ms, video.id, COALESCE(left(video.thumb_sha256, 16), left(image.sha256, 16)), e.lost
+               ) ORDER BY e.id), '[]'::json)::text
         FROM extras e
         LEFT JOIN LATERAL (
             SELECT f.id, f.duration_ms FROM extra_files f
@@ -73,10 +73,15 @@ pub async fn extras_json(conn: &mut PgConnection, ids: Option<&[Uuid]>) -> sqlx:
             WHERE f.extra_id = e.id AND f.hidden_at IS NULL AND f.video_codec IS NOT NULL
             ORDER BY lower(f.name), f.id LIMIT 1
         ) video ON true
+        LEFT JOIN LATERAL (
+            SELECT f.sha256 FROM extra_files f
+            WHERE f.extra_id = e.id AND f.hidden_at IS NULL AND f.width IS NOT NULL AND f.video_codec IS NULL
+            ORDER BY lower(f.name), f.id LIMIT 1
+        ) image ON true
         WHERE $1::uuid[] IS NULL OR e.id = ANY($1)
         "#,
-        ids as Option<&[Uuid]>
     )
+    .bind(ids)
     .fetch_one(conn)
     .await
 }

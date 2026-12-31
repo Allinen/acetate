@@ -12,7 +12,6 @@ use eframe::egui::{self, RichText, Sense, Vec2};
 use serde_json::json;
 use uuid::Uuid;
 
-use super::album::play_button;
 use super::artist::{section_heading, PREVIEW_EXTRAS};
 use super::track_table::{Options, TrackTable};
 use crate::catalog::index::TrackRows;
@@ -56,6 +55,7 @@ pub struct GroupingPage {
     member_answer: Task<Result<(), String>>,
     member_error: Option<String>,
     /// Edit mode: "Delete" (of an empty one) is out, and what the server said.
+    confirm_delete: bool,
     deleting: bool,
     delete_answer: Task<Result<(), String>>,
     delete_error: Option<String>,
@@ -174,14 +174,18 @@ impl GroupingPage {
             if let Some(d) = detail.as_ref().filter(|d| !d.description.is_empty()) {
                 ui.label(RichText::new(&d.description).font(font(14.0, medium())).color(P.muted));
             }
-            ui.label(RichText::new(format!("{} tracks · {} releases", thousands(tracks.len()), thousands(releases.len()))).font(font(14.0, medium())).color(P.muted));
+            ui.label(
+                RichText::new(format!("{} · {}", crate::ui::count(tracks.len(), "track"), crate::ui::count(releases.len(), "release")))
+                    .font(font(14.0, medium()))
+                    .color(P.muted),
+            );
             // Who's in it (said by hand), and in edit mode who else is credited on its songs.
             if let Some(d) = detail.as_ref() {
                 self.members(ui, shell, id, d);
             }
             ui.add_space(12.0);
             let (play_rect, _) = ui.allocate_exact_size(Vec2::new(116.0, 42.0), Sense::hover());
-            if play_button(ui, "grouping-play", play_rect) && !tracks.is_empty() {
+            if super::album::play_button_enabled(ui, "grouping-play", play_rect, !tracks.is_empty()) {
                 shell.act(Action::PlayAll { tracks: tracks.clone() });
             }
             ui.add_space(18.0);
@@ -358,97 +362,134 @@ impl GroupingPage {
         }
         let Some((typed, from)) = self.fields.as_mut() else { return };
         let dirty = typed != from;
+        let mut do_save = false;
         if dirty {
             shell.form_dirty = true;
+            if !shell.modal_open && !shell.palette_open {
+                if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)) && !self.saving {
+                    do_save = true;
+                } else if !ui.ctx().egui_wants_keyboard_input()
+                    && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                {
+                    *typed = from.clone();
+                    self.confirm_delete = false;
+                }
+            }
         }
-        super::album::details_panel(ui, "grouping-edit", |ui| {
-            egui::Grid::new("grouping-form").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
-                ui.label(RichText::new("Kind").color(P.faint));
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut typed.kind).desired_width(160.0).hint_text("collective, era, project…"));
-                    for kind in KINDS {
-                        if widgets::chip(ui, kind, typed.kind == kind) {
-                            typed.kind = kind.to_string();
+        let dirty = typed != from;
+        super::track::section(ui, "Edit grouping", dirty, |ui| {
+            super::album::panel(ui, "grouping-edit", |ui| {
+                egui::Grid::new("grouping-form").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Kind").color(P.faint));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut typed.kind).desired_width(160.0).hint_text("collective, era, project, label…"));
+                        for kind in KINDS {
+                            if widgets::chip(ui, kind, typed.kind == kind) {
+                                typed.kind = kind.to_string();
+                            }
                         }
+                    });
+                    ui.end_row();
+                    ui.label(RichText::new("Name").color(P.faint));
+                    ui.add(egui::TextEdit::singleline(&mut typed.name).desired_width(420.0));
+                    ui.end_row();
+                    ui.label(RichText::new("Description").color(P.faint));
+                    ui.add(egui::TextEdit::multiline(&mut typed.description).desired_width(420.0).desired_rows(2));
+                    ui.end_row();
+                });
+                ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional: kept with the change)").desired_width(420.0));
+                ui.horizontal_wrapped(|ui| {
+                    if widgets::primary_button(ui, "Save  (Ctrl+Enter)", dirty && !self.saving).clicked() {
+                        do_save = true;
+                    }
+                    if ui.add_enabled(dirty && !self.saving, egui::Button::new("Discard  (Esc)")).clicked() {
+                        *typed = from.clone();
+                    }
+                    match &self.result {
+                        Some(Ok(())) if !dirty => {
+                            ui.label(RichText::new("Saved").color(P.accent));
+                        }
+                        Some(Err(err)) => {
+                            ui.label(RichText::new(err.as_str()).color(P.danger));
+                        }
+                        _ => {}
                     }
                 });
-                ui.end_row();
-                ui.label(RichText::new("Name").color(P.faint));
-                ui.add(egui::TextEdit::singleline(&mut typed.name).desired_width(420.0));
-                ui.end_row();
-                ui.label(RichText::new("Description").color(P.faint));
-                ui.add(egui::TextEdit::multiline(&mut typed.description).desired_width(420.0).desired_rows(2));
-                ui.end_row();
-            });
-            ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional: kept with the change)").desired_width(420.0));
-            ui.horizontal(|ui| {
-                if widgets::primary_button(ui, "Save", dirty && !self.saving).clicked() {
-                    self.saving = true;
-                    self.result = None;
-                    let body = json!({ "kind": typed.kind.trim(), "name": typed.name.trim(), "description": typed.description.trim(), "reason": self.reason.trim() });
-                    self.answer.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::PUT, &format!("/api/groupings/{id}"), Some(body)).await.map(|_| ()).map_err(|e| e.message) });
-                }
-                if ui.add_enabled(dirty && !self.saving, egui::Button::new("Discard")).clicked() {
-                    *typed = from.clone();
-                }
-                match &self.result {
-                    Some(Ok(())) if !dirty => {
-                        ui.label(RichText::new("Saved").color(P.accent));
-                    }
-                    Some(Err(err)) => {
-                        ui.label(RichText::new(err.as_str()).color(P.danger));
-                    }
-                    _ => {}
-                }
                 if empty {
-                    ui.add_space(24.0);
-                    if ui.add_enabled(!self.deleting, egui::Button::new("Delete")).on_hover_text("It's empty: delete it. Making one again with the same name brings it back (without its history).").clicked() {
-                        self.deleting = true;
-                        self.delete_error = None;
-                        let body = json!({ "reason": self.reason.trim() });
-                        self.delete_answer.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::DELETE, &format!("/api/groupings/{id}"), Some(body)).await.map(|_| ()).map_err(|e| e.message) });
-                    }
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if self.confirm_delete {
+                            if ui
+                                .add_enabled(!self.deleting, egui::Button::new(RichText::new("Delete for good").color(P.danger)))
+                                .on_hover_text("It's empty: delete it. Making one again with the same name brings it back (without its history).")
+                                .clicked()
+                            {
+                                self.deleting = true;
+                                self.confirm_delete = false;
+                                self.delete_error = None;
+                                let body = json!({ "reason": self.reason.trim() });
+                                self.delete_answer.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::DELETE, &format!("/api/groupings/{id}"), Some(body)).await.map(|_| ()).map_err(|e| e.message) });
+                            }
+                            if ui.button("Cancel").clicked() {
+                                self.confirm_delete = false;
+                            }
+                        } else if ui
+                            .add_enabled(!self.deleting, egui::Button::new(RichText::new("Delete empty grouping…").color(P.danger)))
+                            .on_hover_text("It's empty: delete it. Making one again with the same name brings it back (without its history).")
+                            .clicked()
+                        {
+                            self.confirm_delete = true;
+                        }
+                    });
+                }
+                if let Some(err) = &self.delete_error {
+                    ui.label(RichText::new(err.as_str()).color(P.danger));
                 }
             });
-            if let Some(err) = &self.delete_error {
-                ui.label(RichText::new(err.as_str()).color(P.danger));
-            }
         });
-        ui.add_space(12.0);
+        if do_save {
+            self.saving = true;
+            self.result = None;
+            let body = json!({ "kind": typed.kind.trim(), "name": typed.name.trim(), "description": typed.description.trim(), "reason": self.reason.trim() });
+            self.answer.send_with(shell, |api| async move { api.send_json::<serde_json::Value>(reqwest::Method::PUT, &format!("/api/groupings/{id}"), Some(body)).await.map(|_| ()).map_err(|e| e.message) });
+        }
         let Some(detail) = detail else { return };
-        super::album::details_panel(ui, "grouping-sources", |ui| {
-            ui.label(RichText::new("Sources").font(font(14.0, semibold())));
-            ui.label(RichText::new("The accounts it is: a song imported with one of these as its artist goes in here, credited to no one as it.").color(P.faint).small());
-            self.sources.show(ui, shell, crate::ui::edit::sources::Owner::Grouping(id), &detail.sources);
+        super::track::section(ui, &format!("Sources ({})", detail.sources.len()), false, |ui| {
+            super::album::panel(ui, "grouping-sources", |ui| {
+                ui.label(RichText::new("The accounts it is: a song imported with one of these as its artist goes in here, credited to no one as it.").color(P.faint).small());
+                self.sources.show(ui, shell, crate::ui::edit::sources::Owner::Grouping(id), &detail.sources);
+            });
         });
-        ui.add_space(12.0);
-        super::album::details_panel(ui, "grouping-history", |ui| {
-            ui.label(RichText::new(format!("History ({})", detail.changes.len())).font(font(14.0, semibold())));
-            let catalog = shell.catalog.value.clone();
-            for c in &detail.changes {
-                let what = c
-                    .track_id
-                    .and_then(|t| catalog.as_ref()?.track_index(t).map(|i| format!("“{}”", catalog.as_ref().unwrap().track_at(i).title())))
-                    .or_else(|| c.album_id.and_then(|a| catalog.as_ref()?.album(a).map(|a| format!("“{}” (album)", a.title()))))
-                    .unwrap_or_default();
-                let action = match c.action.as_str() {
-                    "created" => "made".to_string(),
-                    "edited" => "changed its name or kind".to_string(),
-                    "added" if c.detail.get("along_with").is_some() => format!("added {what} (along with its single or its track)"),
-                    "added" => format!("added {what}"),
-                    "removed" if c.detail.get("along_with").is_some() => format!("took out {what} (along with its single or its track)"),
-                    "removed" => format!("took out {what}"),
-                    "member_added" | "member_removed" => {
-                        let name = c.artist_id.and_then(|a| catalog.as_ref()?.artist(a).map(|a| a.name.clone())).unwrap_or_else(|| "an artist".into());
-                        if c.action == "member_added" { format!("{name} is a member") } else { format!("{name} isn't a member") }
-                    }
-                    "from_artist" => "made from an artist (its credits, tracks, sources and extras)".to_string(),
-                    other => other.to_string(),
-                };
-                let by = c.by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default();
-                let why = Some(c.reason.trim()).filter(|r| !r.is_empty()).map(|r| format!(" (“{r}”)")).unwrap_or_default();
-                ui.label(RichText::new(format!("{} · {action}{by}{why}", c.at.get(..10).unwrap_or(&c.at))).color(P.muted).small());
-            }
+        super::track::section(ui, &format!("History ({})", detail.changes.len()), false, |ui| {
+            super::album::panel(ui, "grouping-history", |ui| {
+                let catalog = shell.catalog.value.clone();
+                for c in &detail.changes {
+                    let what = c
+                        .track_id
+                        .and_then(|t| catalog.as_ref()?.track_index(t).map(|i| format!("“{}”", catalog.as_ref().unwrap().track_at(i).title())))
+                        .or_else(|| c.album_id.and_then(|a| catalog.as_ref()?.album(a).map(|a| format!("“{}” (album)", a.title()))))
+                        .unwrap_or_default();
+                    let action = match c.action.as_str() {
+                        "created" => "made".to_string(),
+                        "edited" => "changed its name or kind".to_string(),
+                        "added" if c.detail.get("along_with").is_some() => format!("added {what} (along with its single or its track)"),
+                        "added" => format!("added {what}"),
+                        "removed" if c.detail.get("along_with").is_some() => format!("took out {what} (along with its single or its track)"),
+                        "removed" => format!("took out {what}"),
+                        "member_added" | "member_removed" => {
+                            let name = c.artist_id.and_then(|a| catalog.as_ref()?.artist(a).map(|a| a.name.clone())).unwrap_or_else(|| "an artist".into());
+                            if c.action == "member_added" { format!("{name} is a member") } else { format!("{name} isn't a member") }
+                        }
+                        "from_artist" => "made from an artist (its credits, tracks, sources and extras)".to_string(),
+                        other => other.to_string(),
+                    };
+                    let by = c.by.as_deref().map(|b| format!(" by {b}")).unwrap_or_default();
+                    let why = Some(c.reason.trim()).filter(|r| !r.is_empty()).map(|r| format!(" (“{r}”)")).unwrap_or_default();
+                    ui.label(RichText::new(format!("{} · {action}{by}{why}", c.at.get(..10).unwrap_or(&c.at))).color(P.muted).small());
+                }
+            });
         });
     }
 }

@@ -7,7 +7,6 @@ use std::sync::Arc;
 use eframe::egui::{self, Pos2, Rect, RichText, Sense, Vec2};
 use uuid::Uuid;
 
-use super::album::play_button;
 use super::artist_commands::{Act, ArtistCommands, Filters, Here, Reveal};
 use super::track_table::{Options, TrackTable};
 use crate::catalog::index::TrackRows;
@@ -576,11 +575,11 @@ impl ArtistPage {
                     .color(P.muted),
             );
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let (play_rect, _) = ui.allocate_exact_size(Vec2::new(116.0, 42.0), Sense::hover());
                 // Its own tracks (or, with none, everything it's credited on).
                 let to_play = if own.is_empty() { tracks } else { &own[..] };
-                if play_button(ui, "artist-play", play_rect) && !to_play.is_empty() {
+                if super::album::play_button_enabled(ui, "artist-play", play_rect, !to_play.is_empty()) {
                     shell.act(Action::PlayAll { tracks: to_play.to_vec() });
                 }
                 ui.add_space(6.0);
@@ -588,7 +587,7 @@ impl ArtistPage {
                 ui.add_space(8.0);
                 widgets::share_chip(ui, shell, crate::links::Target::Artist(id));
                 if shell.edit_mode && self.merge.is_none() {
-                    ui.add_space(8.0);
+                    ui.add_space(4.0);
                     let tip = "The same artist twice: choose the other one, then see both before merging";
                     if ui.button("Merge into another artist…  (Ctrl+M)").on_hover_text(tip).clicked() {
                         self.picking_merge = true;
@@ -604,7 +603,13 @@ impl ArtistPage {
 
             // The commandline (`/`): filters, the sections, and the rest by name.
             let to_play = if own.is_empty() { tracks.to_vec() } else { own.clone() };
-            match self.commands.show(ui, shell, id, &here(&sections), &mut self.filters) {
+            let cmd_act = ui
+                .scope(|ui| {
+                    ui.set_max_width(ui.available_width().min(1200.0));
+                    self.commands.show(ui, shell, id, &here(&sections), &mut self.filters)
+                })
+                .inner;
+            match cmd_act {
                 Some(Act::Expand(section, filter)) => {
                     self.expanded = Some(section);
                     if section == Section::LostSongs {
@@ -695,20 +700,25 @@ impl ArtistPage {
                 folds.push((Reveal::Sources, open));
             }
 
-            // Edit mode: the artist's name, disambiguation and other names.
+            // Edit mode: artist form and sources collapsed by default so releases and tracks
+            // remain visible above the fold.
             if shell.edit_mode {
-                edit_panel(ui, shell, id);
-                ui.add_space(12.0);
+                let edit_open_default = shell.artist_forms.contains_key(&id);
+                ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("artist-edit-section")), |ui| {
+                    super::track::section(ui, "Edit artist", edit_open_default, |ui| edit_panel(ui, shell, id));
+                });
                 if let Some(d) = shell.artist_details.get(id).value.clone() {
-                    let reveal = self.reveal.take_if(|r| r.0 == Reveal::Sources).is_some();
-                    super::album::panel(ui, "artist-sources", |ui| {
-                        let heading = ui.label(RichText::new("Sources").font(font(14.0, semibold())));
-                        if reveal {
-                            heading.scroll_to_me(Some(egui::Align::Min));
-                        }
-                        self.sources.show(ui, shell, crate::ui::edit::sources::Owner::Artist(id), &d.sources);
-                    });
-                    ui.add_space(12.0);
+                    let set = self.reveal.take_if(|r| r.0 == Reveal::Sources).map(|r| r.1);
+                    let open = ui
+                        .scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("artist-edit-sources")), |ui| {
+                            super::track::section_set(ui, &format!("Sources ({})", d.sources.len()), false, set, |ui| {
+                                super::album::panel(ui, "artist-sources", |ui| {
+                                    self.sources.show(ui, shell, crate::ui::edit::sources::Owner::Artist(id), &d.sources);
+                                });
+                            })
+                        })
+                        .inner;
+                    folds.push((Reveal::Sources, open));
                 }
             }
 
@@ -751,8 +761,8 @@ impl ArtistPage {
             if releases.is_empty() && own.is_empty() && featured.is_empty() && produced.is_empty() {
                 let text = if !filters.names.is_empty() { "Nothing credited under these names." } else { "This artist has no tracks yet: go add some (Review, or a track's page in edit mode)." };
                 ui.label(RichText::new(text).color(P.muted));
-                // (Their lost songs are still theirs.)
-                if lost_shown.is_empty() && !may_edit {
+                // (Their lost songs and extras are still theirs.)
+                if lost_shown.is_empty() && !may_edit && !crate::ui::edit::extras::ExtrasView::worth_showing(shell, &extras) {
                     return;
                 }
                 ui.add_space(12.0);

@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Align2, Pos2, Rect, RichText, Sense, Vec2};
+use eframe::egui::{self, Align2, Rect, RichText, Sense, Vec2};
 use uuid::Uuid;
 
 use crate::catalog::marks::Kind;
@@ -158,8 +158,8 @@ impl AlbumPage {
                 (Reveal::Credits, edit || !d.credits.is_empty()),
                 (Reveal::Covers, if edit { true } else { d.covers.len() > 1 || d.covers.iter().any(|c| c.description.is_some() || !c.sources.is_empty()) }),
                 (Reveal::Sources, edit || !d.sources.is_empty()),
-                (Reveal::Notes, crate::ui::edit::notes::NotesView::worth_showing(shell, &d.notes) && !tracks.is_empty()),
-                (Reveal::Extras, crate::ui::edit::extras::ExtrasView::worth_showing(shell, &d.extras) && !tracks.is_empty()),
+                (Reveal::Notes, crate::ui::edit::notes::NotesView::worth_showing(shell, &d.notes)),
+                (Reveal::Extras, crate::ui::edit::extras::ExtrasView::worth_showing(shell, &d.extras)),
                 (Reveal::Merges, edit && !d.merges.is_empty()),
                 (Reveal::History, d.revisions.is_some()),
             ] {
@@ -209,23 +209,12 @@ impl AlbumPage {
         // as they are): nothing in it scrolls on its own.
         egui::ScrollArea::vertical().id_salt(("album-page", id)).auto_shrink([false, false]).show(ui, |ui| {
             // Header: a big cover, and what the album is.
-            let header = ui.allocate_exact_size(Vec2::new(ui.available_width(), 232.0), Sense::hover()).0;
-            let cover_rect = Rect::from_min_size(header.min, Vec2::splat(220.0));
-            shell.cover_with_original(ui, album.cover(), album.id(), cover_rect, 12, 0.6);
-            // Every track an original file (an og file): it says so, with an amber edge.
             let all_og = og_count > 0 && og_count == tracks.len();
-            if all_og {
-                widgets::og_edge(ui.painter(), cover_rect, 12, 2.0);
-            }
-            let left = cover_rect.right() + 28.0;
-            let painter = ui.painter();
             let kind = match (all_og, tracks.len()) {
                 (false, _) => album.kind().to_uppercase(),
                 (true, 1) => format!("{}  ·  ORIGINAL FILE", album.kind().to_uppercase()),
                 (true, _) => format!("{}  ·  ORIGINAL FILES", album.kind().to_uppercase()),
             };
-            painter.text(Pos2::new(left, cover_rect.top() + 70.0), Align2::LEFT_BOTTOM, kind, font(11.0, semibold()), P.accent);
-            widgets::text_in(painter, Rect::from_min_size(Pos2::new(left, cover_rect.top() + 76.0), Vec2::new(header.right() - left, 44.0)), album.title(), font(36.0, bold()), P.text);
             let mut facts = Vec::new();
             if let Some(date) = album.release_date() {
                 facts.push(date.to_string());
@@ -234,42 +223,59 @@ impl AlbumPage {
             facts.push(format!("{count} track{}", if count == 1 { "" } else { "s" }));
             let total: i64 = tracks.iter().filter_map(|&t| catalog.track_at(t).duration_ms()).sum();
             facts.push(widgets::clock(Duration::from_millis(total.max(0) as u64)));
-            painter.text(Pos2::new(left, cover_rect.top() + 150.0), Align2::LEFT_TOP, facts.join("  ·  "), font(14.0, medium()), P.muted);
-
-            // The album's artists, each a link.
-            let artists_rect = Rect::from_min_size(Pos2::new(left, cover_rect.top() + 126.0), Vec2::new(header.right() - left, 20.0));
-            let mut artists_ui = ui.new_child(egui::UiBuilder::new().max_rect(artists_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            super::artist_links(&mut artists_ui, shell, catalog, album.credits(), album.artist_display(), font(15.0, medium()), P.text);
-
-            let play_rect = Rect::from_min_size(Pos2::new(left, cover_rect.bottom() - 44.0), Vec2::new(116.0, 42.0));
-            if play_button(ui, "album-play", play_rect) && !tracks.is_empty() {
-                shell.act(Action::PlayAll { tracks: tracks.to_vec() });
-            }
-            let marks_rect = Rect::from_min_size(Pos2::new(play_rect.right() + 18.0, play_rect.top()), Vec2::new(460.0, play_rect.height()));
-            let mut marks_ui = ui.new_child(egui::UiBuilder::new().max_rect(marks_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-            marks(&mut marks_ui, shell, Kind::Album, id);
-            marks_ui.add_space(8.0);
-            widgets::share_chip(&mut marks_ui, shell, crate::links::Target::Album(id));
-            marks_ui.add_space(4.0);
-            widgets::download_chip(&mut marks_ui, shell, "album", &id.to_string(), album.title());
-            // Its original files (og files): a chip that shows only those (`og:` in the filter).
-            if og_count > 0 {
-                marks_ui.add_space(4.0);
-                if widgets::chip(&mut marks_ui, &format!("Original files  {og_count}"), filters.og_only) {
-                    self.filters.og_only = !self.filters.og_only;
+            ui.horizontal_top(|ui| {
+                let (cover_rect, _) = ui.allocate_exact_size(Vec2::splat(220.0), Sense::hover());
+                shell.cover_with_original(ui, album.cover(), album.id(), cover_rect, 12, 0.6);
+                if all_og {
+                    widgets::og_edge(ui.painter(), cover_rect, 12, 2.0);
                 }
-            }
-            if shell.edit_mode && self.merge.is_none() {
-                marks_ui.add_space(8.0);
-                let tip = "The same album twice: choose the other one, then see both before merging";
-                if marks_ui.button("Merge into another album…  (Ctrl+M)").on_hover_text(tip).clicked() {
-                    self.picking_merge = true;
-                    shell.act(Action::Pick { kind: crate::ui::edit::PickKind::Album, except: Some(id) });
-                }
-            }
-            ui.add_space(10.0);
+                ui.add_space(24.0);
+                ui.vertical(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(RichText::new(kind).font(font(11.0, semibold())).color(P.accent));
+                    ui.add(egui::Label::new(RichText::new(album.title()).font(font(36.0, bold())).color(P.text)).wrap());
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        super::artist_links(ui, shell, catalog, album.credits(), album.artist_display(), font(15.0, medium()), P.text);
+                    });
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(facts.join("  ·  ")).font(font(14.0, medium())).color(P.muted)).wrap());
+                    ui.add_space(12.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let (play_rect, _) = ui.allocate_exact_size(Vec2::new(116.0, 42.0), Sense::hover());
+                        if play_button_enabled(ui, "album-play", play_rect, !tracks.is_empty()) {
+                            shell.act(Action::PlayAll { tracks: tracks.to_vec() });
+                        }
+                        ui.add_space(6.0);
+                        marks(ui, shell, Kind::Album, id);
+                        ui.add_space(6.0);
+                        widgets::share_chip(ui, shell, crate::links::Target::Album(id));
+                        widgets::download_chip(ui, shell, "album", &id.to_string(), album.title());
+                        // Its original files (og files): a chip that shows only those (`og:` in the filter).
+                        if og_count > 0
+                            && widgets::chip(ui, &format!("Original files  {og_count}"), filters.og_only)
+                        {
+                            self.filters.og_only = !self.filters.og_only;
+                        }
+                        if shell.edit_mode && self.merge.is_none() {
+                            let tip = "The same album twice: choose the other one, then see both before merging";
+                            if ui.button("Merge into another album…  (Ctrl+M)").on_hover_text(tip).clicked() {
+                                self.picking_merge = true;
+                                shell.act(Action::Pick { kind: crate::ui::edit::PickKind::Album, except: Some(id) });
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_space(14.0);
             // The commandline (`/`): playing, filters, the parts of the page, and the rest by name.
-            if let Some(act) = self.commands.show(ui, shell, id, &here, &mut self.filters) {
+            let act = ui
+                .scope(|ui| {
+                    ui.set_max_width(ui.available_width().min(1200.0));
+                    self.commands.show(ui, shell, id, &here, &mut self.filters)
+                })
+                .inner;
+            if let Some(act) = act {
                 self.act(shell, catalog, id, tracks, act);
             }
             ui.add_space(10.0);
@@ -318,36 +324,50 @@ impl AlbumPage {
                 folds = ui.scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("album-sections")), |ui| view_sections(ui, shell, &d, reveal)).inner;
             }
 
-            // Edit mode: the album's own data (title, kind, date, artists).
+            // Edit mode: the album's own data (title, kind, date, artists), with Covers
+            // and Sources collapsed by default so the tracklist stays reachable above the fold.
             if shell.edit_mode {
                 // A track or album picked to copy a cover from (before the form takes it).
                 self.covers.take_pick(shell);
-                let reveal = self.reveal.map(|r| r.0);
-                let heading = |ui: &mut egui::Ui, title: &str, section: Reveal| {
-                    let label = ui.label(RichText::new(title).font(font(14.0, semibold())));
-                    if reveal == Some(section) {
-                        label.scroll_to_me(Some(egui::Align::Min));
-                    }
-                };
                 edit_panel(ui, shell, id);
                 if let Some(d) = shell.album_details.get(id).value.clone() {
-                    panel(ui, "album-covers", |ui| {
-                        heading(ui, "Covers", Reveal::Covers);
-                        self.covers.show(ui, shell, crate::ui::edit::cover_list::Owner::Album(id), &d.covers, true);
-                    });
-                    ui.add_space(12.0);
-                    panel(ui, "album-sources", |ui| {
-                        heading(ui, "Sources", Reveal::Sources);
-                        self.sources.show(ui, shell, crate::ui::edit::sources::Owner::Album(id), &d.sources);
-                    });
-                    ui.add_space(12.0);
+                    let covers_set = self.reveal.take_if(|r| r.0 == Reveal::Covers).map(|r| r.1);
+                    let covers_open = ui
+                        .scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("album-edit-covers")), |ui| {
+                            super::track::section_set(ui, &format!("Covers ({})", d.covers.len()), false, covers_set, |ui| {
+                                panel(ui, "album-covers", |ui| {
+                                    self.covers.show(ui, shell, crate::ui::edit::cover_list::Owner::Album(id), &d.covers, true);
+                                });
+                            })
+                        })
+                        .inner;
+                    folds.push((Reveal::Covers, covers_open));
+
+                    let sources_set = self.reveal.take_if(|r| r.0 == Reveal::Sources).map(|r| r.1);
+                    let sources_open = ui
+                        .scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("album-edit-sources")), |ui| {
+                            super::track::section_set(ui, &format!("Sources ({})", d.sources.len()), false, sources_set, |ui| {
+                                panel(ui, "album-sources", |ui| {
+                                    self.sources.show(ui, shell, crate::ui::edit::sources::Owner::Album(id), &d.sources);
+                                });
+                            })
+                        })
+                        .inner;
+                    folds.push((Reveal::Sources, sources_open));
+
                     if !d.merges.is_empty() {
-                        panel(ui, "album-merges", |ui| {
-                            heading(ui, "Merged into this album", Reveal::Merges);
-                            let can = shell.account.can("edit_metadata");
-                            self.undo.show(ui, shell, id, &d.merges, can);
-                        });
-                        ui.add_space(12.0);
+                        let merges_set = self.reveal.take_if(|r| r.0 == Reveal::Merges).map(|r| r.1);
+                        let merges_open = ui
+                            .scope_builder(egui::UiBuilder::new().scope_id(egui::Id::unique("album-edit-merges")), |ui| {
+                                super::track::section_set(ui, &format!("Merged into this album ({})", d.merges.len()), false, merges_set, |ui| {
+                                    panel(ui, "album-merges", |ui| {
+                                        let can = shell.account.can("edit_metadata");
+                                        self.undo.show(ui, shell, id, &d.merges, can);
+                                    });
+                                })
+                            })
+                            .inner;
+                        folds.push((Reveal::Merges, merges_open));
                     }
                 }
             }
@@ -372,12 +392,7 @@ impl AlbumPage {
                 folds.push((Reveal::History, open));
             }
             self.folds = folds;
-            if tracks.is_empty() {
-                ui.label(RichText::new("No tracks you can see").color(P.muted));
-                return;
-            }
-            let rows = TrackRows { tracks: Some(tracks), added: None, faded: None };
-            // Its notes, folded under their titles (above the tracks: they're short to pass).
+            // Its notes and extras render even if the album currently has no visible tracks.
             if let Some(d) = shell.album_details.get(id).value.clone()
                 && crate::ui::edit::notes::NotesView::worth_showing(shell, &d.notes)
             {
@@ -398,6 +413,11 @@ impl AlbumPage {
                 self.extras.show(ui, shell, crate::ui::edit::extras::Owner::Album(id), &d.extras, false, true);
                 ui.add_space(10.0);
             }
+            if tracks.is_empty() {
+                ui.label(RichText::new("No tracks you can see").color(P.muted));
+                return;
+            }
+            let rows = TrackRows { tracks: Some(tracks), added: None, faded: None };
             self.order.bar(ui, shell, id, self.list.has_marks());
             let options = Options { key: "album", columns: ALBUM_COLUMNS, added: None, filter_hint: None, album: Some((id, album.artist_display())), places: self.order.places(shell, id), keys: !self.commands.on_rows(), scroll: false };
             let shown = self.list.show(ui, shell, catalog, &rows, version(shell.generation, tracks), player, &options);
@@ -617,31 +637,35 @@ pub fn marks(ui: &mut egui::Ui, shell: &mut Shell, kind: Kind, id: Uuid) {
 }
 
 /// A panel on a page that scrolls as a whole (album, artist): framed, as tall as what's in
-/// it (no scrolling of its own, which would catch the page's).
+/// it (no scrolling of its own, which would catch the page's), capped in width on wide displays.
 pub fn panel(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let max_w = ui.available_width().min(1200.0);
     egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
         crate::ui::theme::on_surface(ui);
-        ui.set_width(ui.available_width());
+        ui.set_width((max_w - 28.0).max(200.0));
+        ui.set_max_width((max_w - 28.0).max(200.0));
         ui.push_id(id, add);
-    });
-}
-
-/// A panel for details on a page that doesn't scroll as a whole: framed, scrolling if long.
-pub fn details_panel(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
-        crate::ui::theme::on_surface(ui);
-        ui.set_width(ui.available_width());
-        egui::ScrollArea::vertical().id_salt(id).max_height(300.0).show(ui, add);
     });
 }
 
 /// The big round-cornered Play button.
 pub fn play_button(ui: &mut egui::Ui, id: &str, rect: Rect) -> bool {
-    let response = ui.interact(rect, egui::Id::unique(id), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12);
-    ui.painter().rect_filled(rect.expand(hover * 2.0), 21, P.accent);
-    widgets::draw_icon(ui.painter(), widgets::Icon::Play, rect.left_center() + Vec2::new(28.0, 0.0), 7.0, P.bg);
-    ui.painter().text(rect.left_center() + Vec2::new(44.0, 0.0), Align2::LEFT_CENTER, "Play", font(14.0, semibold()), P.bg);
-    response.clicked()
+    play_button_enabled(ui, id, rect, true)
+}
+
+/// The big round-cornered Play button, visually dimmed and inert when `!enabled`.
+pub fn play_button_enabled(ui: &mut egui::Ui, id: &str, rect: Rect, enabled: bool) -> bool {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, egui::Id::unique(id), sense);
+    let hover = if enabled {
+        ui.ctx().animate_bool_with_time(response.id, response.hovered(), 0.12)
+    } else {
+        0.0
+    };
+    let (fill, fg) = if enabled { (P.accent, P.bg) } else { (P.surface_hi, P.faint) };
+    ui.painter().rect_filled(rect.expand(hover * 2.0), 21, fill);
+    widgets::draw_icon(ui.painter(), widgets::Icon::Play, rect.left_center() + Vec2::new(28.0, 0.0), 7.0, fg);
+    ui.painter().text(rect.left_center() + Vec2::new(44.0, 0.0), Align2::LEFT_CENTER, "Play", font(14.0, semibold()), fg);
+    enabled && response.clicked()
 }
 

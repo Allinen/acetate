@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::catalog::Catalog;
 use crate::ui::task::Task;
 use crate::ui::theme::{bold, font, semibold, PALETTE as P};
-use crate::ui::{thousands, Shell};
+use crate::ui::{count, widgets, Shell};
 
 pub enum Outcome {
     /// Merged: `kept` stays.
@@ -68,27 +68,52 @@ impl ArtistMergeView {
             }
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Merge artists").font(font(20.0, bold())));
-            ui.label(RichText::new("the left one is merged into the right one, which stays").color(P.muted));
+            ui.label(RichText::new("left is kept; right is merged into it").color(P.muted));
             if ui.small_button("Swap  (s)").clicked() {
                 std::mem::swap(&mut self.from, &mut self.into);
             }
         });
         ui.add_space(8.0);
-        let width = ((ui.available_width() - 16.0) / 2.0).max(220.0);
+        let gap = 12.0;
+        // Account for 2 frames (each 20px horizontal margin + 2px stroke) and gap.
+        let card_inner = ((ui.available_width() - gap - 44.0) / 2.0).max(150.0);
         ui.horizontal_top(|ui| {
-            for (artist, label, color) in [(from, "Merged away", P.muted), (into, "Stays", P.accent)] {
-                egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.label(RichText::new(label).font(font(12.0, semibold())).color(color));
-                    let name = artist.label();
-                    ui.label(RichText::new(name).font(font(16.0, semibold())));
-                    if !artist.aliases.is_empty() {
-                        ui.label(RichText::new(format!("also {}", artist.aliases.join(", "))).color(P.muted));
-                    }
-                    ui.label(RichText::new(format!("{} tracks · {} releases", thousands(artist.track_count as usize), thousands(artist.album_count as usize))).color(P.faint));
-                });
+            ui.spacing_mut().item_spacing.x = gap;
+            for (artist, label, color, stroke) in [
+                (into, "Left · kept", P.accent, P.accent),
+                (from, "Right · merged away", P.danger, P.line),
+            ] {
+                egui::Frame::NONE
+                    .fill(P.surface)
+                    .stroke(egui::Stroke::new(1.0, stroke))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        crate::ui::theme::on_surface(ui);
+                        ui.vertical(|ui| {
+                            ui.set_width(card_inner);
+                            ui.set_max_width(card_inner);
+                            ui.label(RichText::new(label).font(font(12.0, semibold())).color(color));
+                            let name = artist.label();
+                            ui.add(egui::Label::new(RichText::new(name).font(font(16.0, semibold()))).wrap());
+                            if !artist.aliases.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(format!("also {}", artist.aliases.join(", "))).color(P.muted)).wrap());
+                            }
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "{} · {}",
+                                        count(artist.track_count as usize, "track"),
+                                        count(artist.album_count as usize, "release")
+                                    ))
+                                    .color(P.faint),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    });
             }
         });
 
@@ -96,10 +121,10 @@ impl ArtistMergeView {
         ui.add_space(8.0);
         ui.label(
             RichText::new(format!(
-                "“{}”'s credits (on {} tracks and {} releases, each rewritten as a revision) and sources move to “{}”; “{}” then only leads to it.",
+                "“{}”'s credits (on {} and {}, each rewritten as a revision) and sources move to “{}”; “{}” then only leads to it.",
                 from.name,
-                thousands(from.track_count as usize),
-                thousands(from.album_count as usize),
+                count(from.track_count as usize, "track"),
+                count(from.album_count as usize, "release"),
                 into.name,
                 from.name
             ))
@@ -135,10 +160,11 @@ impl ArtistMergeView {
         );
 
         ui.add_space(8.0);
-        ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional)").desired_width(420.0));
+        let reason_w = ui.available_width().min(420.0);
+        ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional)").desired_width(reason_w));
         let mut outcome = None;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!self.merging, egui::Button::new("Merge  (Ctrl+Enter)")).clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if widgets::primary_button(ui, "Merge  (Ctrl+Enter)", !self.merging).clicked() {
                 self.merge(shell);
             }
             if ui.button("Close  (Esc)").clicked() {
@@ -151,6 +177,7 @@ impl ArtistMergeView {
         if let Some(err) = &self.error {
             ui.label(RichText::new(err).color(P.danger));
         }
+        ui.label(RichText::new("s swap sides · Ctrl+Enter merge · Esc close").color(P.faint).small());
         outcome
     }
 

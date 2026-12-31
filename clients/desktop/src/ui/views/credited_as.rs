@@ -191,95 +191,80 @@ impl CreditedAs {
         let mut cancel = false;
         let mut open = None;
         let closed = crate::ui::modal::show(&ctx, "credited-as", &title, Vec2::new(900.0, 780.0), |ui| {
-            ui.label("An artist's credits on these tracks, and on the albums they're on: under another of its names, or credited to another artist (a name that was really someone else's). A revision each that changes; other artists' credits stay as they are.");
-            ui.add_space(6.0);
-            let focused = self.cl.hold_focus(&ctx);
-            let list_rows = schema::rows(&SCHEMA, &parsed, &self.cl.text, &world);
-            self.cl.highlighted = self.cl.highlighted.min(list_rows.len().saturating_sub(1));
-            let pressed = if focused { self.cl.keys(&ctx, list_rows.len(), false, false) } else { Pressed::default() };
-            let hint = "artist:Name  only:  to:  as:  why:   ( | another artist · Ctrl+Enter credits them so)";
-            if self.cl.field(ui, true, hint).changed() {
-                self.notice = None;
-            }
-            let driven = self.cl.drive(ui, pressed, &list_rows, &SCHEMA, &mut self.pins, false, "↑/↓ choose · Tab or Enter: take it");
-            if driven.took {
-                self.notice = None;
-            }
-            if driven.run {
-                self.notice = Some(match done.iter().find_map(|d| d.as_ref().err()) {
-                    Some(err) => format!("Not yet: {err}"),
-                    None if done.is_empty() => "Type artist: and what its credits become.".to_string(),
-                    None => "Ctrl+Enter credits them so.".to_string(),
-                });
-            }
-            if let Some(notice) = &self.notice {
-                ui.label(RichText::new(notice).color(P.muted).small());
-            }
+            let footer_h = if self.outcome.is_some() { 68.0 } else { 44.0 };
+            let body_h = (ui.available_height() - footer_h).max(160.0);
+            egui::ScrollArea::vertical().id_salt("credited-as-body").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+                ui.label("An artist's credits on these tracks, and on the albums they're on: under another of its names, or credited to another artist (a name that was really someone else's). A revision each that changes; other artists' credits stay as they are.");
+                ui.add_space(6.0);
+                let focused = self.cl.hold_focus(&ctx);
+                let list_rows = schema::rows(&SCHEMA, &parsed, &self.cl.text, &world);
+                self.cl.highlighted = self.cl.highlighted.min(list_rows.len().saturating_sub(1));
+                let pressed = if focused { self.cl.keys(&ctx, list_rows.len(), false, false) } else { Pressed::default() };
+                let hint = "artist:Name  only:  to:  as:  why:   ( | another artist · Ctrl+Enter credits them so)";
+                if self.cl.field(ui, true, hint).changed() {
+                    self.notice = None;
+                }
+                let driven = self.cl.drive(ui, pressed, &list_rows, &SCHEMA, &mut self.pins, false, "↑/↓ choose · Tab or Enter: take it");
+                if driven.took {
+                    self.notice = None;
+                }
+                if driven.run {
+                    self.notice = Some(match done.iter().find_map(|d| d.as_ref().err()) {
+                        Some(err) => format!("Not yet: {err}"),
+                        None if done.is_empty() => "Type artist: and what its credits become.".to_string(),
+                        None => "Ctrl+Enter credits them so.".to_string(),
+                    });
+                }
+                if let Some(notice) = &self.notice {
+                    ui.label(RichText::new(notice).color(P.muted).small());
+                }
 
-            // What each command does, and what the server says it changes.
-            if !done.is_empty() {
-                ui.add_space(4.0);
-                egui::Frame::NONE.fill(P.bg).corner_radius(8).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
-                    for (n, (d, answer)) in done.iter().zip(&answers).enumerate() {
-                        let number = if done.len() > 1 { format!("{}. ", n + 1) } else { String::new() };
-                        match d {
-                            Err(err) => {
-                                ui.label(RichText::new(format!("{number}{err}")).color(P.danger));
-                            }
-                            Ok((label, _)) => {
-                                ui.label(RichText::new(format!("{number}{label}")).color(P.accent));
-                                match answer {
-                                    None => {
-                                        ui.label(RichText::new("  Asking the server what would change…").color(P.muted).small());
-                                    }
-                                    Some(Err(err)) => {
-                                        ui.label(RichText::new(format!("  {err}")).color(P.danger).small());
-                                    }
-                                    Some(Ok(a)) => {
-                                        ui.label(RichText::new(format!("  {}", changes(a))).small());
+                // What each command does, and what the server says it changes.
+                if !done.is_empty() {
+                    ui.add_space(4.0);
+                    egui::Frame::NONE.fill(P.bg).corner_radius(8).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                        for (n, (d, answer)) in done.iter().zip(&answers).enumerate() {
+                            let number = if done.len() > 1 { format!("{}. ", n + 1) } else { String::new() };
+                            match d {
+                                Err(err) => {
+                                    ui.label(RichText::new(format!("{number}{err}")).color(P.danger));
+                                }
+                                Ok((label, _)) => {
+                                    ui.label(RichText::new(format!("{number}{label}")).color(P.accent));
+                                    match answer {
+                                        None => {
+                                            ui.label(RichText::new("  Asking the server what would change…").color(P.muted).small());
+                                        }
+                                        Some(Err(err)) => {
+                                            ui.label(RichText::new(format!("  {err}")).color(P.danger).small());
+                                        }
+                                        Some(Ok(a)) => {
+                                            ui.label(RichText::new(format!("  {}", changes(a))).small());
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                });
-            }
+                    });
+                }
 
-            if let Some(parts) = &parts {
-                self.chips(ui, shell, &catalog, parts, &names, &mut write);
-            } else if !self.rows.is_empty() {
-                ui.add_space(6.0);
-                ui.label(RichText::new(if parsed.commands.is_empty() { "Which artist" } else { "Another artist" }).font(font(14.0, semibold())));
-                ui.horizontal_wrapped(|ui| {
-                    for row in &self.rows {
-                        if widgets::chip(ui, &format!("{}  {}", row.name, thousands(row.tracks)), false) {
-                            write = Some(("artist", row.name.clone(), Some((Kind::Artist, row.artist))));
+                if let Some(parts) = &parts {
+                    self.chips(ui, shell, &catalog, parts, &names, &mut write);
+                } else if !self.rows.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(if parsed.commands.is_empty() { "Which artist" } else { "Another artist" }).font(font(14.0, semibold())));
+                    ui.horizontal_wrapped(|ui| {
+                        for row in &self.rows {
+                            if widgets::chip(ui, &format!("{}  {}", row.name, thousands(row.tracks)), false) {
+                                write = Some(("artist", row.name.clone(), Some((Kind::Artist, row.artist))));
+                            }
                         }
-                    }
-                });
-            }
+                    });
+                }
 
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                go = widgets::primary_button(ui, "Credit it so  (Ctrl+Enter)", can_go).clicked();
-                cancel = ui.button("Close").clicked();
-                if self.sending {
-                    ui.label(RichText::new("Working…").color(P.muted));
-                }
-            });
-            match &self.outcome {
-                Some(Ok(text)) => {
-                    ui.label(RichText::new(text.as_str()).color(P.accent));
-                }
-                Some(Err(err)) => {
-                    ui.label(RichText::new(err.as_str()).color(P.danger));
-                }
-                None => {}
-            }
-            let shown: Vec<(&str, &Answer)> = done.iter().zip(&answers).filter_map(|(d, a)| Some((d.as_ref().ok()?.0.as_str(), a.as_ref()?.as_ref().ok()?))).filter(|(_, a)| !a.tracks.is_empty() || !a.albums.is_empty()).collect();
-            if !shown.is_empty() {
-                ui.add_space(8.0);
-                egui::ScrollArea::vertical().id_salt("credited-as-changes").auto_shrink([false, false]).show(ui, |ui| {
+                let shown: Vec<(&str, &Answer)> = done.iter().zip(&answers).filter_map(|(d, a)| Some((d.as_ref().ok()?.0.as_str(), a.as_ref()?.as_ref().ok()?))).filter(|(_, a)| !a.tracks.is_empty() || !a.albums.is_empty()).collect();
+                if !shown.is_empty() {
+                    ui.add_space(10.0);
                     for (label, a) in &shown {
                         if shown.len() > 1 {
                             ui.label(RichText::new(*label).font(font(13.5, semibold())).color(P.accent));
@@ -303,7 +288,24 @@ impl CreditedAs {
                         }
                         ui.add_space(8.0);
                     }
-                });
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                go = widgets::primary_button(ui, "Credit it so  (Ctrl+Enter)", can_go).clicked();
+                cancel = ui.button("Close").clicked();
+                if self.sending {
+                    ui.label(RichText::new("Working…").color(P.muted));
+                }
+            });
+            match &self.outcome {
+                Some(Ok(text)) => {
+                    ui.label(RichText::new(text.as_str()).color(P.accent));
+                }
+                Some(Err(err)) => {
+                    ui.label(RichText::new(err.as_str()).color(P.danger));
+                }
+                None => {}
             }
         });
         if let Some((key, value, pin)) = write {

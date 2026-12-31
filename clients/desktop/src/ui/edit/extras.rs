@@ -22,8 +22,14 @@ use crate::ui::{thousands, widgets, Action, Page, Shell};
 
 /// The kinds offered (any other can be typed).
 /// The kinds of extra the library has (an admin adds them: Settings → Vocabulary).
+/// Excludes `lost_song`, which has its own schema and Lost Songs workflow.
 pub fn kinds(shell: &Shell) -> Vec<String> {
-    shell.account.vocab.as_ref().map(|v| v.extra_kinds.clone()).unwrap_or_default()
+    shell
+        .account
+        .vocab
+        .as_ref()
+        .map(|v| v.extra_kinds.iter().filter(|k| k.as_str() != "lost_song").cloned().collect())
+        .unwrap_or_default()
 }
 
 /// What extras are shown on.
@@ -147,7 +153,7 @@ pub fn image_grid(ui: &mut egui::Ui, shell: &mut Shell, images: &[(Cover, String
 /// A file's line: ▶ (audio), its thumbnail and "Watch" (video) or its thumbnail (an image,
 /// a click shows it with the extra's others), its name, what it is, and "Save…".
 pub fn file_line(ui: &mut egui::Ui, shell: &mut Shell, extra: &Extra, f: &ExtraFile, said: &Arc<Mutex<Option<Result<String, String>>>>) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if f.is_image() {
             let (rect, response) = ui.allocate_exact_size(egui::Vec2::new(54.0, 54.0), egui::Sense::click());
             shell.cover(ui, f.thumb(), f.id, rect, 4, 0.0);
@@ -410,7 +416,7 @@ impl ExtrasView {
                     }
                     ui.label(RichText::new(&extra.kind).color(P.accent).small());
                     if extra.is_restricted {
-                        ui.label(RichText::new(format!("🔒 {}", access_text(extra))).color(P.muted).small());
+                        ui.label(RichText::new(format!("· {}", access_text(extra))).color(P.muted).small());
                     }
                 });
                 about(ui, &extra.description, &extra.source, Some(3));
@@ -422,7 +428,7 @@ impl ExtrasView {
                     file_line(ui, shell, extra, f, &said);
                 }
                 if can {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.small_button("Add files…").clicked() {
                             add_files = Some(extra.id);
                         }
@@ -449,10 +455,24 @@ impl ExtrasView {
 
         // ---- Edit mode: attach a new one, link one that's there, what was taken off ----
         self.attach_form(ui, shell, owner, restricted);
+        if self.linking.is_some() {
+            shell.page_takes_back = true;
+            if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.linking = None;
+            }
+        }
         if let Some(search) = self.linking.as_mut() {
             let catalog = shell.catalog.value.clone();
+            let mut cancel_link = false;
+            ui.horizontal(|ui| {
+                if ui.small_button("Cancel").on_hover_text("Esc").clicked() {
+                    cancel_link = true;
+                }
+            });
             let hit = search.show(ui, shell, catalog.as_deref(), egui::Id::unique("extras-link"), "an extra that's there: type its name", &[]);
-            if let (Some((Choice::Hit(i), _)), Some(c)) = (hit, catalog.as_deref())
+            if cancel_link {
+                self.linking = None;
+            } else if let (Some((Choice::Hit(i), _)), Some(c)) = (hit, catalog.as_deref())
                 && let Some(e) = c.extras.get(i as usize)
             {
                 let body = serde_json::json!({ "link": owner.link() });

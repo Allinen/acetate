@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Align2, Pos2, Rect, RichText, Sense, Vec2};
+use eframe::egui::{self, RichText, Sense, Vec2};
 use uuid::Uuid;
 
 use super::album::{marks, play_button};
@@ -229,46 +229,14 @@ impl TrackPage {
         let mut folds = Vec::new();
 
         egui::ScrollArea::vertical().id_salt("track-page").auto_shrink([false, false]).show(ui, |ui| {
+            // Keep content readable on ultra-wide / 4K displays.
+            let max_w = if shell.edit_mode { 1480.0 } else { 1240.0 };
+            ui.set_max_width(ui.available_width().min(max_w));
             // ---- Header ----
-            let header = ui.allocate_exact_size(Vec2::new(ui.available_width(), 232.0), Sense::hover()).0;
-            let cover_rect = Rect::from_min_size(header.min, Vec2::splat(220.0));
             let cover = track.and_then(|t| t.cover()).or_else(|| detail.as_ref().and_then(|d| d.covers.first().and_then(|c| c.cover())));
-            shell.cover_with_original(ui, cover, id, cover_rect, 12, 0.6);
-            // An original file (an og file): an amber edge, an amber title, and it says so.
             let og = track.is_some_and(|t| t.original_filename().is_some());
-            if og {
-                widgets::og_edge(ui.painter(), cover_rect, 12, 2.0);
-            }
-            let left = cover_rect.right() + 28.0;
-            let width = header.right() - left;
             let title = track.map(|t| t.title().to_string()).or_else(|| detail.as_ref().map(|d| d.title.clone())).unwrap_or_default();
-            let painter = ui.painter().clone();
-            let kind = if og { "TRACK  ·  ORIGINAL FILE" } else { "TRACK" };
-            painter.text(Pos2::new(left, cover_rect.top() + 40.0), Align2::LEFT_BOTTOM, kind, font(11.0, semibold()), P.accent);
-            widgets::text_in(&painter, Rect::from_min_size(Pos2::new(left, cover_rect.top() + 44.0), Vec2::new(width, 44.0)), &title, font(34.0, bold()), if og { P.accent } else { P.text });
-
-            // Artists, then the albums it's on, each a link.
-            let layout = egui::Layout::left_to_right(egui::Align::Center);
-            let mut line = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(left, cover_rect.top() + 94.0), Vec2::new(width, 22.0))).layout(layout));
-            if let Some(t) = track {
-                super::artist_links(&mut line, shell, catalog, t.credits(), t.artist_display(), font(15.0, medium()), P.text);
-            }
-            let mut line = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(left, cover_rect.top() + 120.0), Vec2::new(width, 20.0))).layout(layout));
-            line.spacing_mut().item_spacing.x = 0.0;
-            if let Some(t) = track {
-                for (n, membership) in t.albums().iter().enumerate() {
-                    let Some(album) = catalog.album(membership.0) else { continue };
-                    line.label(RichText::new(if n == 0 { "on " } else { ", " }).font(font(13.5, medium())).color(P.faint));
-                    if widgets::link(&mut line, album.title(), font(13.5, medium()), P.muted) {
-                        shell.act(Action::Go(Page::Album(album.id())));
-                    }
-                    if let Some(number) = membership.2 {
-                        let disc = membership.1.filter(|d| *d > 1).map(|d| format!("{d}-")).unwrap_or_default();
-                        line.label(RichText::new(format!(" (#{disc}{number})")).font(font(13.5, medium())).color(P.faint));
-                    }
-                }
-            }
-            // Facts: the release date as written, length, status, genres.
+            let title = super::track_title(&title);
             let mut facts = Vec::new();
             if let Some(date) = track.and_then(|t| t.release_date().map(str::to_string)).or_else(|| detail.as_ref().and_then(|d| d.release_date.clone())) {
                 facts.push(date);
@@ -283,27 +251,63 @@ impl TrackPage {
             if let Some(genres) = track.map(|t| t.genres().collect::<Vec<_>>().join(", ")).filter(|g| !g.is_empty()) {
                 facts.push(genres);
             }
-            painter.text(Pos2::new(left, cover_rect.top() + 146.0), Align2::LEFT_TOP, facts.join("  ·  "), font(13.5, medium()), P.muted);
-
-            let play_rect = Rect::from_min_size(Pos2::new(left, cover_rect.bottom() - 44.0), Vec2::new(116.0, 42.0));
-            if play_button(ui, "track-play", play_rect) {
-                play(shell, catalog, id);
-            }
-            let marks_rect = Rect::from_min_size(Pos2::new(play_rect.right() + 18.0, play_rect.top()), Vec2::new(380.0, play_rect.height()));
-            let mut marks_ui = ui.new_child(egui::UiBuilder::new().max_rect(marks_rect).layout(layout));
-            marks(&mut marks_ui, shell, Kind::Track, id);
-            marks_ui.add_space(8.0);
-            widgets::share_chip(&mut marks_ui, shell, crate::links::Target::Track(id));
-            marks_ui.add_space(4.0);
-            widgets::download_chip(&mut marks_ui, shell, "track", &id.to_string(), "");
-            if let Some((video, name)) = videos.first() {
-                marks_ui.add_space(4.0);
-                let text = if videos.len() > 1 { format!("▶ Watch the video ({})", videos.len()) } else { "▶ Watch the video".to_string() };
-                if widgets::chip(&mut marks_ui, &text, false) {
-                    shell.watch(*video, name);
+            ui.horizontal_top(|ui| {
+                let (cover_rect, _) = ui.allocate_exact_size(Vec2::splat(220.0), Sense::hover());
+                shell.cover_with_original(ui, cover, id, cover_rect, 12, 0.6);
+                if og {
+                    widgets::og_edge(ui.painter(), cover_rect, 12, 2.0);
                 }
-            }
-            ui.add_space(10.0);
+                ui.add_space(24.0);
+                ui.vertical(|ui| {
+                    ui.add_space(12.0);
+                    let kind = if og { "TRACK  ·  ORIGINAL FILE" } else { "TRACK" };
+                    ui.label(RichText::new(kind).font(font(11.0, semibold())).color(P.accent));
+                    ui.add(egui::Label::new(RichText::new(title).font(font(34.0, bold())).color(if og { P.accent } else { P.text })).wrap());
+                    ui.add_space(4.0);
+                    if let Some(t) = track {
+                        ui.horizontal_wrapped(|ui| {
+                            super::artist_links(ui, shell, catalog, t.credits(), t.artist_display(), font(15.0, medium()), P.text);
+                        });
+                        if !t.albums().is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                for (n, membership) in t.albums().iter().enumerate() {
+                                    let Some(album) = catalog.album(membership.0) else { continue };
+                                    ui.label(RichText::new(if n == 0 { "on " } else { ", " }).font(font(13.5, medium())).color(P.faint));
+                                    if widgets::link(ui, album.title(), font(13.5, medium()), P.muted) {
+                                        shell.act(Action::Go(Page::Album(album.id())));
+                                    }
+                                    if let Some(number) = membership.2 {
+                                        let disc = membership.1.filter(|d| *d > 1).map(|d| format!("{d}-")).unwrap_or_default();
+                                        ui.label(RichText::new(format!(" (#{disc}{number})")).font(font(13.5, medium())).color(P.faint));
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(facts.join("  ·  ")).font(font(13.5, medium())).color(P.muted)).wrap());
+                    ui.add_space(12.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let (play_rect, _) = ui.allocate_exact_size(Vec2::new(116.0, 42.0), Sense::hover());
+                        if play_button(ui, "track-play", play_rect) {
+                            play(shell, catalog, id);
+                        }
+                        ui.add_space(6.0);
+                        marks(ui, shell, Kind::Track, id);
+                        ui.add_space(6.0);
+                        widgets::share_chip(ui, shell, crate::links::Target::Track(id));
+                        widgets::download_chip(ui, shell, "track", &id.to_string(), "");
+                        if let Some((video, name)) = videos.first() {
+                            let text = if videos.len() > 1 { format!("▶ Watch the video ({})", videos.len()) } else { "▶ Watch the video".to_string() };
+                            if widgets::chip(ui, &text, false) {
+                                shell.watch(*video, name);
+                            }
+                        }
+                    });
+                });
+            });
+            ui.add_space(14.0);
             // Listen mode: the commandline (`/`) under the header, the line alone. (Edit
             // mode: the editor's, below.)
             if !shell.edit_mode {
@@ -729,7 +733,7 @@ impl TrackPage {
                     }
                 });
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Merge with another track…  (Ctrl+M)").on_hover_text("The same song twice: choose the other one, then compare them side by side").clicked() {
                     self.picking_merge = true;
                     shell.act(Action::Pick { kind: crate::ui::edit::PickKind::Track, except: Some(d.id) });

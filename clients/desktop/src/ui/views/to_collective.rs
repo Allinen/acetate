@@ -92,6 +92,7 @@ impl ToCollective {
         let ctx = shell.ctx.clone();
         let mut go = false;
         let mut cancel = false;
+        let mut open: Option<Page> = None;
         let mut choose: Option<Option<Uuid>> = None;
         let catalog = shell.catalog.value.clone();
         let closed = crate::ui::modal::show(&ctx, "to-collective", "Turn into a collective", egui::Vec2::new(760.0, 660.0), |ui| {
@@ -115,6 +116,8 @@ impl ToCollective {
                 });
             });
             ui.add_space(6.0);
+            let footer_h = if self.error.is_some() { 104.0 } else { 80.0 };
+            let body_h = (ui.available_height() - footer_h).max(120.0);
             let preview = match &self.loaded {
                 None => {
                     ui.label(RichText::new("Asking the server what it would do…").color(P.muted));
@@ -126,7 +129,7 @@ impl ToCollective {
                 }
                 Some(Ok(preview)) => preview.clone(),
             };
-            egui::ScrollArea::vertical().max_height(440.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("to-collective-body").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                 match &preview.into {
                     Some(into) => ui.label(format!(
                         "“{}” is merged into the collective “{}”: the same collective, another account. Credits say who made a song; a collective is where it was posted.",
@@ -147,9 +150,9 @@ impl ToCollective {
                 };
                 ui.label(format!("• {accounts}"));
                 ui.label(format!(
-                    "• {} tracks and {} albums go in the collective, and its credit comes off them (a new revision each, restorable on each one's page).",
-                    thousands(preview.tracks as usize),
-                    thousands(preview.albums as usize)
+                    "• {} and {} go in the collective, and its credit comes off them (a new revision each, restorable on each one's page).",
+                    crate::ui::count(preview.tracks as usize, "track"),
+                    crate::ui::count(preview.albums as usize, "album")
                 ));
                 if !preview.extras.is_empty() {
                     let names: Vec<&str> = preview.extras.iter().take(30).map(|e| e.title.as_str()).collect();
@@ -162,7 +165,7 @@ impl ToCollective {
                     ui.label(RichText::new(format!("Left with no primary artist ({}): name who made them, on Review", preview.tracks_left_without_primary.len())).font(font(14.0, semibold())).color(P.danger));
                     for t in preview.tracks_left_without_primary.iter().take(50) {
                         if widgets::link(ui, &t.title, font(13.0, semibold()), P.muted) {
-                            shell.act(Action::Go(Page::Track(t.id)));
+                            open = Some(Page::Track(t.id));
                         }
                     }
                     if preview.tracks_left_without_primary.len() > 50 {
@@ -176,8 +179,9 @@ impl ToCollective {
                     ui.label(RichText::new(titles.join(" · ")).color(P.muted));
                 }
             });
-            ui.add_space(8.0);
-            ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional: kept with every change)").desired_width(460.0));
+            ui.separator();
+            let reason_w = ui.available_width().min(460.0);
+            ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional: kept with every change)").desired_width(reason_w));
             ui.horizontal(|ui| {
                 let text = if self.into.is_some() { "Merge it into the collective" } else { "Turn it into a collective" };
                 go = widgets::primary_button(ui, text, !self.sending && matches!(self.loaded, Some(Ok(_)))).clicked();
@@ -190,6 +194,10 @@ impl ToCollective {
                 ui.label(RichText::new(err.as_str()).color(P.danger));
             }
         });
+        if let Some(page) = open {
+            shell.act(Action::Go(page));
+            return true;
+        }
         if let Some(into) = choose
             && into != self.into
         {

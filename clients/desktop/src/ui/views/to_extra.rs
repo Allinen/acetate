@@ -136,78 +136,83 @@ impl ToExtra {
         let mut go = false;
         let mut cancel = false;
         let closed = crate::ui::modal::show(&ctx, "to-extra", "Turn into an extra", egui::Vec2::new(820.0, 720.0), |ui| {
-            ui.label("For something imported as a track that isn't one (vocals, a stem, a clip): it becomes an extra of the song it belongs to. The track isn't deleted: it stays with everything on it (its file, sources, plays), seen by nobody; the extra's page makes it a track again.");
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Kind");
-                for k in &kinds {
-                    if widgets::chip(ui, k, self.kind == *k) {
-                        self.kind = k.to_string();
-                    }
-                }
-                ui.add(egui::TextEdit::singleline(&mut self.kind).desired_width(120.0));
-            });
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(420.0));
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Belongs to");
-                match &self.belongs_to {
-                    Some((_, title)) => {
-                        ui.label(RichText::new(title.as_str()).font(font(14.0, semibold())));
-                        if ui.small_button("×").clicked() {
-                            self.belongs_to = None;
+            let footer_h = if self.error.is_some() { 68.0 } else { 44.0 };
+            let body_h = (ui.available_height() - footer_h).max(160.0);
+            egui::ScrollArea::vertical().id_salt("to-extra-body").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+                ui.label("For something imported as a track that isn't one (vocals, a stem, a clip): it becomes an extra of the song it belongs to. The track isn't deleted: it stays with everything on it (its file, sources, plays), seen by nobody; the extra's page makes it a track again.");
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Kind");
+                    for k in &kinds {
+                        if widgets::chip(ui, k, self.kind == *k) {
+                            self.kind = k.to_string();
                         }
                     }
-                    None => {
-                        ui.label(RichText::new("(the song it's part of; optional)").color(P.faint));
+                    ui.add(egui::TextEdit::singleline(&mut self.kind).desired_width(120.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Name");
+                    let name_w = (ui.available_width() - 8.0).min(420.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(name_w));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Belongs to");
+                    match &self.belongs_to {
+                        Some((_, title)) => {
+                            ui.label(RichText::new(title.as_str()).font(font(14.0, semibold())));
+                            if ui.small_button("×").clicked() {
+                                self.belongs_to = None;
+                            }
+                        }
+                        None => {
+                            ui.label(RichText::new("(the song it's part of; optional)").color(P.faint));
+                        }
+                    }
+                });
+                if self.belongs_to.is_none() {
+                    let hit = self.search.show(ui, shell, catalog.as_deref(), egui::Id::unique("to-extra-song"), "the song: type its title", &[]);
+                    if let (Some((Choice::Hit(i), _)), Some(c)) = (hit, catalog.as_deref())
+                        && let Some(t) = c.get_track(i)
+                        && t.id() != self.track
+                    {
+                        self.belongs_to = Some((t.id(), format!("{} · {}", t.title(), t.artist_display())));
                     }
                 }
-            });
-            if self.belongs_to.is_none() {
-                let hit = self.search.show(ui, shell, catalog.as_deref(), egui::Id::unique("to-extra-song"), "the song: type its title", &[]);
-                if let (Some((Choice::Hit(i), _)), Some(c)) = (hit, catalog.as_deref())
-                    && let Some(t) = c.get_track(i)
-                    && t.id() != self.track
-                {
-                    self.belongs_to = Some((t.id(), format!("{} · {}", t.title(), t.artist_display())));
-                }
-            }
-            ui.add(egui::TextEdit::multiline(&mut self.description).hint_text("Description (optional)").desired_rows(2).desired_width(f32::INFINITY));
-            ui.add(egui::TextEdit::singleline(&mut self.source).hint_text("Source (optional; empty: the track's own source is written in)").desired_width(f32::INFINITY));
-            ui.add_space(8.0);
+                ui.add(egui::TextEdit::multiline(&mut self.description).hint_text("Description (optional)").desired_rows(2).desired_width(f32::INFINITY));
+                ui.add(egui::TextEdit::singleline(&mut self.source).hint_text("Source (optional; empty: the track's own source is written in)").desired_width(f32::INFINITY));
+                ui.add_space(8.0);
 
-            ui.label(RichText::new("What happens").font(font(14.0, semibold())));
-            match &self.loaded {
-                None => {
-                    ui.label(RichText::new("Asking the server…").color(P.muted));
-                }
-                Some(Err(err)) => {
-                    ui.label(RichText::new(err.as_str()).color(P.danger));
-                }
-                Some(Ok(a)) => {
-                    ui.label(format!("• It takes the track's file, “{}” (the same bytes: nothing is copied or deleted).", a.file));
-                    let links: Vec<String> = a.links.iter().map(|l| format!("{} ({})", l.title, l.kind)).collect();
-                    if !links.is_empty() {
-                        ui.label(format!("• Linked to {}.", links.join(", ")));
+                ui.label(RichText::new("What happens").font(font(14.0, semibold())));
+                match &self.loaded {
+                    None => {
+                        ui.label(RichText::new("Asking the server…").color(P.muted));
                     }
-                    let seen = if a.access.restricted { format!("restricted, like the track ({} groups)", a.access.groups.len()) } else { "seen by everyone, like the track".to_string() };
-                    ui.label(format!("• {}.", capitalized(&seen)));
-                    if !a.source.is_empty() && self.source.trim().is_empty() {
-                        ui.label(format!("• Source: {}.", a.source));
+                    Some(Err(err)) => {
+                        ui.label(RichText::new(err.as_str()).color(P.danger));
                     }
-                    ui.label("• The track leaves every list, search and playlist (and your stars and plays stay with it).");
-                    for album in &a.albums {
-                        if album.alone {
-                            ui.label(RichText::new(format!("• “{}” had no other track: it's hidden too (back with it).", album.title)).color(P.accent));
-                        } else {
-                            ui.label(format!("• “{}” shows one track fewer.", album.title));
+                    Some(Ok(a)) => {
+                        ui.label(format!("• It takes the track's file, “{}” (the same bytes: nothing is copied or deleted).", a.file));
+                        let links: Vec<String> = a.links.iter().map(|l| format!("{} ({})", l.title, l.kind)).collect();
+                        if !links.is_empty() {
+                            ui.label(format!("• Linked to {}.", links.join(", ")));
+                        }
+                        let seen = if a.access.restricted { format!("restricted, like the track ({} groups)", a.access.groups.len()) } else { "seen by everyone, like the track".to_string() };
+                        ui.label(format!("• {}.", capitalized(&seen)));
+                        if !a.source.is_empty() && self.source.trim().is_empty() {
+                            ui.label(format!("• Source: {}.", a.source));
+                        }
+                        ui.label("• The track leaves every list, search and playlist (and your stars and plays stay with it).");
+                        for album in &a.albums {
+                            if album.alone {
+                                ui.label(RichText::new(format!("• “{}” had no other track: it's hidden too (back with it).", album.title)).color(P.accent));
+                            } else {
+                                ui.label(format!("• “{}” shows one track fewer.", album.title));
+                            }
                         }
                     }
                 }
-            }
-            ui.add_space(8.0);
+            });
+            ui.separator();
             ui.horizontal(|ui| {
                 let ready = matches!(self.loaded, Some(Ok(_))) && !self.sending && !self.name.trim().is_empty();
                 go = widgets::primary_button(ui, "Turn it into an extra", ready).clicked();

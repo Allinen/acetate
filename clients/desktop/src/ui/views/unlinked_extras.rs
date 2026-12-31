@@ -476,7 +476,7 @@ impl UnlinkedExtras {
 
     /// The editor over the drafts, in place of the list.
     fn drafts_ui(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>) {
-        let busy = self.drafts.as_ref().is_some_and(|(_, d)| d.busy());
+        let (busy, dirty) = self.drafts.as_ref().map_or((false, false), |(_, d)| (d.busy(), d.has_changes()));
         ui.horizontal(|ui| {
             if self.confirm_leave_drafts {
                 ui.label(RichText::new("Discard these drafts?").color(P.danger));
@@ -488,7 +488,11 @@ impl UnlinkedExtras {
                     self.confirm_leave_drafts = false;
                 }
             } else if ui.add_enabled(!busy, egui::Button::new("← Back to the list")).clicked() {
-                self.confirm_leave_drafts = true;
+                if dirty {
+                    self.confirm_leave_drafts = true;
+                } else {
+                    self.drafts = None;
+                }
             }
         });
         if self.drafts.is_none() {
@@ -584,13 +588,13 @@ impl UnlinkedExtras {
                         ui.painter().rect_stroke(thumb, 4, egui::Stroke::new(1.0, P.line), egui::StrokeKind::Inside);
                     }
                 }
-                let left = thumb.right() + 12.0;
-                ui.painter().text(egui::pos2(left, rect.top() + 9.0), egui::Align2::LEFT_TOP, &e.name, font(14.0, semibold()), P.text);
-                let files = files_text(e.files as usize);
-                ui.painter().text(egui::pos2(left, rect.top() + 29.0), egui::Align2::LEFT_TOP, format!("{} · {files}", e.kind), font(12.0, medium()), P.muted);
-
                 // "Open": its page (double-clicking the row does the same).
                 let open = egui::Rect::from_center_size(egui::pos2(rect.right() - 30.0, rect.center().y), Vec2::new(48.0, 24.0));
+                let left = thumb.right() + 12.0;
+                let text_w = (open.left() - left - 8.0).max(40.0);
+                widgets::text_in(ui.painter(), egui::Rect::from_min_size(egui::pos2(left, rect.top() + 8.0), Vec2::new(text_w, 18.0)), &e.name, font(14.0, semibold()), P.text);
+                let files = files_text(e.files as usize);
+                widgets::text_in(ui.painter(), egui::Rect::from_min_size(egui::pos2(left, rect.top() + 28.0), Vec2::new(text_w, 16.0)), &format!("{} · {files}", e.kind), font(12.0, medium()), P.muted);
                 let open_response = ui.interact(open, ui.scope_id().with(("open-extra", e.id)), Sense::click());
                 let color = if open_response.hovered() { P.text } else { P.faint };
                 ui.painter().text(open.center(), egui::Align2::CENTER_CENTER, "Open", font(12.0, medium()), color);
@@ -611,9 +615,9 @@ impl UnlinkedExtras {
             if modifiers.command || modifiers.shift {
                 self.marking.click(n, self.cursor, modifiers, id_at);
             } else {
-                // A plain click marks that row alone (as x would).
+                // Plain click moves the cursor and clears marks (consistent with TrackTable).
                 self.marking.clear();
-                self.marking.toggle(n, id_at);
+                self.marking.cursor_at(n);
             }
             self.cursor = n;
             self.said = None;

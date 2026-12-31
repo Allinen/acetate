@@ -54,6 +54,11 @@ impl ExtraDrafts {
         self.editor.applying_or_applied()
     }
 
+    /// True if the user staged any edits on these drafts.
+    pub fn has_changes(&self) -> bool {
+        self.editor.has_changes()
+    }
+
     /// Shows the drafts of `extras` (their ids and names), the editor over them. The extras
     /// made tracks (extra, track), once.
     pub fn show(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, extras: &[(Uuid, String)]) -> Vec<(Uuid, Uuid)> {

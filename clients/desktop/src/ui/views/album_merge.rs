@@ -86,36 +86,54 @@ impl AlbumMergeView {
             }
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Merge albums").font(font(20.0, bold())));
-            ui.label(RichText::new("the left one is merged into the right one, which stays").color(P.muted));
+            ui.label(RichText::new("left is kept; right is merged into it").color(P.muted));
             if ui.small_button("Swap  (s)").clicked() {
                 std::mem::swap(&mut self.from, &mut self.into);
             }
         });
         ui.add_space(8.0);
-        let width = ((ui.available_width() - 16.0) / 2.0).max(220.0);
+        let gap = 12.0;
+        // Account for 2 frames (each 20px horizontal margin + 2px stroke) and gap.
+        let card_inner = ((ui.available_width() - gap - 44.0) / 2.0).max(150.0);
         ui.horizontal_top(|ui| {
-            for (album, label, color) in [(from, "Merged away", P.muted), (into, "Stays", P.accent)] {
-                egui::Frame::NONE.fill(P.surface).corner_radius(10).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                    ui.set_width(width);
-                    ui.label(RichText::new(label).font(font(12.0, semibold())).color(color));
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
-                        shell.cover(ui, album.cover(), album.id(), rect, 6, 0.1);
+            ui.spacing_mut().item_spacing.x = gap;
+            for (album, label, color, stroke) in [
+                (into, "Left · kept", P.accent, P.accent),
+                (from, "Right · merged away", P.danger, P.line),
+            ] {
+                egui::Frame::NONE
+                    .fill(P.surface)
+                    .stroke(egui::Stroke::new(1.0, stroke))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        crate::ui::theme::on_surface(ui);
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(album.title()).font(font(16.0, semibold())));
-                            ui.label(RichText::new(album.artist_display()).color(P.muted));
-                            let mut facts = vec![album.kind().to_string()];
-                            if let Some(date) = album.release_date() {
-                                facts.push(date.to_string());
-                            }
-                            let n = catalog.album_tracks(album.id()).len();
-                            facts.push(crate::ui::count(n, "track"));
-                            ui.label(RichText::new(facts.join(" · ")).color(P.faint));
+                            ui.set_width(card_inner);
+                            ui.set_max_width(card_inner);
+                            ui.label(RichText::new(label).font(font(12.0, semibold())).color(color));
+                            ui.horizontal_top(|ui| {
+                                let (rect, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                                shell.cover(ui, album.cover(), album.id(), rect, 6, 0.1);
+                                ui.vertical(|ui| {
+                                    let text_w = (card_inner - 80.0).max(80.0);
+                                    ui.set_width(text_w);
+                                    ui.set_max_width(text_w);
+                                    ui.add(egui::Label::new(RichText::new(album.title()).font(font(16.0, semibold()))).wrap());
+                                    ui.add(egui::Label::new(RichText::new(album.artist_display()).color(P.muted)).wrap());
+                                    let mut facts = vec![album.kind().to_string()];
+                                    if let Some(date) = album.release_date() {
+                                        facts.push(date.to_string());
+                                    }
+                                    let n = catalog.album_tracks(album.id()).len();
+                                    facts.push(crate::ui::count(n, "track"));
+                                    ui.add(egui::Label::new(RichText::new(facts.join(" · ")).color(P.faint)).wrap());
+                                });
+                            });
                         });
                     });
-                });
             }
         });
 
@@ -138,7 +156,19 @@ impl AlbumMergeView {
                 "Merge the tracks too: the tracklists are the same (numbers and titles), so each of “{}”'s tracks merges into the one in its place on “{}”  (a)",
                 from.title(), into.title()
             );
-            if ui.checkbox(&mut shell.settings.merge_along, text).changed() {
+            let mut toggled = false;
+            ui.horizontal_top(|ui| {
+                toggled |= ui.checkbox(&mut shell.settings.merge_along, "").changed();
+                let label_w = (ui.available_width() - 8.0).max(160.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width(label_w);
+                    if ui.add(egui::Label::new(text).wrap().sense(Sense::click())).clicked() {
+                        shell.settings.merge_along = !shell.settings.merge_along;
+                        toggled = true;
+                    }
+                });
+            });
+            if toggled {
                 shell.settings.save(&shell.data_dir);
             }
             if shell.settings.merge_along {
@@ -165,7 +195,8 @@ impl AlbumMergeView {
                 );
             }
             ui.add_space(8.0);
-            ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional)").desired_width(420.0));
+            let reason_w = ui.available_width().min(420.0);
+            ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional)").desired_width(reason_w));
             return self.buttons(ui, shell, true);
         }
         // Same titles on both: those will be possible duplicates, to merge afterwards.
@@ -187,15 +218,16 @@ impl AlbumMergeView {
         }
 
         ui.add_space(8.0);
-        ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional)").desired_width(420.0));
+        let reason_w = ui.available_width().min(420.0);
+        ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional)").desired_width(reason_w));
         self.buttons(ui, shell, false)
     }
 
     /// Merge and Close, and how it went. `pairs`: the tracks can merge along.
     fn buttons(&mut self, ui: &mut egui::Ui, shell: &mut Shell, pairs: bool) -> Option<Outcome> {
         let mut outcome = None;
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!self.merging, egui::Button::new("Merge  (Ctrl+Enter)")).clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if widgets::primary_button(ui, "Merge  (Ctrl+Enter)", !self.merging).clicked() {
                 self.merge(shell, pairs);
             }
             if ui.button("Close  (Esc)").clicked() {
@@ -208,6 +240,12 @@ impl AlbumMergeView {
         if let Some(err) = &self.error {
             ui.label(RichText::new(err).color(P.danger));
         }
+        let hint = if pairs {
+            "s swap sides · a merge tracks along · Ctrl+Enter merge · Esc close"
+        } else {
+            "s swap sides · Ctrl+Enter merge · Esc close"
+        };
+        ui.label(RichText::new(hint).color(P.faint).small());
         outcome
     }
 
@@ -391,6 +429,7 @@ impl UndoPanel {
     fn preview(&mut self, ui: &mut egui::Ui, shell: &Shell, merge: Uuid, r: &UndoReport) -> bool {
         let mut cancelled = false;
         egui::Frame::NONE.fill(P.surface).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            crate::ui::theme::on_surface(ui);
             ui.label(RichText::new(format!("Undoing gives “{}” back as its own album, out of “{}”:", r.from_title, r.into_title)).color(P.text));
             if !r.blockers.is_empty() {
                 ui.label(RichText::new("It can't be undone:").color(P.danger));

@@ -209,9 +209,9 @@ impl Extra {
         self.lost.is_some()
     }
 
-    /// Its video's thumbnail, as a cover to show.
+    /// Its video's thumbnail or first image file, as a cover to show.
     pub fn thumb(&self) -> Option<Cover> {
-        Some(Cover { id: self.video?, key: CoverKey::from_hex(self.thumb_key.as_deref()?)? })
+        Some(Cover { id: self.video.unwrap_or(self.id), key: CoverKey::from_hex(self.thumb_key.as_deref()?)? })
     }
 }
 

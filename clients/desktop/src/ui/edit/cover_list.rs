@@ -142,9 +142,11 @@ impl CoverList {
         }
         if let Some(result) = self.answer.lock().unwrap().take() {
             self.busy = false;
-            // Saved (or not, and then it shows what the album has): the draft is done with.
-            self.draft = None;
-            owner.refresh(shell);
+            // Keep the draft on failure so staged uploads and edits aren't lost.
+            if result.is_ok() {
+                self.draft = None;
+                owner.refresh(shell);
+            }
             self.result = Some(result);
         }
         let can = shell.account.can("edit_metadata") && !self.busy;
@@ -180,7 +182,10 @@ impl CoverList {
         }
         let mut ask = None;
         let is_album = matches!(owner, Owner::Album(_));
+        let col_w = if ui.available_width() >= 660.0 { 196.0 } else { 156.0 };
+        let img_side = 144.0_f32.min(col_w);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(14.0, 12.0);
             for n in 0..n_shown {
                 // (Drawn from the draft, else from the album's own covers.)
                 let (existing, item) = match &self.draft {
@@ -189,8 +194,8 @@ impl CoverList {
                 };
                 let (trash, on_tracks) = item.map_or((false, false), |i| (i.trash, i.on_tracks));
                 ui.vertical(|ui| {
-                    ui.set_width(132.0);
-                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(132.0), Sense::click());
+                    ui.set_width(col_w);
+                    let (rect, response) = ui.allocate_exact_size(Vec2::splat(img_side), Sense::click());
                     let mut note = String::new();
                     match (existing, item.map(|i| &i.what)) {
                         (Some(c), _) | (None, Some(What::Existing(c))) => {
@@ -246,7 +251,7 @@ impl CoverList {
                         if n + 1 < last && ui.add_enabled(can, egui::Button::new("→").small()).on_hover_text("Later").clicked() {
                             ask = Some(Ask::Move(n, n + 1));
                         }
-                        let (label, tip) = if trash { ("↩", "Keep it") } else { ("🗑", "Move it to the trash (when saved; the Trash page brings it back)") };
+                        let (label, tip) = if trash { ("↩", "Keep it") } else { ("Trash", "Move it to the trash (when saved; the Trash page brings it back)") };
                         if ui.add_enabled(can, egui::Button::new(label).small()).on_hover_text(tip).clicked() {
                             ask = Some(Ask::Trash(n));
                         }
@@ -267,7 +272,7 @@ impl CoverList {
                         (None, None) => String::new(),
                     };
                     let before_desc = desc.clone();
-                    let edit = egui::TextEdit::singleline(&mut desc).hint_text("Comment…").desired_width(132.0);
+                    let edit = egui::TextEdit::singleline(&mut desc).hint_text("Comment…").desired_width(col_w);
                     if ui.add_enabled(can && !trash, edit).changed() && desc != before_desc {
                         ask = Some(Ask::Description(n, desc));
                     }
@@ -441,8 +446,34 @@ impl CoverList {
     /// Sends the draft: the new images and copies first (the server puts them last, in the
     /// order they came, and says their ids), then the trash, the order, and the tracks.
     fn save(&mut self, shell: &Shell, owner: Owner) {
-        let Some(items) = self.draft.take() else { return };
-        self.draft = None;
+        enum Pending {
+            Existing { id: Uuid, before: String, trash: bool, description: String, on_tracks: bool },
+            Image { bytes: Vec<u8>, name: String, description: String, on_tracks: bool },
+            Copy { id: Uuid, description: String, on_tracks: bool },
+        }
+        let Some(draft) = self.draft.as_ref() else { return };
+        let items: Vec<Pending> = draft
+            .iter()
+            .map(|item| {
+                let description = item.description.trim().to_string();
+                match &item.what {
+                    What::Existing(c) => Pending::Existing {
+                        id: c.id,
+                        before: c.description.as_deref().unwrap_or("").trim().to_string(),
+                        trash: item.trash,
+                        description,
+                        on_tracks: item.on_tracks,
+                    },
+                    What::Image { bytes, name, .. } => Pending::Image {
+                        bytes: bytes.clone(),
+                        name: name.clone(),
+                        description,
+                        on_tracks: item.on_tracks,
+                    },
+                    What::Copy(c) => Pending::Copy { id: c.id, description, on_tracks: item.on_tracks },
+                }
+            })
+            .collect();
         self.busy = true;
         self.result = None;
         let (api, answer, ctx, path) = (shell.api.clone(), self.answer.clone(), shell.ctx.clone(), owner.path());
@@ -451,27 +482,25 @@ impl CoverList {
                 let mut ids: Vec<(Uuid, bool)> = Vec::new(); // (cover, on all its tracks)
                 let mut trashed = Vec::new();
                 for item in items {
-                    let trimmed = item.description.trim().to_string();
-                    match item.what {
-                        What::Existing(c) if item.trash => trashed.push(c.id),
-                        What::Existing(c) => {
-                            let before = c.description.as_deref().unwrap_or("").trim();
-                            if trimmed != before {
-                                api.send(reqwest::Method::PATCH, &format!("/api/covers/{}", c.id), Some(json!({ "description": trimmed }))).await.map_err(|e| e.message)?;
+                    match item {
+                        Pending::Existing { id, trash: true, .. } => trashed.push(id),
+                        Pending::Existing { id, before, description, on_tracks, .. } => {
+                            if description != before {
+                                api.send(reqwest::Method::PATCH, &format!("/api/covers/{id}"), Some(json!({ "description": description }))).await.map_err(|e| e.message)?;
                             }
-                            ids.push((c.id, item.on_tracks));
+                            ids.push((id, on_tracks));
                         }
-                        What::Image { bytes, name, .. } => {
+                        Pending::Image { bytes, name, description, on_tracks } => {
                             let added: Added = api.upload(&path, bytes, &name).await.map_err(|e| e.message)?;
-                            if !trimmed.is_empty() {
-                                api.send(reqwest::Method::PATCH, &format!("/api/covers/{}", added.id), Some(json!({ "description": trimmed }))).await.map_err(|e| e.message)?;
+                            if !description.is_empty() {
+                                api.send(reqwest::Method::PATCH, &format!("/api/covers/{}", added.id), Some(json!({ "description": description }))).await.map_err(|e| e.message)?;
                             }
-                            ids.push((added.id, item.on_tracks));
+                            ids.push((added.id, on_tracks));
                         }
-                        What::Copy(c) => {
-                            let body = json!({ "cover_id": c.id, "description": trimmed });
+                        Pending::Copy { id, description, on_tracks } => {
+                            let body = json!({ "cover_id": id, "description": description });
                             let added: Added = api.send_json(reqwest::Method::POST, &format!("{path}/copy"), Some(body)).await.map_err(|e| e.message)?;
-                            ids.push((added.id, item.on_tracks));
+                            ids.push((added.id, on_tracks));
                         }
                     }
                 }

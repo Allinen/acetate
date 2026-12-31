@@ -95,6 +95,7 @@ impl ChangesPage {
             ui.label(RichText::new("Nothing has been changed yet.").color(P.muted));
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(1100.0));
             let mut open = None;
             for c in &self.list {
                 ui.horizontal_wrapped(|ui| {

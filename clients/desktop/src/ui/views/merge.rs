@@ -261,7 +261,7 @@ impl MergeView {
         }
 
         // ---- The two sides ----
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if !self.in_popup {
                 ui.label(RichText::new("Merge").font(font(20.0, bold())));
             }
@@ -304,48 +304,68 @@ impl MergeView {
         }
         ui.add_space(6.0);
         let values = |d: &TrackDetail, field: &str| -> String { value(d, catalog, field) };
-        let width = ((ui.available_width() - 140.0) / 2.0).max(160.0);
-        egui::Grid::new(("merge-grid", self.left, self.right)).num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("");
-            ui.label(RichText::new("Left · kept").font(font(13.0, semibold())).color(P.accent));
-            ui.label(RichText::new("Right · merged into it").font(font(13.0, semibold())).color(P.muted));
-            ui.end_row();
-            for (n, (field, name)) in FIELDS.iter().enumerate() {
-                let (lv, rv) = (values(&l, field), values(&r, field));
-                let same = same[n];
-                let current = n == self.row;
-                let label = if same { format!("{name}  (same)") } else { name.to_string() };
-                ui.label(RichText::new(label).color(if current { P.text } else { P.faint }));
+        let label_w = 112.0;
+        let gap = 10.0;
+        // Account for the label column, 2 gaps, and 2 frames (each 16px horizontal margin + 2px stroke).
+        let card_inner = ((ui.available_width() - label_w - gap * 2.0 - 38.0) / 2.0).max(120.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.add_space(label_w);
+            ui.vertical(|ui| {
+                ui.set_width(card_inner + 18.0);
+                ui.label(RichText::new("Left · kept").font(font(13.0, semibold())).color(P.accent));
+            });
+            ui.vertical(|ui| {
+                ui.set_width(card_inner + 18.0);
+                ui.label(RichText::new("Right · merged away").font(font(13.0, semibold())).color(P.danger));
+            });
+        });
+        ui.add_space(4.0);
+        for (n, (field, name)) in FIELDS.iter().enumerate() {
+            let (lv, rv) = (values(&l, field), values(&r, field));
+            let is_same = same[n];
+            let current = n == self.row;
+            let label = if is_same { format!("{name} (same)") } else { name.to_string() };
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.vertical(|ui| {
+                    ui.set_width(label_w);
+                    ui.set_max_width(label_w);
+                    ui.add(egui::Label::new(RichText::new(label).color(if current { P.text } else { P.faint })).wrap());
+                });
                 for (side, text, detail) in [(Side::Left, &lv, &l), (Side::Right, &rv, &r)] {
                     let chosen = self.picks[n] == side;
                     let frame = egui::Frame::NONE
-                        .fill(if chosen && !same { P.accent_soft } else { P.surface })
+                        .fill(if chosen && !is_same { P.accent_soft } else { P.surface })
                         .stroke(egui::Stroke::new(1.0, if current && chosen { P.accent } else { P.line }))
                         .corner_radius(8)
                         .inner_margin(egui::Margin::same(8));
                     let response = frame
                         .show(ui, |ui| {
                             crate::ui::theme::on_surface(ui);
-                            ui.set_width(width);
-                            if n == COVERS {
-                                let cover = detail.covers.first().and_then(|c| c.cover());
-                                let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
-                                shell.cover(ui, cover, detail.id, rect, 4, 0.0);
-                            }
-                            if n == FILE && (l.file.original_filename.is_some() || r.file.original_filename.is_some()) {
-                                if detail.file.original_filename.is_some() {
-                                    ui.label(RichText::new("Original file (OG)").font(font(12.0, semibold())).color(P.accent));
-                                } else {
-                                    ui.label(RichText::new("Not an original file").color(P.faint).small());
+                            ui.vertical(|ui| {
+                                ui.set_width(card_inner);
+                                ui.set_max_width(card_inner);
+                                if n == COVERS {
+                                    let cover = detail.covers.first().and_then(|c| c.cover());
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
+                                    shell.cover(ui, cover, detail.id, rect, 4, 0.0);
                                 }
-                            }
-                            ui.add(egui::Label::new(RichText::new(if text.is_empty() { "—" } else { text }).color(P.text)).wrap());
-                            if n == FILE {
-                                let (id, other) = if side == Side::Left { (self.left, self.right) } else { (self.right, self.left) };
-                                if ui.small_button(if side == Side::Left { "▶ Play  (Space)" } else { "▶ Play  (Shift+Space)" }).clicked() {
-                                    play(shell, catalog, player, id, other);
+                                if n == FILE && (l.file.original_filename.is_some() || r.file.original_filename.is_some()) {
+                                    if detail.file.original_filename.is_some() {
+                                        ui.label(RichText::new("Original file (OG)").font(font(12.0, semibold())).color(P.accent));
+                                    } else {
+                                        ui.label(RichText::new("Not an original file").color(P.faint).small());
+                                    }
                                 }
-                            }
+                                ui.add(egui::Label::new(RichText::new(if text.is_empty() { "—" } else { text }).color(P.text)).wrap());
+                                if n == FILE {
+                                    let (id, other) = if side == Side::Left { (self.left, self.right) } else { (self.right, self.left) };
+                                    if ui.small_button(if side == Side::Left { "▶ Play  (Space)" } else { "▶ Play  (Shift+Space)" }).clicked() {
+                                        play(shell, catalog, player, id, other);
+                                    }
+                                }
+                            });
                         })
                         .response
                         .interact(Sense::click());
@@ -354,9 +374,9 @@ impl MergeView {
                         self.row = n;
                     }
                 }
-                ui.end_row();
-            }
-        });
+            });
+            ui.add_space(6.0);
+        }
 
         // ---- What's combined without asking ----
         ui.add_space(8.0);
@@ -383,11 +403,12 @@ impl MergeView {
         ui.label(RichText::new("The right file stays as a previous file of the kept track. Undo is on the kept track's page (the singles' merge, if any, first: on the single's page).").color(P.faint).small());
 
         ui.add_space(8.0);
-        ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional)").desired_width(420.0));
+        let reason_w = ui.available_width().min(420.0);
+        ui.add(egui::TextEdit::singleline(&mut self.reason).hint_text("Why (optional)").desired_width(reason_w));
         let mut outcome = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let can = shell.account.can("replace_file");
-            if ui.add_enabled(can && !self.merging, egui::Button::new("Merge  (Ctrl+Enter)")).clicked() {
+            if widgets::primary_button(ui, "Merge  (Ctrl+Enter)", can && !self.merging).clicked() {
                 self.merge(shell, &l, &r, singles.is_some());
             }
             if ui.button("Not the same  (n)").clicked() {

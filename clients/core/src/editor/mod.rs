@@ -28,4 +28,4 @@ pub fn capitalized(text: &str) -> String {
 }
 
 /// The kinds a grouping can be.
-pub const GROUPING_KINDS: [&str; 3] = ["collective", "era", "project"];
+pub const GROUPING_KINDS: [&str; 4] = ["collective", "era", "project", "label"];

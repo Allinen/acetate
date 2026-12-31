@@ -79,6 +79,7 @@ pub struct ExtraPage {
     /// Linking it to something: which kind is being searched.
     linking: Option<(Part, InlineSearch)>,
     history: Option<Result<Vec<LogEntry>, String>>,
+    history_asked: bool,
     history_arrived: Task<Result<Vec<LogEntry>, String>>,
     chosen: Arc<Mutex<Vec<PathBuf>>>,
     progress: Arc<AtomicUsize>,
@@ -88,6 +89,8 @@ pub struct ExtraPage {
     result: Option<Result<String, String>>,
     /// The row the keys are on: its links first, then its files.
     selected: usize,
+    /// True once the user moves selection via keyboard, avoiding a stray focus box on load.
+    navigating: bool,
     merging: Option<Merging>,
     preview_arrived: Task<Result<MergeReport, String>>,
     /// A lost song's facts, as in the form (filled from what's loaded).
@@ -306,11 +309,14 @@ impl ExtraPage {
         let rows = extra.links.len() + shown_files.len();
         // (Not under a popup: the gallery's Enter and arrows aren't the list's.)
         let moved = if shell.modal_was_open { widgets::Moved::default() } else { widgets::move_selection(&ctx, &mut self.selected, rows, 1, 10) };
+        if moved.moved {
+            self.navigating = true;
+        }
         self.selected = self.selected.min(rows.saturating_sub(1));
         let free = !ctx.egui_wants_keyboard_input() && !shell.palette_open && !shell.modal_was_open;
         let link_at = |n: usize| extra.links.get(n);
         let file_at = |n: usize| n.checked_sub(extra.links.len()).and_then(|n| shown_files.get(n).copied());
-        if moved.enter {
+        if self.navigating && moved.enter {
             if let Some(l) = link_at(self.selected) {
                 shell.act(Action::Go(link_page(l)));
             } else if let Some(f) = file_at(self.selected) {
@@ -325,12 +331,12 @@ impl ExtraPage {
                 }
             }
         }
-        if free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D))
+        if self.navigating && free && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::D))
             && let Some(f) = file_at(self.selected)
         {
             crate::ui::edit::extras::save_file(shell, f.id, &f.name, &self.saved);
         }
-        if can && free && !self.sending && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+        if self.navigating && can && free && !self.sending && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
             if let Some(l) = link_at(self.selected) {
                 let link = serde_json::json!({ "kind": l.kind, "id": l.id });
                 self.send(shell, format!("/api/extras/{id}/links"), serde_json::json!({ "link": link, "undo": true }), "Unlinked.".into());
@@ -338,10 +344,11 @@ impl ExtraPage {
                 self.send(shell, format!("/api/extra-files/{}/hidden", f.id), serde_json::json!({ "hidden": true }), "Taken off (kept).".into());
             }
         }
-        // The row the keys are on: outlined, and brought into view when it moves.
+        // The row the keys are on: outlined only while keyboard-navigating, and brought into view when it moves.
         let selected = self.selected;
+        let navigating = self.navigating;
         let mark = |ui: &mut egui::Ui, response: &egui::Response, n: usize| {
-            if n == selected && rows > 0 {
+            if navigating && n == selected && rows > 0 {
                 ui.painter().rect_stroke(response.rect.expand(3.0), 6, egui::Stroke::new(1.5, P.accent), egui::StrokeKind::Outside);
                 if moved.moved {
                     response.scroll_to_me(None);
@@ -350,6 +357,7 @@ impl ExtraPage {
         };
 
         egui::ScrollArea::vertical().id_salt(("extra-page", id)).auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width().min(1200.0));
             let shown = shown_files.len();
             let images = crate::ui::edit::extras::images([&extra]);
 
@@ -825,21 +833,33 @@ impl ExtraPage {
         let typed: Option<crate::catalog::model::Lost> = lost.clone().and_then(|l| serde_json::from_value(l).ok());
         let lost_changed = lost_song && typed.as_ref() != extra.lost.as_ref();
         let changed = self.name.trim() != extra.name || self.kind.trim() != extra.kind || self.description.trim() != extra.description || self.source.trim() != extra.source || lost_changed;
+        if changed {
+            shell.form_dirty = true;
+        }
         if lost.is_none() {
             ui.label(RichText::new("The length is minutes and seconds (3:05).").color(P.danger));
         }
-        if widgets::primary_button(ui, "Save", changed && lost.is_some() && !self.sending && !self.name.trim().is_empty()).clicked() {
-            let mut body = serde_json::json!({ "name": self.name.trim(), "kind": self.kind.trim(), "description": self.description.trim(), "source": self.source.trim() });
-            if lost_song {
-                body["lost"] = lost.unwrap_or_default();
+        ui.horizontal(|ui| {
+            if widgets::primary_button(ui, "Save", changed && lost.is_some() && !self.sending && !self.name.trim().is_empty()).clicked() {
+                let mut body = serde_json::json!({ "name": self.name.trim(), "kind": self.kind.trim(), "description": self.description.trim(), "source": self.source.trim() });
+                if lost_song {
+                    body["lost"] = lost.unwrap_or_default();
+                }
+                self.send_with(shell, reqwest::Method::PUT, format!("/api/extras/{id}"), body, "Saved.".into());
             }
-            self.send_with(shell, reqwest::Method::PUT, format!("/api/extras/{id}"), body, "Saved.".into());
-        }
+            if changed && ui.button("Discard").clicked() {
+                self.name = extra.name.clone();
+                self.kind = extra.kind.clone();
+                self.description = extra.description.clone();
+                self.source = extra.source.clone();
+                self.lost = LostForm::of(extra.lost.as_ref());
+            }
+        });
         ui.add_space(10.0);
 
         // Linking it to a track, album, artist (found by typing) or grouping (there are few).
         let mut to_grouping = None;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (part, text) in [(Part::Tracks, "Link to a track…"), (Part::Albums, "Link to an album…"), (Part::Artists, "Link to an artist…")] {
                 if ui.button(text).clicked() {
                     self.linking = Some((part, InlineSearch::new(part)));
@@ -861,10 +881,24 @@ impl ExtraPage {
             let body = serde_json::json!({ "link": { "kind": "grouping", "id": grouping } });
             self.send(shell, format!("/api/extras/{id}/links"), body, "Linked.".into());
         }
+        if self.linking.is_some() {
+            shell.page_takes_back = true;
+            if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.linking = None;
+            }
+        }
         if let Some((part, search)) = self.linking.as_mut() {
             let catalog = shell.catalog.value.clone();
+            let mut cancel_link = false;
+            ui.horizontal(|ui| {
+                if ui.small_button("Cancel").on_hover_text("Esc").clicked() {
+                    cancel_link = true;
+                }
+            });
             let hit = search.show(ui, shell, catalog.as_deref(), egui::Id::unique("extra-link"), "type its name", &[]);
-            if let (Some((Choice::Hit(i), _)), Some(c)) = (hit, catalog.as_deref()) {
+            if cancel_link {
+                self.linking = None;
+            } else if let (Some((Choice::Hit(i), _)), Some(c)) = (hit, catalog.as_deref()) {
                 let (kind, target) = match part {
                     Part::Tracks => ("track", c.get_track(i).map(|t| t.id())),
                     Part::Albums => ("album", c.get_album(i).map(|a| a.id())),
@@ -1027,6 +1061,9 @@ impl ExtraPage {
             Some(Err(err)) => {
                 ui.label(RichText::new(err.as_str()).color(P.danger));
             }
+            Some(Ok(entries)) if entries.is_empty() => {
+                ui.label(RichText::new("No history yet.").color(P.faint));
+            }
             Some(Ok(entries)) => {
                 for e in entries {
                     let by = e.by.as_deref().map(|b| format!(" · {b}")).unwrap_or_default();
@@ -1035,8 +1072,8 @@ impl ExtraPage {
                 }
             }
         });
-        if open.body_returned.is_some() && self.history.is_none() {
-            self.history = Some(Ok(Vec::new()));
+        if open.body_returned.is_some() && !self.history_asked {
+            self.history_asked = true;
             self.history_arrived.start_with(shell, |api| async move { api.send_json::<Vec<LogEntry>>(reqwest::Method::GET, &format!("/api/extras/{id}/history"), None).await.map_err(|e| e.message) });
         }
     }

@@ -111,7 +111,12 @@ impl GroupingsPage {
                     1 => " · 1 member".to_string(),
                     n => format!(" · {n} members"),
                 };
-                let sub = format!("{}{members} · {} tracks · {} releases", capitalized(&g.kind), thousands(g.track_count as usize), thousands(g.album_count as usize));
+                let sub = format!(
+                    "{}{members} · {} · {}",
+                    capitalized(&g.kind),
+                    crate::ui::count(g.track_count as usize, "track"),
+                    crate::ui::count(g.album_count as usize, "release")
+                );
                 painter.text(egui::pos2(left, rect.top() + 29.0), egui::Align2::LEFT_TOP, sub, font(12.5, medium()), P.muted);
                 if response.clicked() {
                     self.selected = n;
