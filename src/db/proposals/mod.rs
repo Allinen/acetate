@@ -4,11 +4,12 @@
 //! user adopting it. A proposal that no longer fits the library is refused and stays open,
 //! to reject.
 //!
-//! Three kinds are stored here, one module each: `artist` (an edit to an artist, or another
-//! artist merged into it), `account` (whose a platform account is) and `lost_song` (what a
-//! lost song lacks). Each has its own proposal shape, its own check against the library and
-//! its own way of being adopted; proposing once per key, listing, adopting many and
-//! settling are written once, below. Track proposals are review flags (`db::review`).
+//! Four kinds are stored here, one module each: `artist` (an edit to an artist, or another
+//! artist merged into it), `album` (sources to add to or remove from an album), `account`
+//! (whose a platform account is) and `lost_song` (what a lost song lacks). Each has its own
+//! proposal shape, its own check against the library and its own way of being adopted;
+//! proposing once per key, listing, adopting many and settling are written once, below.
+//! Track proposals are review flags (`db::review`).
 //!
 //! The JSON a tool sends for each kind is documented in `docs/tools.md`.
 
@@ -176,12 +177,12 @@ pub(crate) struct Open {
     pub was: serde_json::Value,
 }
 
-/// Stores a proposal, unless one with the same key is open on the same artist or lost song
-/// (or, for an account proposal on no artist, among those). `on` is the artist (an `account`
-/// proposal of change `group` is on none) or the lost song it's about. Checked against the
-/// library first. `Ok(Ok(false))`: the same key is open already. `Ok(Err(Known))`: a track or
-/// another lost song has one of a lost song proposal's sources, so it's a duplicate for a
-/// person to merge, not more of this one.
+/// Stores a proposal, unless one with the same key is open on the same artist, album or
+/// lost song (or, for an account proposal on no artist, among those). `on` is the artist
+/// (an `account` proposal of change `group` is on none), album or lost song it's about.
+/// Checked against the library first. `Ok(Ok(false))`: the same key is open already.
+/// `Ok(Err(Known))`: a track or another lost song has one of a lost song proposal's sources,
+/// so it's a duplicate for a person to merge, not more of this one.
 pub async fn propose(conn: &mut PgConnection, may: May, on: Option<Uuid>, proposal: &Proposal) -> anyhow::Result<Result<bool, Known>> {
     let kind = proposal.kind();
     may.check(kind)?;
@@ -251,8 +252,8 @@ pub struct Listed {
     pub also_named: Vec<(String, String)>,
     /// An account proposal's account on its platform's own site, if the platform says where.
     pub account_url: Option<String>,
-    /// For each source of a lost song proposal, in order: where it is on its platform's own
-    /// site, if the platform says.
+    /// For each source of an album or lost song proposal, in order: where it is on its
+    /// platform's own site, if the platform says.
     pub source_urls: Vec<Option<String>>,
     pub created_at: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,

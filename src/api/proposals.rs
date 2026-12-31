@@ -1,7 +1,8 @@
-//! Proposals (see `db::proposals`): a tool proposes a change to an artist, an account or a
-//! lost song; a person adopts or rejects it on the Review page. Every route needs
-//! `edit_metadata`; account and lost song proposals change sources too, so proposing and
-//! adopting those need `edit_sources` as well. The JSON of each kind is in `docs/tools.md`.
+//! Proposals (see `db::proposals`): a tool proposes a change to an artist, an album, an
+//! account or a lost song; a person adopts or rejects it on the Review page. Every route
+//! needs `edit_metadata`; album, account and lost song proposals change sources too, so
+//! proposing and adopting those need `edit_sources` as well. The JSON of each kind is in
+//! `docs/tools.md`.
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -24,8 +25,8 @@ fn may(user: &CurrentUser) -> May {
 #[serde(deny_unknown_fields)]
 pub struct Propose {
     kind: Kind,
-    /// The artist it's on (an `artist` proposal; an `account` one, except `group`, which is
-    /// on none) or the lost song (a `lost_song` one).
+    /// The artist (an `artist` proposal; an `account` one, except `group`, which is on none),
+    /// album (an `album` proposal) or lost song (a `lost_song` one) it's on.
     #[serde(default)]
     on: Option<Uuid>,
     /// The kind's proposal (see `db::proposals`).
@@ -76,10 +77,11 @@ pub struct ListParams {
     limit: Option<i64>,
 }
 
-/// `GET /api/proposals?kind=&resolved=false&artist=&lost_song=&platform=&account=&before=&limit=`:
+/// `GET /api/proposals?kind=&resolved=false&artist=&album=&lost_song=&platform=&account=&before=&limit=`:
 /// newest first, `limit` (200 by default, at most 1000) at a time; `before=<id>` gives the
 /// page after that id. Settled ones (`resolved`) carry their `resolution`: a rejection's
-/// says why. `artist`: proposals on that artist, and lost song proposals on its lost songs.
+/// says why. `artist`: proposals on that artist, album proposals on its albums, and lost
+/// song proposals on its lost songs.
 pub async fn list(State(state): State<AppState>, user: CurrentUser, Query(params): Query<ListParams>) -> Result<Json<Vec<Listed>>, AppError> {
     let limit = params.limit.unwrap_or(200).clamp(1, 1000);
     let account = match (params.platform.as_deref(), params.account.as_deref()) {

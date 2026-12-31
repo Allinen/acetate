@@ -1,4 +1,5 @@
-//! The trash: covers, sources and old audio files that are no longer wanted.
+//! The trash: covers, sources, old audio files, merged extras, and resolved ingest
+//! problems that are no longer wanted.
 //!
 //! Nothing is deleted directly. Things go to the trash first (`trashed_at`), where they're
 //! hidden but can be taken back out. After `TRASH_GRACE_DAYS` an admin can purge them,
@@ -61,16 +62,18 @@ impl Kind {
 pub struct TrashItem {
     pub kind: String,
     pub id: Uuid,
-    /// What it is: a file's name, a source's platform and id, "cover".
+    /// What it is: a file's name, a source's platform and id, an extra's name, a problem's
+    /// uploaded filename, or "cover".
     pub what: String,
-    /// What it belongs to (a track, album or artist) and its title/name.
+    /// What it belongs to (a track, album, artist, grouping, lost song or merged-into extra)
+    /// and its title/name.
     pub owner_id: Option<Uuid>,
-    /// "track", "album" or "artist".
+    /// "track", "album", "artist", "grouping", "lost_song" or "extra".
     pub owner_kind: Option<String>,
     pub owner: Option<String>,
-    /// Files and covers.
+    /// Files, covers and problems.
     pub sha256: Option<String>,
-    /// Files (covers: filled in by the API from the blob store).
+    /// Files and problems (covers: filled in by the API from the blob store).
     pub size_bytes: Option<i64>,
     pub trashed_at: DateTime<Utc>,
     pub trashed_by: Option<String>,
@@ -318,9 +321,9 @@ struct Target {
 /// Purges items from the trash, for good. All or nothing: if any item isn't in the
 /// trash, isn't past the grace period, or `confirm` doesn't match, nothing happens.
 ///
-/// `confirm`: for one item, at least the first 6 characters of its sha256 (for a source,
-/// of its id); for several, how many there are (e.g. "12"). Enough that it can't happen
-/// by accident, without making bulk cleanups tedious.
+/// `confirm`: for one item, at least the first 6 characters of its sha256 (for a source or
+/// extra, of its id); for several, how many there are (e.g. "12"). Enough that it can't
+/// happen by accident, without making bulk cleanups tedious.
 ///
 /// `store` is only used to measure blobs; deleting them is up to the caller, after commit.
 pub async fn purge(
