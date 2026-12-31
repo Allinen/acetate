@@ -81,7 +81,7 @@ abstract class InterFonts @Inject constructor(private val files: FileSystemOpera
 
 android {
     namespace = "io.github.allinen.acetate"
-    compileSdk { version = release(37) { minorApiLevel = 1 } }
+    compileSdk { version = release(37) }
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
