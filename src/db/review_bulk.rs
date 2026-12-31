@@ -18,6 +18,7 @@ use serde::Serialize;
 use sqlx::{Acquire, PgConnection};
 use uuid::Uuid;
 
+use super::proposals::{AdoptOutcome, BatchAdoption, unique_ids};
 use super::revisions::{self, EditRejected, Source};
 use super::track_edits;
 use crate::model::{AlbumData, AlbumMembership, Credit, TrackFacts};
@@ -288,7 +289,8 @@ pub async fn merge_duplicates(conn: &mut PgConnection, flags: Option<&[Uuid]>, r
     Ok(done)
 }
 
-/// The track as it is now: following merge redirects to the track it ended up in.
+/// The track as it is now: following merge redirects (including multi-hop chains) via
+/// `final_track()` to the active track it ended up in.
 async fn current(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<PairTrack>> {
     sqlx::query_as!(
         PairTrack,
@@ -296,7 +298,7 @@ async fn current(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<PairT
         SELECT t.id, t.title, f.duration_ms, f.codec, f.size_bytes
         FROM tracks t
         JOIN files f ON f.id = t.file_id
-        WHERE t.id = COALESCE((SELECT merged_into FROM tracks WHERE id = $1), $1)
+        WHERE t.id = final_track($1) AND t.merged_into IS NULL
         "#,
         id
     )
@@ -312,18 +314,7 @@ pub struct RefusedProposal {
 }
 
 /// What `adopt_proposals` did, by flag.
-#[derive(Debug, Default, Serialize, PartialEq)]
-pub struct Adopted {
-    /// Their edits made and the flags settled.
-    pub adopted: Vec<Uuid>,
-    /// Left open: the track was edited since it was proposed (a person changes it by hand,
-    /// then rejects the proposal).
-    pub stale: Vec<Uuid>,
-    /// Left open: the edit was refused for another reason.
-    pub refused: Vec<RefusedProposal>,
-    /// Not an open proposal the user can see (settled since, or never one).
-    pub missing: Vec<Uuid>,
-}
+pub type Adopted = BatchAdoption<Uuid, RefusedProposal>;
 
 /// Many proposals adopted at once, each as `review::adoption` makes it (a proposed new
 /// version isn't made the shown one). Each is adopted in a savepoint of its own, in the
@@ -339,66 +330,40 @@ pub async fn adopt_proposals(
     describe: impl Fn(anyhow::Error) -> track_edits::Failure,
 ) -> anyhow::Result<Adopted> {
     let mut done = Adopted::default();
-    let mut seen = std::collections::HashSet::new();
-    for &flag in flags {
-        if !seen.insert(flag) {
-            continue;
-        }
+    for flag in unique_ids(flags) {
         let mut savepoint = conn.begin().await?;
-        let edit = match super::review::adoption(&mut savepoint, flag).await {
-            Ok(Some((edit, _))) => edit,
-            Ok(None) => {
-                savepoint.rollback().await?;
-                done.missing.push(flag);
-                continue;
-            }
-            // A credit by name that's several artists now, say: that one is left open.
-            Err(err) => match err.downcast_ref::<EditRejected>() {
-                Some(EditRejected::Stale { .. }) => {
-                    savepoint.rollback().await?;
-                    done.stale.push(flag);
-                    continue;
-                }
-                Some(_) => {
-                    savepoint.rollback().await?;
-                    done.refused.push(RefusedProposal { flag_id: flag, message: err.to_string() });
-                    continue;
-                }
-                None => return Err(err),
-            },
-        };
-        let mut edited = match track_edits::edit(&mut savepoint, &edit, may, &describe).await {
-            Ok(edited) => edited,
-            Err(err) => match err.downcast_ref::<EditRejected>() {
-                Some(EditRejected::Stale { .. }) => {
-                    savepoint.rollback().await?;
-                    done.stale.push(flag);
-                    continue;
-                }
-                Some(_) => {
-                    savepoint.rollback().await?;
-                    done.refused.push(RefusedProposal { flag_id: flag, message: err.to_string() });
-                    continue;
-                }
-                None => return Err(err),
-            },
-        };
-        match edited.tracks.remove(0).error {
-            None => {
-                savepoint.commit().await?;
-                done.adopted.push(flag);
-            }
-            Some(failure) => {
-                savepoint.rollback().await?;
-                if failure.code == "stale" {
-                    done.stale.push(flag);
-                } else {
-                    done.refused.push(RefusedProposal { flag_id: flag, message: failure.message });
-                }
-            }
-        }
+        let outcome = adopt_one_proposal(&mut savepoint, flag, may, &describe).await;
+        done.record(flag, savepoint, outcome).await?;
     }
     Ok(done)
+}
+
+async fn adopt_one_proposal(
+    conn: &mut PgConnection,
+    flag: Uuid,
+    may: track_edits::May,
+    describe: &impl Fn(anyhow::Error) -> track_edits::Failure,
+) -> anyhow::Result<AdoptOutcome<Uuid, RefusedProposal>> {
+    let classify = |err: anyhow::Error| match err.downcast_ref::<EditRejected>() {
+        Some(EditRejected::Stale { .. }) => Ok(AdoptOutcome::Stale),
+        Some(_) => Ok(AdoptOutcome::Refused(RefusedProposal { flag_id: flag, message: err.to_string() })),
+        None => Err(err),
+    };
+    let edit = match super::review::adoption(conn, flag).await {
+        Ok(Some((edit, _))) => edit,
+        Ok(None) => return Ok(AdoptOutcome::Missing),
+        // A credit by name that's several artists now, say: that one is left open.
+        Err(err) => return classify(err),
+    };
+    let mut edited = match track_edits::edit(conn, &edit, may, describe).await {
+        Ok(edited) => edited,
+        Err(err) => return classify(err),
+    };
+    Ok(match edited.tracks.remove(0).error {
+        None => AdoptOutcome::Adopted(flag),
+        Some(failure) if failure.code == "stale" => AdoptOutcome::Stale,
+        Some(failure) => AdoptOutcome::Refused(RefusedProposal { flag_id: flag, message: failure.message }),
+    })
 }
 
 #[cfg(test)]

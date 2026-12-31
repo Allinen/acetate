@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT r.variant_id AS \"variant_id!\"\n        FROM track_revisions r\n        WHERE r.data @> $1\n          AND r.id = (SELECT r2.id FROM track_revisions r2\n                      WHERE r2.variant_id = r.variant_id ORDER BY r2.id DESC LIMIT 1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "variant_id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "track_revisions",
+            "name": "variant_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "2e01bb3b032815d45579f9a1bd7db71444ca93d44d99f32fc3720abea1da00c9"
+}

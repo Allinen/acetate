@@ -83,19 +83,26 @@ pub async fn flag_fix_later(conn: &mut PgConnection, track_id: Uuid, note: &str)
     Ok(())
 }
 
-/// Flags a track whose credits a merge moved from `from` to `into`, so someone can check
+/// Flags tracks whose credits a merge moved from `from` to `into`, so someone can check
 /// the result (e.g. "A feat. B" merged into A: B may need crediting again).
 pub async fn flag_merged_artist(
     conn: &mut PgConnection,
-    track_id: Uuid,
+    track_ids: &[Uuid],
     from: Uuid,
     from_name: &str,
     into: Uuid,
 ) -> sqlx::Result<()> {
+    if track_ids.is_empty() {
+        return Ok(());
+    }
     let related = json!({ "from": from, "from_name": from_name, "into": into, "artists": [from, into] });
     sqlx::query!(
-        "INSERT INTO review_flags (kind, track_id, related) VALUES ('merged_artist', $1, $2)",
-        track_id,
+        r#"
+        INSERT INTO review_flags (kind, track_id, related)
+        SELECT 'merged_artist', u.track_id, $2
+        FROM unnest($1::uuid[]) AS u(track_id)
+        "#,
+        track_ids,
         related
     )
     .execute(conn)
@@ -1120,12 +1127,7 @@ async fn credit_named(
 /// `fields` (what it changes) filled in, for the Review page. Returns whether it was added.
 pub async fn propose(conn: &mut PgConnection, track_id: Uuid, proposal: &Proposal) -> anyhow::Result<bool> {
     let invalid = |msg: String| -> anyhow::Error { EditRejected::Invalid(format!("proposal: {msg}")).into() };
-    if proposal.key.trim().is_empty() || proposal.key.len() > 200 {
-        return Err(invalid("`key` is 1–200 characters".into()));
-    }
-    if proposal.agent.trim().is_empty() {
-        return Err(invalid("`agent` names who proposed it".into()));
-    }
+    super::proposals::check_proposal_header("proposal", &proposal.key, &proposal.agent)?;
     if proposal.patch.is_none()
         && proposal.new_variant.is_none()
         && proposal.status.is_none()

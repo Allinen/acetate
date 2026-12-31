@@ -2482,11 +2482,34 @@ pub async fn ensure_alias(
 /// What a merge changed.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Merged {
+    /// The audit record (`artist_merges.id`).
+    pub merge_id: Uuid,
     /// Variants (of tracks) and albums that got a revision with the credits moved over.
     pub variants: usize,
     pub albums: usize,
     /// Tracks flagged for review (with `flag_for_review`).
     pub flagged: usize,
+}
+
+/// Everything an artist merge did, by id: stored in `artist_merges.moved` as an audit
+/// record matching `track_merges` / `album_merges`.
+#[derive(Debug, Serialize, Deserialize)]
+struct ArtistMergeRecord {
+    name_alias_id: Option<Uuid>,
+    moved_aliases: Vec<MovedArtistAlias>,
+    redirected_artists: Vec<Uuid>,
+    variants: Vec<Uuid>,
+    albums: Vec<Uuid>,
+    flagged_tracks: Vec<Uuid>,
+    sources: super::sources::MovedSources,
+    annotations: Vec<super::annotations::CombinedAnnotation>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct MovedArtistAlias {
+    id: Uuid,
+    listed_before: bool,
+    merged_into: Option<Uuid>,
 }
 
 /// Merges artist `from` into `into`: they're the same artist.
@@ -2561,6 +2584,7 @@ pub async fn merge_artist(
     )
     .fetch_all(&mut *conn)
     .await?;
+    let mut moved_aliases = Vec::with_capacity(from_aliases.len());
     for alias in &from_aliases {
         match into_listed.get(&alias.alias) {
             _ if alias.alias == into_row.name => {
@@ -2571,6 +2595,7 @@ pub async fn merge_artist(
                 )
                 .execute(&mut *conn)
                 .await?;
+                moved_aliases.push(MovedArtistAlias { id: alias.id, listed_before: alias.listed, merged_into: None });
             }
             Some(same) if alias.listed => {
                 sqlx::query!(
@@ -2580,6 +2605,7 @@ pub async fn merge_artist(
                 )
                 .execute(&mut *conn)
                 .await?;
+                moved_aliases.push(MovedArtistAlias { id: alias.id, listed_before: alias.listed, merged_into: Some(*same) });
             }
             _ => {
                 sqlx::query!(
@@ -2589,6 +2615,7 @@ pub async fn merge_artist(
                 )
                 .execute(&mut *conn)
                 .await?;
+                moved_aliases.push(MovedArtistAlias { id: alias.id, listed_before: alias.listed, merged_into: None });
             }
         }
     }
@@ -2637,23 +2664,23 @@ pub async fn merge_artist(
     )
     .execute(&mut *conn)
     .await?;
-    sqlx::query!(
-        "UPDATE artists SET merged_into = $2 WHERE merged_into = $1",
+    let redirected_artists = sqlx::query_scalar!(
+        "UPDATE artists SET merged_into = $2 WHERE merged_into = $1 RETURNING id",
         from,
         into
     )
-    .execute(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?;
 
     // The extras linked to `from` show on `into` now.
     super::extras::touch_linked(conn, None, Some(into)).await?;
 
-    // 4. Every variant/album currently crediting `from`: rewrite its latest data. The
-    //    redirect set above makes `resolve_credits` move the credits to `into`.
+    // 4. Every variant/album currently crediting `from`: batch-load, resolve credits once
+    //    via `CreditResolver`, validate, and bulk-write revisions and current credit rows.
     let pattern = serde_json::json!({ "credits": [{ "artist_id": from }] });
-    let variants = sqlx::query!(
+    let candidate_variants = sqlx::query_scalar!(
         r#"
-        SELECT r.track_id, r.variant_id AS "variant_id!", r.data
+        SELECT DISTINCT r.variant_id AS "variant_id!"
         FROM track_revisions r
         WHERE r.data @> $1
           AND r.id = (SELECT r2.id FROM track_revisions r2
@@ -2663,19 +2690,31 @@ pub async fn merge_artist(
     )
     .fetch_all(&mut *conn)
     .await?;
-    let mut flagged: BTreeSet<Uuid> = BTreeSet::new();
-    for variant in &variants {
-        let data: TrackMetadata = serde_json::from_value(variant.data.clone())?;
-        write_internal(conn, variant.track_id, variant.variant_id, None, &data, Source::Edit, &reason, false)
-            .await?;
-        // One flag per track, even if several of its variants changed.
-        if flag_for_review && flagged.insert(variant.track_id) {
-            super::review::flag_merged_artist(conn, variant.track_id, from, &from_name, into).await?;
-        }
-    }
-    let albums = sqlx::query!(
+    let locked_variants = if candidate_variants.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query!(
+            r#"
+            SELECT v.id AS variant_id,
+                   v.track_id,
+                   (t.primary_variant_id = v.id) AS "is_primary!",
+                   (SELECT r.data FROM track_revisions r
+                    WHERE r.variant_id = v.id ORDER BY r.id DESC LIMIT 1) AS "data!"
+            FROM track_variants v
+            JOIN tracks t ON t.id = v.track_id
+            WHERE v.id = ANY($1)
+            ORDER BY v.id
+            FOR UPDATE OF v
+            "#,
+            &candidate_variants
+        )
+        .fetch_all(&mut *conn)
+        .await?
+    };
+
+    let candidate_albums = sqlx::query_scalar!(
         r#"
-        SELECT r.album_id, r.data
+        SELECT DISTINCT r.album_id
         FROM album_revisions r
         WHERE r.data @> $1
           AND r.id = (SELECT r2.id FROM album_revisions r2
@@ -2685,28 +2724,275 @@ pub async fn merge_artist(
     )
     .fetch_all(&mut *conn)
     .await?;
-    for album in &albums {
-        let data: AlbumData = serde_json::from_value(album.data.clone())?;
-        write_album(conn, album.album_id, None, &data, Source::Edit, &reason).await?;
+    let locked_albums = if candidate_albums.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query!(
+            r#"
+            SELECT a.id AS album_id,
+                   (SELECT r.data FROM album_revisions r
+                    WHERE r.album_id = a.id ORDER BY r.id DESC LIMIT 1) AS "data!"
+            FROM albums a
+            WHERE a.id = ANY($1)
+            ORDER BY a.id
+            FOR UPDATE OF a
+            "#,
+            &candidate_albums
+        )
+        .fetch_all(&mut *conn)
+        .await?
+    };
+
+    let mut parsed_variants: Vec<(Uuid, Uuid, bool, TrackMetadata)> = Vec::with_capacity(locked_variants.len());
+    for row in locked_variants {
+        let data: TrackMetadata = serde_json::from_value(row.data)?;
+        parsed_variants.push((row.track_id, row.variant_id, row.is_primary, data));
+    }
+    let mut parsed_albums: Vec<(Uuid, AlbumData)> = Vec::with_capacity(locked_albums.len());
+    for row in locked_albums {
+        let data: AlbumData = serde_json::from_value(row.data)?;
+        parsed_albums.push((row.album_id, data));
+    }
+
+    let resolver = CreditResolver::load(
+        conn,
+        parsed_variants
+            .iter()
+            .flat_map(|(_, _, _, m)| m.credits.iter())
+            .chain(parsed_albums.iter().flat_map(|(_, a)| a.credits.iter())),
+    )
+    .await?;
+
+    let mut changed_variants: Vec<(Uuid, Uuid, bool, Vec<Credit>, TrackMetadata)> = Vec::new();
+    let mut changed_albums: Vec<(Uuid, AlbumData)> = Vec::new();
+    let mut all_resolved_credits: Vec<Credit> = Vec::new();
+    let mut flagged: BTreeSet<Uuid> = BTreeSet::new();
+
+    for (track_id, variant_id, is_primary, old_meta) in parsed_variants {
+        let resolved = TrackMetadata {
+            credits: resolver.resolve(&old_meta.credits),
+            ..old_meta.clone()
+        };
+        resolved.validate().map_err(invalid)?;
+        if resolved != old_meta {
+            all_resolved_credits.extend(resolved.credits.iter().cloned());
+            if flag_for_review {
+                flagged.insert(track_id);
+            }
+            changed_variants.push((track_id, variant_id, is_primary, old_meta.credits, resolved));
+        }
+    }
+    for (album_id, old_album) in parsed_albums {
+        let resolved = AlbumData {
+            credits: resolver.resolve(&old_album.credits),
+            ..old_album.clone()
+        };
+        resolved.validate().map_err(invalid)?;
+        if resolved != old_album {
+            all_resolved_credits.extend(resolved.credits.iter().cloned());
+            changed_albums.push((album_id, resolved));
+        }
+    }
+
+    if !all_resolved_credits.is_empty() {
+        check_credits(conn, &all_resolved_credits).await?;
+    }
+    if !changed_albums.is_empty() {
+        let mut kinds: Vec<&str> = changed_albums.iter().map(|(_, a)| a.kind.as_str()).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        for kind in kinds {
+            check_album_kind(conn, kind).await?;
+        }
+    }
+
+    if !changed_variants.is_empty() {
+        let mut rev_track_ids = Vec::with_capacity(changed_variants.len());
+        let mut rev_variant_ids = Vec::with_capacity(changed_variants.len());
+        let mut rev_datas = Vec::with_capacity(changed_variants.len());
+        let mut primary_track_ids = Vec::new();
+        let mut credit_track_ids = Vec::new();
+        let mut credit_artist_ids = Vec::new();
+        let mut credit_roles = Vec::new();
+        let mut credit_alias_ids: Vec<Option<Uuid>> = Vec::new();
+        let mut credit_positions = Vec::new();
+        let mut primary_diffs: HashMap<Uuid, (Vec<Credit>, Vec<Credit>)> = HashMap::new();
+
+        for (track_id, variant_id, is_primary, before_credits, resolved) in &changed_variants {
+            rev_track_ids.push(*track_id);
+            rev_variant_ids.push(*variant_id);
+            rev_datas.push(serde_json::to_value(resolved)?);
+            if *is_primary {
+                primary_track_ids.push(*track_id);
+                for (position, credit) in resolved.credits.iter().enumerate() {
+                    credit_track_ids.push(*track_id);
+                    credit_artist_ids.push(credit.artist_id);
+                    credit_roles.push(credit.role.clone());
+                    credit_alias_ids.push(credit.alias_id);
+                    credit_positions.push(position as i16);
+                }
+                primary_diffs.insert(*track_id, (before_credits.clone(), resolved.credits.clone()));
+            }
+        }
+
+        sqlx::query!(
+            r#"
+            INSERT INTO track_revisions (track_id, variant_id, kind, source, reason, is_canon, data)
+            SELECT u.track_id, u.variant_id, 'internal', 'edit', $4, false, u.data
+            FROM unnest($1::uuid[], $2::uuid[], $3::jsonb[]) AS u(track_id, variant_id, data)
+            "#,
+            &rev_track_ids,
+            &rev_variant_ids,
+            &rev_datas,
+            reason
+        )
+        .execute(&mut *conn)
+        .await?;
+
+        if !primary_track_ids.is_empty() {
+            sqlx::query!("DELETE FROM track_credits WHERE track_id = ANY($1)", &primary_track_ids)
+                .execute(&mut *conn)
+                .await?;
+            if !credit_track_ids.is_empty() {
+                sqlx::query!(
+                    r#"
+                    INSERT INTO track_credits (track_id, artist_id, role, alias_id, position)
+                    SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::uuid[], $5::smallint[])
+                    "#,
+                    &credit_track_ids,
+                    &credit_artist_ids,
+                    &credit_roles,
+                    &credit_alias_ids as &[Option<Uuid>],
+                    &credit_positions
+                )
+                .execute(&mut *conn)
+                .await?;
+            }
+            sqlx::query!(
+                "UPDATE tracks SET artist_display = artist_display_of(id), updated_at = now() WHERE id = ANY($1)",
+                &primary_track_ids
+            )
+            .execute(&mut *conn)
+            .await?;
+
+            // Only query/settle open `ambiguous_artist` flags for tracks that actually have one.
+            let tracks_with_ambiguous = sqlx::query_scalar!(
+                "SELECT DISTINCT track_id FROM review_flags
+                 WHERE track_id = ANY($1) AND kind = 'ambiguous_artist' AND resolved_at IS NULL",
+                &primary_track_ids
+            )
+            .fetch_all(&mut *conn)
+            .await?;
+            for track_id in tracks_with_ambiguous {
+                if let Some((before, after)) = primary_diffs.get(&track_id) {
+                    super::review::settle_ambiguous_by_edit(conn, track_id, before, after).await?;
+                }
+            }
+        }
+
+        if flag_for_review && !flagged.is_empty() {
+            let flagged_vec: Vec<Uuid> = flagged.iter().copied().collect();
+            super::review::flag_merged_artist(conn, &flagged_vec, from, &from_name, into).await?;
+        }
+    }
+
+    if !changed_albums.is_empty() {
+        let mut alb_ids = Vec::with_capacity(changed_albums.len());
+        let mut alb_datas = Vec::with_capacity(changed_albums.len());
+        let mut credit_album_ids = Vec::new();
+        let mut credit_artist_ids = Vec::new();
+        let mut credit_roles = Vec::new();
+        let mut credit_alias_ids: Vec<Option<Uuid>> = Vec::new();
+        let mut credit_positions = Vec::new();
+
+        for (album_id, resolved) in &changed_albums {
+            alb_ids.push(*album_id);
+            alb_datas.push(serde_json::to_value(resolved)?);
+            for (position, credit) in resolved.credits.iter().enumerate() {
+                credit_album_ids.push(*album_id);
+                credit_artist_ids.push(credit.artist_id);
+                credit_roles.push(credit.role.clone());
+                credit_alias_ids.push(credit.alias_id);
+                credit_positions.push(position as i16);
+            }
+        }
+
+        sqlx::query!("DELETE FROM album_credits WHERE album_id = ANY($1)", &alb_ids)
+            .execute(&mut *conn)
+            .await?;
+        if !credit_album_ids.is_empty() {
+            sqlx::query!(
+                r#"
+                INSERT INTO album_credits (album_id, artist_id, role, alias_id, position)
+                SELECT * FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::uuid[], $5::smallint[])
+                "#,
+                &credit_album_ids,
+                &credit_artist_ids,
+                &credit_roles,
+                &credit_alias_ids as &[Option<Uuid>],
+                &credit_positions
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
+        sqlx::query!(
+            r#"
+            INSERT INTO album_revisions (album_id, source, reason, data)
+            SELECT u.album_id, 'edit', $3, u.data
+            FROM unnest($1::uuid[], $2::jsonb[]) AS u(album_id, data)
+            "#,
+            &alb_ids,
+            &alb_datas,
+            reason
+        )
+        .execute(&mut *conn)
+        .await?;
     }
 
     // 5. Sources. One with the same platform id as one of `into`'s joins it.
-    super::sources::move_all(conn, SourceOwner::Artist(from), SourceOwner::Artist(into)).await?;
+    let sources = super::sources::move_all(conn, SourceOwner::Artist(from), SourceOwner::Artist(into)).await?;
     // Tools' open proposals on `from` are about `into` now.
     super::proposals::follow_artist_merge(conn, from, into).await?;
     // 6. Users' plays, stars and ratings of the artist: combined into `into`'s.
-    super::annotations::combine_into(
+    let annotations = super::annotations::combine_into(
         conn,
         super::annotations::Item::Artist(from),
         super::annotations::Item::Artist(into),
     )
     .await?;
 
+    let variant_ids: Vec<Uuid> = changed_variants.iter().map(|(_, v, _, _, _)| *v).collect();
+    let album_ids: Vec<Uuid> = changed_albums.iter().map(|(a, _)| *a).collect();
+    let flagged_ids: Vec<Uuid> = flagged.into_iter().collect();
+
+    // 7. Audit record, matching `track_merges` and `album_merges`.
+    let record = ArtistMergeRecord {
+        name_alias_id: name_alias,
+        moved_aliases,
+        redirected_artists,
+        variants: variant_ids.clone(),
+        albums: album_ids.clone(),
+        flagged_tracks: flagged_ids.clone(),
+        sources,
+        annotations,
+    };
+    let merge_id = sqlx::query_scalar!(
+        r#"
+        INSERT INTO artist_merges (into_artist_id, from_artist_id, keep_name, reason, moved)
+        VALUES ($1, $2, $3, $4, $5)
+        RETURNING id
+        "#,
+        into,
+        from,
+        keep_name,
+        reason,
+        serde_json::to_value(&record)?
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+
     system.end(conn).await?;
 
-    let variant_ids: Vec<Uuid> = variants.iter().map(|v| v.variant_id).collect();
-    let album_ids: Vec<Uuid> = albums.iter().map(|a| a.album_id).collect();
-    let flagged_ids: Vec<Uuid> = flagged.into_iter().collect();
     let visible = sqlx::query!(
         r#"
         SELECT (SELECT count(*) FROM track_variants WHERE id = ANY($1)) AS "variants!",
@@ -2721,6 +3007,7 @@ pub async fn merge_artist(
     .await?;
     let flagged = if flag_for_review { visible.flagged as usize } else { 0 };
     Ok(Merged {
+        merge_id,
         variants: visible.variants as usize,
         albums: visible.albums as usize,
         flagged,
@@ -2891,21 +3178,41 @@ pub async fn restore_album_revision(
 /// that album already, that membership (and its disc/track number) wins over the merged
 /// album's.
 async fn resolve_albums(conn: &mut PgConnection, albums: &[AlbumMembership]) -> sqlx::Result<Vec<AlbumMembership>> {
+    if albums.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<Uuid> = albums.iter().map(|a| a.album_id).collect();
+    // Follow merge chains in a single recursive CTE (depth < 15 = at most 16 hops).
+    let targets: HashMap<Uuid, Uuid> = sqlx::query!(
+        r#"
+        WITH RECURSIVE chain(start_id, cur_id, next_id, depth) AS (
+            SELECT a.id, a.id, a.merged_into, 0
+            FROM albums a
+            WHERE a.id = ANY($1)
+            UNION ALL
+            SELECT c.start_id, a.id, a.merged_into, c.depth + 1
+            FROM chain c
+            JOIN albums a ON a.id = c.next_id
+            WHERE c.depth < 15
+        )
+        SELECT DISTINCT ON (start_id)
+            start_id AS "start_id!",
+            COALESCE(next_id, cur_id) AS "target_id!"
+        FROM chain
+        ORDER BY start_id, depth DESC
+        "#,
+        &ids
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| (r.start_id, r.target_id))
+    .collect();
+
     let mut kept: Vec<AlbumMembership> = Vec::with_capacity(albums.len());
     let mut redirected: Vec<AlbumMembership> = Vec::new();
     for album in albums {
-        let mut target = album.album_id;
-        // Merges can chain; the loop limit is just a safety net.
-        for _ in 0..16 {
-            let into = sqlx::query_scalar!("SELECT merged_into FROM albums WHERE id = $1", target)
-                .fetch_optional(&mut *conn)
-                .await?
-                .flatten();
-            match into {
-                Some(into) => target = into,
-                None => break, // not merged (or unknown: reported by check_facts)
-            }
-        }
+        let target = targets.get(&album.album_id).copied().unwrap_or(album.album_id);
         if target == album.album_id {
             kept.push(album.clone());
         } else {
@@ -2920,65 +3227,153 @@ async fn resolve_albums(conn: &mut PgConnection, albums: &[AlbumMembership]) -> 
     Ok(kept)
 }
 
+/// Preloaded artist/alias merge redirect maps for resolving one or many credit lists in
+/// at most two set-based queries.
+struct CreditResolver {
+    artists: HashMap<Uuid, (Uuid, Option<Uuid>)>,
+    aliases: HashMap<Uuid, (Uuid, Option<Uuid>, bool)>,
+}
+
+impl CreditResolver {
+    async fn load<'a>(
+        conn: &mut PgConnection,
+        credits: impl IntoIterator<Item = &'a Credit>,
+    ) -> sqlx::Result<Self> {
+        let mut artist_ids: Vec<Uuid> = Vec::new();
+        let mut input_aliases: Vec<Uuid> = Vec::new();
+        for credit in credits {
+            artist_ids.push(credit.artist_id);
+            if let Some(alias_id) = credit.alias_id {
+                input_aliases.push(alias_id);
+            }
+        }
+        if artist_ids.is_empty() {
+            return Ok(Self { artists: HashMap::new(), aliases: HashMap::new() });
+        }
+        artist_ids.sort_unstable();
+        artist_ids.dedup();
+
+        // Follow artist merge chains (at most 16 hops) and keep the first `merged_alias_id`
+        // encountered along each chain.
+        let artists: HashMap<Uuid, (Uuid, Option<Uuid>)> = sqlx::query!(
+            r#"
+            WITH RECURSIVE chain(start_id, cur_id, next_id, first_alias_id, depth) AS (
+                SELECT a.id, a.id, a.merged_into,
+                       CASE WHEN a.merged_into IS NOT NULL THEN a.merged_alias_id ELSE NULL END,
+                       0
+                FROM artists a
+                WHERE a.id = ANY($1)
+                UNION ALL
+                SELECT c.start_id, a.id, a.merged_into,
+                       COALESCE(c.first_alias_id, CASE WHEN a.merged_into IS NOT NULL THEN a.merged_alias_id ELSE NULL END),
+                       c.depth + 1
+                FROM chain c
+                JOIN artists a ON a.id = c.next_id
+                WHERE c.depth < 15
+            )
+            SELECT DISTINCT ON (start_id)
+                start_id AS "start_id!",
+                COALESCE(next_id, cur_id) AS "target_id!",
+                first_alias_id
+            FROM chain
+            ORDER BY start_id, depth DESC
+            "#,
+            &artist_ids
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|r| (r.start_id, (r.target_id, r.first_alias_id)))
+        .collect();
+
+        for (_, alias_id) in artists.values() {
+            if let Some(id) = alias_id {
+                input_aliases.push(*id);
+            }
+        }
+        input_aliases.sort_unstable();
+        input_aliases.dedup();
+
+        // Follow alias merge chains and check whether an unlisted alias matches its artist's
+        // own name (a merge brought it over hidden: credit under the artist's name itself).
+        let aliases = if input_aliases.is_empty() {
+            HashMap::new()
+        } else {
+            sqlx::query!(
+                r#"
+                WITH RECURSIVE alias_chain(start_id, cur_id, next_id, depth) AS (
+                    SELECT al.id, al.id, al.merged_into, 0
+                    FROM artist_aliases al
+                    WHERE al.id = ANY($1)
+                    UNION ALL
+                    SELECT c.start_id, al.id, al.merged_into, c.depth + 1
+                    FROM alias_chain c
+                    JOIN artist_aliases al ON al.id = c.next_id
+                    WHERE c.depth < 15
+                ),
+                resolved_alias AS (
+                    SELECT DISTINCT ON (start_id)
+                        start_id,
+                        COALESCE(next_id, cur_id) AS target_id
+                    FROM alias_chain
+                    ORDER BY start_id, depth DESC
+                )
+                SELECT r.start_id AS "start_id!",
+                       r.target_id AS "target_id!",
+                       al.artist_id AS "artist_id?",
+                       COALESCE(NOT al.listed AND al.alias = a.name, false) AS "is_own_name!"
+                FROM resolved_alias r
+                LEFT JOIN artist_aliases al ON al.id = r.target_id
+                LEFT JOIN artists a ON a.id = al.artist_id
+                "#,
+                &input_aliases
+            )
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(|r| (r.start_id, (r.target_id, r.artist_id, r.is_own_name)))
+            .collect()
+        };
+
+        Ok(Self { artists, aliases })
+    }
+
+    fn resolve(&self, credits: &[Credit]) -> Vec<Credit> {
+        let mut resolved: Vec<Credit> = Vec::with_capacity(credits.len());
+        for credit in credits {
+            let mut credit = credit.clone();
+            if let Some(&(target_artist, merged_alias)) = self.artists.get(&credit.artist_id) {
+                credit.artist_id = target_artist;
+                if credit.alias_id.is_none() {
+                    credit.alias_id = merged_alias;
+                }
+            }
+            if let Some(alias_id) = credit.alias_id
+                && let Some(&(target_alias, alias_artist, is_own_name)) = self.aliases.get(&alias_id)
+            {
+                credit.alias_id = if alias_artist == Some(credit.artist_id) && is_own_name {
+                    None
+                } else {
+                    Some(target_alias)
+                };
+            }
+            if !resolved.iter().any(|c| c.artist_id == credit.artist_id && c.role == credit.role) {
+                resolved.push(credit);
+            }
+        }
+        resolved
+    }
+}
+
 /// Credits with merged artists and aliases replaced by what they were merged into. A
 /// credit of a merged artist under its own name gets the alias that name became (if it
 /// was kept). Duplicates this creates (the same artist and role twice) are dropped.
 async fn resolve_credits(conn: &mut PgConnection, credits: &[Credit]) -> anyhow::Result<Vec<Credit>> {
-    let mut resolved: Vec<Credit> = Vec::with_capacity(credits.len());
-    for credit in credits {
-        let mut credit = credit.clone();
-        // Merges can chain (A into B, B into C); the loop limit is just a safety net.
-        for _ in 0..16 {
-            let Some(row) = sqlx::query!(
-                "SELECT merged_into, merged_alias_id FROM artists WHERE id = $1",
-                credit.artist_id
-            )
-            .fetch_optional(&mut *conn)
-            .await?
-            else {
-                break; // unknown artist: reported by check_credits
-            };
-            let Some(into) = row.merged_into else { break };
-            credit.artist_id = into;
-            if credit.alias_id.is_none() {
-                credit.alias_id = row.merged_alias_id;
-            }
-        }
-        if let Some(alias_id) = credit.alias_id {
-            let merged = sqlx::query_scalar!(
-                "SELECT merged_into FROM artist_aliases WHERE id = $1",
-                alias_id
-            )
-            .fetch_optional(&mut *conn)
-            .await?
-            .flatten();
-            if let Some(into) = merged {
-                credit.alias_id = Some(into);
-            }
-        }
-        // An alias spelled like the credited artist's own name (a merge brought it over,
-        // hidden): credited under the name itself.
-        if let Some(alias_id) = credit.alias_id {
-            let own_name = sqlx::query_scalar!(
-                r#"
-                SELECT al.alias = a.name AS "same!"
-                FROM artist_aliases al JOIN artists a ON a.id = al.artist_id
-                WHERE al.id = $1 AND al.artist_id = $2 AND NOT al.listed
-                "#,
-                alias_id,
-                credit.artist_id
-            )
-            .fetch_optional(&mut *conn)
-            .await?;
-            if own_name == Some(true) {
-                credit.alias_id = None;
-            }
-        }
-        if !resolved.iter().any(|c| c.artist_id == credit.artist_id && c.role == credit.role) {
-            resolved.push(credit);
-        }
+    if credits.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(resolved)
+    let resolver = CreditResolver::load(conn, credits.iter()).await?;
+    Ok(resolver.resolve(credits))
 }
 
 async fn check_credits(conn: &mut PgConnection, credits: &[Credit]) -> anyhow::Result<()> {

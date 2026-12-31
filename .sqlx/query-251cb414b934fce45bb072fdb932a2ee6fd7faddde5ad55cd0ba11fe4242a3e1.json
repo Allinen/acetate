@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT COALESCE(merged_into, id) AS \"id!\" FROM tracks WHERE id = $1",
+  "query": "SELECT COALESCE(final_track($1), $1) AS \"id!\"",
   "describe": {
     "columns": [
       {
@@ -19,5 +19,5 @@
       null
     ]
   },
-  "hash": "9b1c0607a71328bc407cb0815f1357d5e388293e8ceb68a2232a84ada3e95428"
+  "hash": "251cb414b934fce45bb072fdb932a2ee6fd7faddde5ad55cd0ba11fe4242a3e1"
 }

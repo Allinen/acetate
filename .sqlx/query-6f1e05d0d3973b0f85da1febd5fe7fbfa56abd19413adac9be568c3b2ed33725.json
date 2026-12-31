@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT DISTINCT r.album_id\n        FROM album_revisions r\n        WHERE r.data @> $1\n          AND r.id = (SELECT r2.id FROM album_revisions r2\n                      WHERE r2.album_id = r.album_id ORDER BY r2.id DESC LIMIT 1)\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "album_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "album_revisions",
+            "name": "album_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6f1e05d0d3973b0f85da1febd5fe7fbfa56abd19413adac9be568c3b2ed33725"
+}

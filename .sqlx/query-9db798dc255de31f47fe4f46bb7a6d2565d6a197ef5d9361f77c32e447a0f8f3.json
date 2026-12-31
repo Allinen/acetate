@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE proposals\n         SET resolved_at = now(), resolved_by = current_app_user(),\n             resolution = 'the artist was merged'\n         WHERE kind = 'artist' AND resolved_at IS NULL\n           AND proposal #>> '{patch,merge_from}' = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9db798dc255de31f47fe4f46bb7a6d2565d6a197ef5d9361f77c32e447a0f8f3"
+}
