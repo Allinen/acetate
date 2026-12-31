@@ -233,7 +233,7 @@ pub fn active_beat(heard_ms: i64) -> Option<(usize, f32)> {
     let in_cycle = heard_ms % CYCLE_MS;
     let beat = (in_cycle / BEAT_MS) as usize;
     let in_beat = in_cycle % BEAT_MS;
-    (beat < 4 && in_beat < 240).then(|| (beat, 1.0 - in_beat as f32 / 240.0))
+    (beat < 4 && in_beat < 240).then_some((beat, 1.0 - in_beat as f32 / 240.0))
 }
 
 #[cfg(test)]
