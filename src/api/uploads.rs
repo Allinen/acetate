@@ -40,6 +40,9 @@ pub const UPLOAD_PART_TYPE: &str = "application/vnd.acetate.upload";
 
 /// Dropped after this long without a chunk.
 const IDLE: Duration = Duration::from_secs(3600);
+/// How often idle uploads are swept in the background (so abandoned temp files don't
+/// sit on disk waiting for the next `POST /api/uploads`).
+const SWEEP_EVERY: Duration = Duration::from_secs(10 * 60);
 /// Open at once per account.
 const MAX_OPEN: usize = 16;
 
@@ -57,11 +60,54 @@ struct Staged {
 
 impl Uploads {
     /// Drops uploads left alone too long (their temp files go with them). Ones busy with
-    /// a chunk right now are left.
-    fn sweep(&self) {
-        self.open.lock().unwrap().retain(|_, staged| match staged.try_lock() {
-            Ok(staged) => staged.touched.elapsed() < IDLE,
+    /// a chunk right now are left. Returns how many were dropped.
+    pub fn sweep(&self) -> usize {
+        self.sweep_older_than(IDLE)
+    }
+
+    fn sweep_older_than(&self, max_idle: Duration) -> usize {
+        let mut open = self.open.lock().unwrap();
+        let before = open.len();
+        open.retain(|_, staged| match staged.try_lock() {
+            Ok(staged) => staged.touched.elapsed() < max_idle,
             Err(_) => true,
+        });
+        before - open.len()
+    }
+
+    /// Spawns a background task that periodically sweeps idle uploads until `shutdown`
+    /// fires.
+    pub fn spawn_sweeper(self: &Arc<Self>, shutdown: tokio::sync::watch::Receiver<bool>) {
+        self.spawn_sweeper_every(SWEEP_EVERY, IDLE, shutdown);
+    }
+
+    fn spawn_sweeper_every(
+        self: &Arc<Self>,
+        every: Duration,
+        max_idle: Duration,
+        mut shutdown: tokio::sync::watch::Receiver<bool>,
+    ) {
+        let uploads = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(every);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Skip the immediate startup tick: nothing is open yet.
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = ticker.tick() => {
+                        let dropped = uploads.sweep_older_than(max_idle);
+                        if dropped > 0 {
+                            tracing::info!("swept {dropped} idle chunked upload(s)");
+                        }
+                    }
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            break;
+                        }
+                    }
+                }
+            }
         });
     }
 
@@ -297,6 +343,41 @@ pub(crate) mod tests {
         // Used up.
         let (status, _) = send(&app, "GET", &format!("/api/uploads/{id}"), &alice, Body::empty(), None).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn periodic_sweeper_drops_idle_uploads_and_their_temp_files() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = BlobStore::open(dir.path())?;
+        let uploads = std::sync::Arc::new(super::Uploads::default());
+        let id = uuid::Uuid::now_v7();
+        let writer = store.writer().await?;
+        let staged = super::Staged {
+            owner: None,
+            writer: Some(writer),
+            touched: std::time::Instant::now() - std::time::Duration::from_secs(10),
+        };
+        uploads.open.lock().unwrap().insert(id, std::sync::Arc::new(tokio::sync::Mutex::new(staged)));
+        assert_eq!(std::fs::read_dir(dir.path().join("tmp"))?.count(), 1);
+
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        uploads.spawn_sweeper_every(
+            std::time::Duration::from_millis(15),
+            std::time::Duration::from_secs(1),
+            rx,
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if uploads.open.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let _ = tx.send(true);
+        assert_eq!(std::fs::read_dir(dir.path().join("tmp"))?.count(), 0, "temp file removed");
         Ok(())
     }
 }

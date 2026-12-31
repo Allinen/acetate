@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -26,8 +26,6 @@ use tokio::sync::Semaphore;
 
 /// Longer than this and something is wrong (an hour-long mix takes about half a minute).
 const TIME_LIMIT: Duration = Duration::from_secs(15 * 60);
-/// The cache is checked against its limit after this many new copies.
-const PRUNE_EVERY: u32 = 10;
 /// A copy used again is marked as used (for pruning) if it wasn't for this long.
 const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
 
@@ -38,31 +36,211 @@ pub enum TranscodeError {
     Failed(anyhow::Error),
 }
 
+#[derive(Clone, Copy)]
+struct CacheEntry {
+    size: u64,
+    used_at: SystemTime,
+}
+
+#[derive(Default)]
+struct CacheIndexState {
+    initialized: bool,
+    total_bytes: u64,
+    entries: HashMap<PathBuf, CacheEntry>,
+}
+
+struct CacheIndex {
+    root: PathBuf,
+    limit_bytes: u64,
+    state: Mutex<CacheIndexState>,
+    pruning: AtomicBool,
+    scans: AtomicUsize,
+}
+
+impl CacheIndex {
+    fn new(root: PathBuf, limit_bytes: u64) -> Self {
+        CacheIndex {
+            root,
+            limit_bytes,
+            state: Mutex::new(CacheIndexState::default()),
+            pruning: AtomicBool::new(false),
+            scans: AtomicUsize::new(0),
+        }
+    }
+
+    fn record_hit(&self, path: &Path, size: u64) {
+        if self.limit_bytes == 0 {
+            return;
+        }
+        let now = SystemTime::now();
+        let mut state = self.state.lock().unwrap();
+        let state = &mut *state;
+        if let Some(entry) = state.entries.get_mut(path) {
+            entry.used_at = now;
+            if entry.size != size {
+                state.total_bytes = state.total_bytes.saturating_sub(entry.size).saturating_add(size);
+                entry.size = size;
+            }
+        } else {
+            state.entries.insert(path.to_path_buf(), CacheEntry { size, used_at: now });
+            state.total_bytes = state.total_bytes.saturating_add(size);
+        }
+    }
+
+    fn record_created(self: &Arc<Self>, path: PathBuf, size: u64) {
+        if self.limit_bytes == 0 {
+            return;
+        }
+        let needs_prune = {
+            let mut state = self.state.lock().unwrap();
+            let now = SystemTime::now();
+            if let Some(old) = state.entries.insert(path, CacheEntry { size, used_at: now }) {
+                state.total_bytes = state.total_bytes.saturating_sub(old.size);
+            }
+            state.total_bytes = state.total_bytes.saturating_add(size);
+            !state.initialized || state.total_bytes > self.limit_bytes
+        };
+        if needs_prune && !self.pruning.swap(true, Ordering::AcqRel) {
+            let this = Arc::clone(self);
+            tokio::spawn(async move {
+                this.prune_locked().await;
+            });
+        }
+    }
+
+    #[cfg(test)]
+    async fn prune(&self) {
+        if self.limit_bytes == 0 || self.pruning.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.prune_locked().await;
+    }
+
+    async fn prune_locked(&self) {
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _reset = Reset(&self.pruning);
+
+        let needs_scan = !self.state.lock().unwrap().initialized;
+        if needs_scan {
+            self.scans.fetch_add(1, Ordering::Relaxed);
+            let scanned = scan_transcodes(&self.root).await;
+            let mut state = self.state.lock().unwrap();
+            for (path, entry) in scanned {
+                state.entries.entry(path).or_insert(entry);
+            }
+            state.total_bytes = state.entries.values().map(|e| e.size).sum();
+            state.initialized = true;
+        }
+
+        let target = (self.limit_bytes as u128 * 9 / 10) as u64;
+        let victims: Vec<PathBuf> = {
+            let state = self.state.lock().unwrap();
+            if state.total_bytes <= self.limit_bytes {
+                return;
+            }
+            let mut ordered: Vec<(SystemTime, PathBuf, u64)> = state
+                .entries
+                .iter()
+                .map(|(p, e)| (e.used_at, p.clone(), e.size))
+                .collect();
+            ordered.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let mut projected = state.total_bytes;
+            let mut chosen = Vec::new();
+            for (_, path, size) in ordered {
+                if projected <= target {
+                    break;
+                }
+                projected = projected.saturating_sub(size);
+                chosen.push(path);
+            }
+            chosen
+        };
+
+        let mut removed_paths = Vec::new();
+        for path in victims {
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => removed_paths.push(path),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => removed_paths.push(path),
+                Err(_) => {}
+            }
+        }
+
+        let (removed, left) = {
+            let mut state = self.state.lock().unwrap();
+            let mut removed = 0usize;
+            for path in removed_paths {
+                if let Some(entry) = state.entries.remove(&path) {
+                    state.total_bytes = state.total_bytes.saturating_sub(entry.size);
+                    removed += 1;
+                }
+            }
+            (removed, state.total_bytes)
+        };
+        if removed > 0 {
+            tracing::info!("pruned {removed} transcoded copies; {} MB left", left / 1_000_000);
+        }
+    }
+}
+
+/// One-time async scan of existing cached copies (`transcodes/opus-<kbps>/<shard>/<sha>.opus`),
+/// skipping in-progress `.part` files.
+async fn scan_transcodes(dir: &Path) -> Vec<(PathBuf, CacheEntry)> {
+    let mut files = Vec::new();
+    let Ok(mut sets) = tokio::fs::read_dir(dir).await else { return files };
+    while let Ok(Some(set)) = sets.next_entry().await {
+        let Ok(mut shards) = tokio::fs::read_dir(set.path()).await else { continue };
+        while let Ok(Some(shard)) = shards.next_entry().await {
+            let Ok(mut entries) = tokio::fs::read_dir(shard.path()).await else { continue };
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                // A copy being made (`.part`) isn't counted or touched.
+                if path.extension().is_none_or(|e| e != "opus") {
+                    continue;
+                }
+                if let Ok(meta) = entry.metadata().await {
+                    files.push((
+                        path,
+                        CacheEntry {
+                            size: meta.len(),
+                            used_at: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    files
+}
+
 pub struct TranscodeCache {
     /// `transcodes/`: a folder for each bitrate in it.
     root: PathBuf,
     /// The qualities allowed, the first being the default.
     allowed: Vec<u32>,
-    /// The most the folder may hold, in bytes; 0: no limit.
-    limit_bytes: u64,
     /// Encoding is CPU work: this many at once (the rest wait).
     working: Semaphore,
     /// Files being made now, so two requests for the same one make it once.
     making: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    made_since_prune: AtomicU32,
+    /// In-memory LRU index so `prune()` avoids repeated synchronous full-directory walks.
+    index: Arc<CacheIndex>,
 }
 
 impl TranscodeCache {
     pub fn new(cache_dir: PathBuf, allowed: Vec<u32>, limit_bytes: u64) -> TranscodeCache {
         assert!(!allowed.is_empty(), "at least one quality");
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let root = cache_dir.join("transcodes");
         TranscodeCache {
-            root: cache_dir.join("transcodes"),
+            index: Arc::new(CacheIndex::new(root.clone(), limit_bytes)),
+            root,
             allowed,
-            limit_bytes,
             working: Semaphore::new(cores.div_ceil(2)),
             making: Mutex::new(HashMap::new()),
-            made_since_prune: AtomicU32::new(0),
         }
     }
 
@@ -93,11 +271,20 @@ impl TranscodeCache {
         self.root.join(format!("opus-{kbps}")).join(&sha256[..2]).join(format!("{sha256}.opus"))
     }
 
+    /// Evicts the least recently used copies until the cache is under 90% of its byte limit.
+    /// Uses the in-memory index (populated by a single async scan on first run) rather than
+    /// walking the cache directory synchronously on every prune.
+    #[cfg(test)]
+    pub async fn prune(&self) {
+        self.index.prune().await;
+    }
+
     /// The copy of `original` (the blob with this hash): made now if it isn't there yet.
     /// `kbps` is one of `allowed` (see `pick`).
     pub async fn get(self: &Arc<Self>, original: &Path, sha256: &str, kbps: u32) -> Result<PathBuf, TranscodeError> {
         let path = self.path(sha256, kbps);
-        if used(&path).await {
+        if let Some(size) = used(&path).await {
+            self.index.record_hit(&path, size);
             return Ok(path);
         }
         // The work goes on in a task of its own, so a listener who gives up (skips the
@@ -115,16 +302,13 @@ impl TranscodeCache {
         let result = async {
             let _one_at_a_time = lock.lock().await;
             // Made meanwhile, by the request that was here first.
-            if tokio::fs::try_exists(path).await.unwrap_or(false) {
+            if let Some(size) = used(path).await {
+                self.index.record_hit(path, size);
                 return Ok(());
             }
             let _permit = self.working.acquire().await.map_err(|err| TranscodeError::Failed(err.into()))?;
-            encode(original, path, kbps).await?;
-            if self.limit_bytes > 0 && self.made_since_prune.fetch_add(1, Ordering::Relaxed) + 1 >= PRUNE_EVERY {
-                self.made_since_prune.store(0, Ordering::Relaxed);
-                let (dir, limit) = (self.root.clone(), self.limit_bytes);
-                tokio::task::spawn_blocking(move || prune(&dir, limit));
-            }
+            let size = encode(original, path, kbps).await?;
+            self.index.record_created(path.to_path_buf(), size);
             Ok(())
         }
         .await;
@@ -137,20 +321,20 @@ impl TranscodeCache {
     }
 }
 
-/// Whether the copy is there; if so, marks it as used now (at most once a day: a write
-/// for every play isn't worth it).
-async fn used(path: &Path) -> bool {
-    let Ok(meta) = tokio::fs::metadata(path).await else { return false };
+/// Whether the copy is there; if so, returns its size and marks it as used now (at most
+/// once a day: a write for every play isn't worth it).
+async fn used(path: &Path) -> Option<u64> {
+    let meta = tokio::fs::metadata(path).await.ok()?;
     let stale = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age > TOUCH_AFTER);
     if stale && let Ok(file) = tokio::fs::File::open(path).await {
         let _ = file.into_std().await.set_modified(SystemTime::now());
     }
-    true
+    Some(meta.len())
 }
 
 /// Runs `ffmpeg`: `original` → Opus at `kbps` in `target` (through a temporary file in the
-/// same folder, so a half-written copy is never served).
-async fn encode(original: &Path, target: &Path, kbps: u32) -> Result<(), TranscodeError> {
+/// same folder, so a half-written copy is never served). Returns the written file size.
+async fn encode(original: &Path, target: &Path, kbps: u32) -> Result<u64, TranscodeError> {
     let dir = target.parent().context("the cache folder").map_err(TranscodeError::Failed)?;
     tokio::fs::create_dir_all(dir)
         .await
@@ -185,47 +369,10 @@ async fn encode(original: &Path, target: &Path, kbps: u32) -> Result<(), Transco
         let tail: String = said.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(TranscodeError::Failed(anyhow::anyhow!("ffmpeg failed ({}): {tail}", output.status)));
     }
+    let size = tokio::fs::metadata(temp.path()).await.map(|m| m.len()).unwrap_or(0);
     temp.persist(target)
         .map_err(|err| TranscodeError::Failed(anyhow::Error::new(err.error).context("saving the copy")))?;
-    Ok(())
-}
-
-/// Deletes the least recently used copies until the folder is under 90% of `limit` bytes.
-/// Blocking.
-fn prune(dir: &Path, limit: u64) {
-    let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
-    // `dir` (all the bitrates) / opus-128 / ab / copies.
-    let shards = std::fs::read_dir(dir).into_iter().flatten().flatten().flat_map(|set| std::fs::read_dir(set.path()).into_iter().flatten().flatten());
-    for shard in shards {
-        let Ok(entries) = std::fs::read_dir(shard.path()) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            // A copy being made (`.part`) isn't counted or touched.
-            if path.extension().is_none_or(|e| e != "opus") {
-                continue;
-            }
-            if let Ok(meta) = entry.metadata() {
-                files.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), meta.len(), path));
-            }
-        }
-    }
-    let mut total: u64 = files.iter().map(|f| f.1).sum();
-    if total <= limit {
-        return;
-    }
-    files.sort();
-    let target = limit / 10 * 9;
-    let mut removed = 0;
-    for (_, size, path) in files {
-        if total <= target {
-            break;
-        }
-        if std::fs::remove_file(&path).is_ok() {
-            total -= size;
-            removed += 1;
-        }
-    }
-    tracing::info!("pruned {removed} transcoded copies; {} MB left", total / 1_000_000);
+    Ok(size)
 }
 
 #[cfg(test)]
@@ -246,10 +393,10 @@ mod tests {
         assert!(refused.contains("320") && refused.contains("128, 64"), "{refused}");
     }
 
-    #[test]
-    fn pruning_drops_the_oldest_first() {
+    #[tokio::test]
+    async fn pruning_drops_the_oldest_first_without_re_walking() {
         let dir = tempfile::tempdir().unwrap();
-        let shard = dir.path().join("opus-128").join("ab");
+        let shard = dir.path().join("transcodes").join("opus-128").join("ab");
         std::fs::create_dir_all(&shard).unwrap();
         let now = SystemTime::now();
         for (name, age) in [("old", 300), ("mid", 200), ("new", 100)] {
@@ -258,10 +405,27 @@ mod tests {
             std::fs::File::open(&path).unwrap().set_modified(now - Duration::from_secs(age)).unwrap();
         }
         std::fs::write(shard.join("half.part"), vec![0u8; 5000]).unwrap();
-        prune(dir.path(), 2500);
+
+        let cache = TranscodeCache::new(dir.path().to_path_buf(), vec![128], 2500);
+        cache.prune().await;
         assert!(!shard.join("old.opus").exists());
         assert!(shard.join("mid.opus").exists() && shard.join("new.opus").exists());
         assert!(shard.join("half.part").exists());
+        assert_eq!(cache.index.scans.load(Ordering::Relaxed), 1, "scanned disk once");
+
+        // Adding another file via the index and pruning again uses the in-memory index
+        // without another directory walk.
+        let newer = shard.join("newer.opus");
+        std::fs::write(&newer, vec![0u8; 1000]).unwrap();
+        {
+            let mut state = cache.index.state.lock().unwrap();
+            state.entries.insert(newer.clone(), CacheEntry { size: 1000, used_at: SystemTime::now() });
+            state.total_bytes += 1000;
+        }
+        cache.prune().await;
+        assert!(!shard.join("mid.opus").exists(), "next oldest evicted");
+        assert!(shard.join("new.opus").exists() && newer.exists());
+        assert_eq!(cache.index.scans.load(Ordering::Relaxed), 1, "no second directory walk");
     }
 
     /// With ffmpeg installed: a file becomes an Ogg Opus copy, once (the second ask finds it).

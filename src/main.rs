@@ -314,21 +314,6 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // The catalog's change log keeps 90 days (clients with an older copy get the whole
-    // catalog); see migration 0029.
-    {
-        let mut conn = pool.acquire().await?;
-        let trimmed = db::library::trim_changes(&mut conn, 90).await?;
-        if trimmed > 0 {
-            tracing::info!("trimmed {trimmed} old catalog changes");
-        }
-        // And the mirrors' (migration 0059), as long.
-        let trimmed = db::blobs::trim_changes(&mut conn, 90).await?;
-        if trimmed > 0 {
-            tracing::info!("trimmed {trimmed} old blob changes");
-        }
-    }
-
     let store = BlobStore::open_volumes(&config.volumes)?;
     check_volumes(&pool, &store).await?;
 
@@ -446,6 +431,85 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// Change logs (`library_changes`, `library_audience`, `blob_changes`) keep 90 days
+/// (clients and mirrors with an older copy get a full snapshot); see migrations 0029,
+/// 0047 and 0059.
+const CHANGE_LOG_RETENTION_DAYS: i32 = 90;
+/// How often the running server trims old change log rows.
+const CHANGE_LOG_TRIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Trims old rows from `library_changes`, `library_audience`, and `blob_changes`.
+async fn trim_change_logs(pool: &sqlx::PgPool) -> anyhow::Result<(u64, u64)> {
+    let mut tx = db::begin(pool, None).await?;
+    let trimmed_library = db::library::trim_changes(&mut tx, CHANGE_LOG_RETENTION_DAYS).await?;
+    let trimmed_blobs = db::blobs::trim_changes(&mut tx, CHANGE_LOG_RETENTION_DAYS).await?;
+    tx.commit().await?;
+    if trimmed_library > 0 {
+        tracing::info!("trimmed {trimmed_library} old catalog changes");
+    }
+    if trimmed_blobs > 0 {
+        tracing::info!("trimmed {trimmed_blobs} old blob changes");
+    }
+    Ok((trimmed_library, trimmed_blobs))
+}
+
+/// Runs `trim_change_logs` on startup and periodically while the server runs, stopping
+/// when `shutdown` fires.
+fn spawn_change_log_trimmer(
+    pool: sqlx::PgPool,
+    every: std::time::Duration,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(every);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    if let Err(err) = trim_change_logs(&pool).await {
+                        tracing::warn!("couldn't trim old change logs: {err:#}");
+                    }
+                }
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// Waits for Ctrl-C (or SIGTERM on Unix), then notifies background tasks to stop.
+async fn shutdown_signal(shutdown_tx: tokio::sync::watch::Sender<bool>) {
+    let ctrl_c = async {
+        if let Err(err) = tokio::signal::ctrl_c().await {
+            tracing::warn!("couldn't install Ctrl-C handler: {err}");
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(err) => {
+                tracing::warn!("couldn't install SIGTERM handler: {err}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => tracing::info!("received Ctrl-C; shutting down gracefully"),
+        _ = terminate => tracing::info!("received SIGTERM; shutting down gracefully"),
+    }
+    let _ = shutdown_tx.send(true);
+}
+
 /// `owner_pool` is only used for the startup checks. Requests get a pool whose
 /// connections run as `db::APP_ROLE`, so row-level security applies to all of them.
 async fn serve(config: Config, owner_pool: sqlx::PgPool, store: BlobStore) -> anyhow::Result<()> {
@@ -454,32 +518,38 @@ async fn serve(config: Config, owner_pool: sqlx::PgPool, store: BlobStore) -> an
     let pool = db::connect_app(&owner_pool, &config.database_url).await?;
     owner_pool.close().await;
     // Today's upload count, carried on from before a restart.
-    let upload_limits = api::upload_limits::UploadLimits::load(&pool, config.max_upload_bytes, config.daily_upload_bytes).await?;
+    let upload_limits = std::sync::Arc::new(
+        api::upload_limits::UploadLimits::load(&pool, config.max_upload_bytes, config.daily_upload_bytes).await?,
+    );
     // Failed logins and share lookups, likewise.
-    let rate_limits = api::RateLimits::load(&pool).await?;
+    let rate_limits = std::sync::Arc::new(api::RateLimits::load(&pool).await?);
+    let uploads = std::sync::Arc::new(api::uploads::Uploads::default());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     // Mirrors waiting for changes hear of them through this.
     let blob_changes = std::sync::Arc::new(api::mirror::BlobChanges::default());
     tokio::spawn(api::mirror::listen(pool.clone(), blob_changes.clone()));
     prints_worker::spawn(pool.clone(), store.clone(), config.print_workers);
+    spawn_change_log_trimmer(pool.clone(), CHANGE_LOG_TRIM_INTERVAL, shutdown_rx.clone());
+    uploads.spawn_sweeper(shutdown_rx);
     let app = api::router(api::AppState {
-        uploads: Default::default(),
+        uploads,
         blob_changes,
         health: Default::default(),
         together: Default::default(),
-        pool,
+        pool: pool.clone(),
         store,
         web_dir: config.web_dir.clone(),
         docs_dir: config.docs_dir.clone(),
         secure_cookies: config.secure_cookies,
         trust_proxy: config.trust_proxy,
-        rate_limits: std::sync::Arc::new(rate_limits),
+        rate_limits: rate_limits.clone(),
         images: std::sync::Arc::new(storage::images::ImageCache::new(config.cache_dir.clone())),
         transcodes: std::sync::Arc::new(storage::transcode::TranscodeCache::new(
             config.cache_dir.clone(),
             config.transcode_kbps,
             config.transcode_cache_bytes,
         )),
-        upload_limits: std::sync::Arc::new(upload_limits),
+        upload_limits: upload_limits.clone(),
     });
     let listener = tokio::net::TcpListener::bind(&config.bind)
         .await
@@ -487,7 +557,15 @@ async fn serve(config: Config, owner_pool: sqlx::PgPool, store: BlobStore) -> an
     tracing::info!("listening on http://{}", config.bind);
     // `with_connect_info`: lets handlers see the client's address (for rate limiting).
     let app = app.into_make_service_with_connect_info::<std::net::SocketAddr>();
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal(shutdown_tx))
+        .await?;
+    if let Err(err) = rate_limits.flush().await {
+        tracing::warn!("couldn't flush rate limits on shutdown: {err:#}");
+    }
+    if let Err(err) = upload_limits.flush().await {
+        tracing::warn!("couldn't flush upload limits on shutdown: {err:#}");
+    }
     Ok(())
 }
 
@@ -679,4 +757,61 @@ fn file_name(path: &std::path::Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+
+    #[sqlx::test]
+    async fn periodic_change_log_trimmer_trims_as_app_role(_: PgPoolOptions, connect: PgConnectOptions) -> anyhow::Result<()> {
+        let owner = PgPoolOptions::new().connect_with(connect.clone()).await?;
+        let app = db::test_app_pool(connect).await?;
+        let entity = Uuid::now_v7();
+        sqlx::query("INSERT INTO library_changes (kind, entity_id, at) VALUES ('track', $1, now() - interval '100 days')")
+            .bind(entity)
+            .execute(&owner)
+            .await?;
+        sqlx::query(
+            "INSERT INTO library_audience (kind, entity_id, everyone, admins, groups, xid, at)
+             SELECT 'track', $1, true, true, '{}', xid, at FROM library_changes WHERE entity_id = $1",
+        )
+        .bind(entity)
+        .execute(&owner)
+        .await?;
+        sqlx::query("INSERT INTO blob_changes (sha256, at) VALUES ($1, now() - interval '100 days')")
+            .bind(storage::sha256_hex(b"old-blob"))
+            .execute(&owner)
+            .await?;
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let handle = spawn_change_log_trimmer(app.clone(), std::time::Duration::from_millis(20), shutdown_rx);
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let remaining_lib: i64 = sqlx::query_scalar("SELECT count(*) FROM library_changes WHERE entity_id = $1")
+                    .bind(entity)
+                    .fetch_one(&owner)
+                    .await
+                    .unwrap();
+                let remaining_aud: i64 = sqlx::query_scalar("SELECT count(*) FROM library_audience WHERE entity_id = $1")
+                    .bind(entity)
+                    .fetch_one(&owner)
+                    .await
+                    .unwrap();
+                let remaining_blob: i64 = sqlx::query_scalar("SELECT count(*) FROM blob_changes WHERE at < now() - interval '90 days'")
+                    .fetch_one(&owner)
+                    .await
+                    .unwrap();
+                if remaining_lib == 0 && remaining_aud == 0 && remaining_blob == 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        let _ = shutdown_tx.send(true);
+        handle.await?;
+        Ok(())
+    }
 }
