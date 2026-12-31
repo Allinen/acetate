@@ -420,3 +420,31 @@ pub async fn add_to_track(
         },
     })))
 }
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resolve {
+    #[serde(default)]
+    resolution: String,
+}
+
+/// `POST /api/ingest-problems/{id}/resolve`, JSON `{"resolution": "..."}`: dismisses an
+/// open ingest problem (moves it to Trash where it can be restored or purged).
+pub async fn resolve(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    body: Option<Json<Resolve>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let resolution = body
+        .map(|Json(b)| b.resolution)
+        .unwrap_or_default();
+    let resolution = resolution.trim();
+    let resolution = if resolution.is_empty() { "dismissed" } else { resolution };
+    let mut tx = state.db(&user).await?;
+    if !db::problems::resolve(&mut tx, id, resolution).await? {
+        return Err(AppError::NotFound);
+    }
+    tx.commit().await?;
+    Ok(Json(json!({ "resolved": true })))
+}

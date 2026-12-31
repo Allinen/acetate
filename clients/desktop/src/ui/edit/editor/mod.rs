@@ -1423,6 +1423,12 @@ impl TrackEditor {
         let check_id = egui::Id::unique(("track-editor-check", self.id));
         let mut check_clicked = None;
         if single {
+            // Keep Apply / Discard reachable above the fold on tracks with many fields.
+            let show_top_bar = !self.staged.is_empty() || phase != Phase::Editing || self.engine.is_draft();
+            if show_top_bar {
+                closed |= self.action_bar(ui, shell, &change, ctrl_enter, variant, true);
+                ui.add_space(6.0);
+            }
             self.rows_view(ui, shell, catalog, targets[0], &rows, &vocab);
             if let Some((p, entries)) = &checking {
                 ui.add_space(10.0);
@@ -1433,7 +1439,7 @@ impl TrackEditor {
                 });
             }
             ui.add_space(10.0);
-            closed = self.preview(ui, shell, catalog, &change, ctrl_enter, variant, true);
+            closed |= self.preview(ui, shell, catalog, &change, if show_top_bar { false } else { ctrl_enter }, variant, true, show_top_bar);
         } else {
             let (height, full) = (ui.available_height(), ui.available_width());
             let left = (full * 0.38).floor();
@@ -1455,7 +1461,7 @@ impl TrackEditor {
                 ui.add_space(16.0);
                 ui.allocate_ui_with_layout(egui::vec2(full - left - 16.0, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_min_height(height);
-                    closed = self.preview(ui, shell, catalog, &change, ctrl_enter, variant, false);
+                    closed = self.preview(ui, shell, catalog, &change, ctrl_enter, variant, false, false);
                 });
             });
         }
@@ -2076,8 +2082,8 @@ impl TrackEditor {
                             ui.label(RichText::new("which:").color(P.faint).small());
                             for c in candidates {
                                 let label = catalog.artist_label(*c).unwrap_or_else(|| "(an artist)".into());
-                                let size = catalog.artist(*c).map(|a| format!(" · {} tracks", a.track_count)).unwrap_or_default();
-                                if ui.selectable_label(*c == credited, RichText::new(format!("{label}{size}")).small()).clicked() {
+                                let size = catalog.artist(*c).map(|a| format!(" · {} {}", a.track_count, if a.track_count == 1 { "track" } else { "tracks" })).unwrap_or_default();
+                                if crate::ui::widgets::chip(ui, &format!("{label}{size}"), *c == credited) {
                                     chosen = Some((*flag, credited, *c));
                                 }
                             }
@@ -2132,20 +2138,18 @@ impl TrackEditor {
         }
     }
 
-    /// The preview (and applying it, and what came of it). True: closed. `single`: one
-    /// track (the rows say its flags; applying waits for the preview if it must).
-    #[allow(clippy::too_many_arguments)]
-    fn preview(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, change: &Change, ctrl_enter: bool, variant: Option<Uuid>, single: bool) -> bool {
-        let (phase, done, total, outcomes, applied_answers) = {
+    /// The Apply / Discard / progress bar for the current edit state. Returns true when
+    /// closed after finishing.
+    fn action_bar(&mut self, ui: &mut egui::Ui, shell: &mut Shell, change: &Change, ctrl_enter: bool, variant: Option<Uuid>, single: bool) -> bool {
+        let (phase, done, total, outcomes) = {
             let a = self.engine.applied.lock().unwrap();
-            (a.phase, a.done, a.total, a.outcomes.clone(), a.answers.clone())
+            (a.phase, a.done, a.total, a.outcomes.clone())
         };
         let (answers, preview_error, running) = {
             let p = self.engine.preview.lock().unwrap();
             (p.answers.clone(), p.error.clone(), p.running)
         };
         let changing = self.changing();
-        let unchanged = self.engine.plans.iter().filter(|p| matches!(&p.state, PlanState::Ready(r) if !r.changes())).count();
         let refused = answers.values().filter(|a| a.error.is_some()).count();
         let current = self.engine.preview_current();
         let loading = self.loading();
@@ -2157,11 +2161,25 @@ impl TrackEditor {
                 let mut undecided: Vec<String> = self.staged_parses().iter().flat_map(|p| p.undecided().iter().map(|n| format!("“{}”", n.text)).collect::<Vec<_>>()).collect();
                 undecided.dedup();
                 let can = current && changing > refused && !loading && self.cl.text.trim().is_empty() && self.uploading == 0 && undecided.is_empty();
-                let text = if self.engine.is_draft() && single { "Import  (Ctrl+Enter)".to_string() } else if self.engine.is_draft() { format!("Import {} files  (Ctrl+Enter)", thousands(changing - refused.min(changing))) } else if single { "Apply  (Ctrl+Enter)".to_string() } else { format!("Apply to {} tracks  (Ctrl+Enter)", thousands(changing - refused.min(changing))) };
+                let count = changing - refused.min(changing);
+                let text = if self.engine.is_draft() && single {
+                    "Import  (Ctrl+Enter)".to_string()
+                } else if self.engine.is_draft() {
+                    format!("Import {} {}  (Ctrl+Enter)", thousands(count), if count == 1 { "file" } else { "files" })
+                } else if single {
+                    "Apply  (Ctrl+Enter)".to_string()
+                } else {
+                    format!("Apply to {} {}  (Ctrl+Enter)", thousands(count), if count == 1 { "track" } else { "tracks" })
+                };
                 let mut apply = false;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if changing > 0 {
                         apply = crate::ui::widgets::primary_button(ui, &text, can).clicked();
+                    }
+                    if !self.staged.is_empty() && ui.button("Discard").clicked() {
+                        self.staged.clear();
+                        self.confirm_discard = false;
+                        self.apply_when_ready = false;
                     }
                     if changing == 0 {
                         if self.has_metadata_changes() {
@@ -2183,8 +2201,6 @@ impl TrackEditor {
                     } else if self.uploading > 0 {
                         self.notice = Some("An image is still uploading: Ctrl+Enter again once it's a change.".into());
                     } else if single && (!self.staged.is_empty() || self.engine.is_draft()) && self.cl.text.trim().is_empty() {
-                        // (What was typed may have been staged just now: its preview comes
-                        // next.) Applied once the preview's there, if it can be.
                         self.apply_when_ready = true;
                     } else if changing > 0 && (running || !current || loading) {
                         self.notice = Some("The preview isn't up to date yet: Ctrl+Enter again once it is.".into());
@@ -2192,39 +2208,6 @@ impl TrackEditor {
                 }
                 if apply {
                     self.engine.apply(&shell.env(), change, variant);
-                }
-                // The new things it makes, named.
-                let mut new = Vec::new();
-                let parsed_new = |id: &Uuid| change.ops.iter().any(|op| matches!(op, Op::ParseTitle(p) if p.names.iter().any(|n| n.credited == title_parse::Credited::New(Some(*id)))));
-                for (id, name) in &self.names.new_artists {
-                    if change.ops.iter().any(|op| matches!(op, Op::Credit { artist, .. } if artist == id)) || parsed_new(id) {
-                        new.push(format!("artist “{name}”"));
-                    }
-                }
-                for (id, title, kind) in &self.names.new_albums {
-                    if change.ops.iter().any(|op| matches!(op, Op::Album { album, .. } if album == id)) {
-                        new.push(format!("{kind} “{title}” (credited to the primary artists its tracks share)"));
-                    }
-                }
-                for (id, name, kind) in &self.names.new_groupings {
-                    if change.ops.iter().any(|op| matches!(op, Op::Group(g) if g == id)) {
-                        new.push(format!("{kind} “{name}”"));
-                    }
-                }
-                if model::single(&change.ops) {
-                    let ready: Vec<&engine::Ready> = self.engine.plans.iter().filter_map(|p| if let PlanState::Ready(r) = &p.state { Some(&**r) } else { None }).collect();
-                    let on_albums = ready.iter().filter(|r| !r.warnings.is_empty()).count();
-                    let mut text = if single { "a single of its own".to_string() } else { format!("{} singles, one for each", thousands(ready.len())) };
-                    if on_albums > 0 && !single {
-                        text.push_str(&format!(" ({} of them on an album already)", thousands(on_albums)));
-                    }
-                    new.push(text);
-                }
-                if !new.is_empty() {
-                    ui.label(RichText::new(format!("Makes: {}", new.join(", "))).color(P.muted).small());
-                }
-                if !change.along {
-                    ui.label(RichText::new("Albums the tracks are alone on are left as they are (along:off).").color(P.muted).small());
                 }
                 if let Some(err) = preview_error {
                     ui.label(RichText::new(format!("The server couldn't check it: {err}")).color(P.danger));
@@ -2236,7 +2219,11 @@ impl TrackEditor {
             Phase::Finished => {
                 let failed = outcomes.values().filter(|o| matches!(o, Outcome::Failed(_))).count();
                 let ok = outcomes.len() - failed;
-                let text = if failed == 0 { format!("Done: {ok} tracks changed.") } else { format!("Done: {ok} changed, {failed} not (below).") };
+                let text = if failed == 0 {
+                    format!("Done: {ok} {} changed.", if ok == 1 { "track" } else { "tracks" })
+                } else {
+                    format!("Done: {ok} changed, {failed} not (below).")
+                };
                 ui.label(RichText::new(text).color(if failed == 0 { P.accent } else { P.danger }));
                 let (mut close, mut keep) = (false, false);
                 ui.horizontal(|ui| {
@@ -2249,6 +2236,60 @@ impl TrackEditor {
                 } else if keep {
                     self.engine.forget();
                 }
+            }
+        }
+        closed
+    }
+
+    /// The preview (and applying it, and what came of it). True: closed. `single`: one
+    /// track (the rows say its flags; applying waits for the preview if it must).
+    #[allow(clippy::too_many_arguments)]
+    fn preview(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Catalog, change: &Change, ctrl_enter: bool, variant: Option<Uuid>, single: bool, top_bar_shown: bool) -> bool {
+        let (phase, outcomes, applied_answers) = {
+            let a = self.engine.applied.lock().unwrap();
+            (a.phase, a.outcomes.clone(), a.answers.clone())
+        };
+        let answers = self.engine.preview.lock().unwrap().answers.clone();
+        let unchanged = self.engine.plans.iter().filter(|p| matches!(&p.state, PlanState::Ready(r) if !r.changes())).count();
+        let closed = if top_bar_shown {
+            false
+        } else {
+            self.action_bar(ui, shell, change, ctrl_enter, variant, single)
+        };
+
+        if phase == Phase::Editing {
+            // The new things it makes, named.
+            let mut new = Vec::new();
+            let parsed_new = |id: &Uuid| change.ops.iter().any(|op| matches!(op, Op::ParseTitle(p) if p.names.iter().any(|n| n.credited == title_parse::Credited::New(Some(*id)))));
+            for (id, name) in &self.names.new_artists {
+                if change.ops.iter().any(|op| matches!(op, Op::Credit { artist, .. } if artist == id)) || parsed_new(id) {
+                    new.push(format!("artist “{name}”"));
+                }
+            }
+            for (id, title, kind) in &self.names.new_albums {
+                if change.ops.iter().any(|op| matches!(op, Op::Album { album, .. } if album == id)) {
+                    new.push(format!("{kind} “{title}” (credited to the primary artists its tracks share)"));
+                }
+            }
+            for (id, name, kind) in &self.names.new_groupings {
+                if change.ops.iter().any(|op| matches!(op, Op::Group(g) if g == id)) {
+                    new.push(format!("{kind} “{name}”"));
+                }
+            }
+            if model::single(&change.ops) {
+                let ready: Vec<&engine::Ready> = self.engine.plans.iter().filter_map(|p| if let PlanState::Ready(r) = &p.state { Some(&**r) } else { None }).collect();
+                let on_albums = ready.iter().filter(|r| !r.warnings.is_empty()).count();
+                let mut text = if single { "a single of its own".to_string() } else { format!("{} singles, one for each", thousands(ready.len())) };
+                if on_albums > 0 && !single {
+                    text.push_str(&format!(" ({} of them on an album already)", thousands(on_albums)));
+                }
+                new.push(text);
+            }
+            if !new.is_empty() {
+                ui.label(RichText::new(format!("Makes: {}", new.join(", "))).color(P.muted).small());
+            }
+            if !change.along {
+                ui.label(RichText::new("Albums the tracks are alone on are left as they are (along:off).").color(P.muted).small());
             }
         }
         ui.add_space(6.0);

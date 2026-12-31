@@ -238,7 +238,8 @@ impl ReviewBulk {
         }
         shell.modal_open = true;
         let ctx = shell.ctx.clone();
-        let title = format!("{}: {} flags {}", self.kind_name, thousands(self.flags.len()), if self.marked { "marked" } else { "shown" });
+        let flag_word = if self.flags.len() == 1 { "flag" } else { "flags" };
+        let title = format!("{}: {} {flag_word} {}", self.kind_name, thousands(self.flags.len()), if self.marked { "marked" } else { "shown" });
         let mut resolve = false;
         let mut singles = false;
         let mut settle: Option<usize> = None;
@@ -362,12 +363,21 @@ impl ReviewBulk {
                     if !batch.run.is_empty() {
                         ui.label(RichText::new(batch.run.as_str()).color(P.muted));
                     }
-                    ui.label(RichText::new(format!("{} proposals", thousands(batch.flags.len()))).color(P.muted));
+                    let count = batch.flags.len();
+                    ui.label(RichText::new(format!("{} {}", thousands(count), if count == 1 { "proposal" } else { "proposals" })).color(P.muted));
                     if ui.add_enabled(!self.sending && !done, egui::Button::new("Preview")).clicked() {
                         *adopt = Some((n, true));
                     }
-                    let text = format!("Adopt {}", thousands(would.unwrap_or(0)));
-                    if ui.add_enabled(!self.sending && !done && would.unwrap_or(0) > 0, egui::Button::new(text)).clicked() {
+                    let (adopt_label, adopt_hint) = match would {
+                        None => ("Adopt (preview first)".to_string(), "Click Preview first to check which proposals can be adopted"),
+                        Some(0) => ("Adopt 0".to_string(), "Preview found no adoptable proposals in this run"),
+                        Some(n) => (format!("Adopt {}", thousands(n)), "Wait for the current action to finish"),
+                    };
+                    if ui
+                        .add_enabled(!self.sending && !done && would.unwrap_or(0) > 0, egui::Button::new(adopt_label))
+                        .on_disabled_hover_text(adopt_hint)
+                        .clicked()
+                    {
                         *adopt = Some((n, false));
                     }
                     let text = format!("Reject {}", thousands(batch.flags.len()));

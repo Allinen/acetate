@@ -6,7 +6,7 @@
 //! where to merge it by hand. Reject settles it with a reason, which the tool reads back
 //! so it doesn't propose the same again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::{self, RichText};
@@ -43,6 +43,8 @@ pub struct Proposals {
     warmed: Option<(Uuid, Uuid)>,
     /// Controller and runtime holding the warmed files, released when switching tracks or dropping.
     kept_by: Option<(Arc<crate::playback::Controller>, tokio::runtime::Handle)>,
+    /// Cached lookup of `copy_of` cover UUIDs per catalog generation to avoid scanning every frame.
+    copy_cover_cache: HashMap<(u64, Uuid), Option<crate::catalog::model::Cover>>,
 }
 
 impl Drop for Proposals {
@@ -136,45 +138,34 @@ impl Proposals {
         let variant = related.get("variant_id").and_then(|v| v.as_str()).and_then(|v| v.parse::<Uuid>().ok());
         let base = related.get("base_revision_id").and_then(|v| v.as_str()).and_then(|v| v.parse::<Uuid>().ok());
         let current = detail.and_then(|d| d.variants.iter().find(|v| Some(v.id) == variant));
+        let is_stale = related.get("patch").and_then(|p| p.as_object()).is_some()
+            && current.is_some_and(|v| Some(v.revision_id) != base);
         if let Some(patch) = related.get("patch").and_then(|p| p.as_object()) {
-            if current.is_some_and(|v| Some(v.revision_id) != base) {
+            if is_stale {
                 ui.label(RichText::new("This version changed since it was proposed.").color(P.danger).small());
             }
-            egui::Grid::new(("proposal-fields", flag.id)).num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
-                for (field, proposed) in patch {
-                    ui.label(RichText::new(field_name(field)).color(P.muted));
-                    if detail.is_none() {
-                        ui.label(RichText::new("Loading…").color(P.faint));
-                    } else {
-                        let now = current.and_then(|v| v.data.get(field)).cloned().unwrap_or(serde_json::Value::Null);
-                        ui.label(RichText::new(shown(shell, &now)).color(P.faint).strikethrough());
-                    }
-                    ui.label(RichText::new(shown(shell, proposed)).color(P.text));
-                    ui.end_row();
-                }
-            });
+            for (field, proposed) in patch {
+                let now_text = if detail.is_none() {
+                    None
+                } else {
+                    let now = current.and_then(|v| v.data.get(field)).cloned().unwrap_or(serde_json::Value::Null);
+                    Some(shown(shell, &now))
+                };
+                diff_row(ui, field_name(field), now_text.as_deref(), &shown(shell, proposed));
+            }
         }
         if let Some(status) = related.get("status").and_then(|s| s.as_str()) {
             // The track's now, if it's loaded; else what it was when proposed.
             let now = detail.map(|d| d.status.as_str()).or_else(|| related.get("status_was").and_then(|s| s.as_str())).unwrap_or("?");
-            egui::Grid::new(("proposal-status", flag.id)).num_columns(3).spacing([12.0, 2.0]).show(ui, |ui| {
-                ui.label(RichText::new("Status").color(P.muted));
-                ui.label(RichText::new(now).color(P.faint).strikethrough());
-                ui.label(RichText::new(status).color(P.text));
-                ui.end_row();
-            });
+            diff_row(ui, "Status", Some(now), status);
         }
         if let Some(version) = related.get("new_variant") {
             let label = version.get("label").and_then(|l| l.as_str()).unwrap_or("?");
             ui.label(RichText::new(format!("A new version, “{label}”:")).color(P.muted));
             if let Some(data) = version.get("data").and_then(|d| d.as_object()) {
-                egui::Grid::new(("proposal-version", flag.id)).num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
-                    for (field, value) in data {
-                        ui.label(RichText::new(field_name(field)).color(P.muted));
-                        ui.label(RichText::new(shown(shell, value)).color(P.text));
-                        ui.end_row();
-                    }
-                });
+                for (field, value) in data {
+                    kv_row(ui, field_name(field), &shown(shell, value));
+                }
             }
         }
         for source in related.get("sources").and_then(|s| s.as_array()).into_iter().flatten() {
@@ -228,11 +219,21 @@ impl Proposals {
                 });
             } else if let Some(copy_of) = cover.get("copy_of").and_then(|c| c.as_str()) {
                 let found = copy_of.parse::<Uuid>().ok().and_then(|cid| {
-                    let cat = shell.catalog.value.as_ref()?;
-                    (0..cat.track_count() as u32)
-                        .filter_map(|i| cat.track_at(i).cover())
-                        .chain((0..cat.album_count() as u32).filter_map(|i| cat.album_at(i).cover()))
-                        .find(|c| c.id == cid)
+                    let key = (shell.generation, cid);
+                    if let Some(cached) = self.copy_cover_cache.get(&key) {
+                        return *cached;
+                    }
+                    if self.copy_cover_cache.len() > 256 {
+                        self.copy_cover_cache.retain(|(g, _), _| *g == shell.generation);
+                    }
+                    let looked = shell.catalog.value.as_ref().and_then(|cat| {
+                        (0..cat.track_count() as u32)
+                            .filter_map(|i| cat.track_at(i).cover())
+                            .chain((0..cat.album_count() as u32).filter_map(|i| cat.album_at(i).cover()))
+                            .find(|c| c.id == cid)
+                    });
+                    self.copy_cover_cache.insert(key, looked);
+                    looked
                 });
                 ui.horizontal(|ui| {
                     if let Some(c) = found {
@@ -319,15 +320,15 @@ impl Proposals {
                 let playing_this = playing == Some(flag.track_id) && !player.paused;
                 let playing_other = playing == Some(tid) && !player.paused;
                 let this_label = match (playing_this, has_play_keys) {
-                    (true, true) => "⏸ Pause this  (Space)".to_string(),
+                    (true, true) => "‖ Pause this  (Space)".to_string(),
                     (false, true) => "▶ Play this  (Space)".to_string(),
-                    (true, false) => "⏸ Pause this".to_string(),
+                    (true, false) => "‖ Pause this".to_string(),
                     (false, false) => "▶ Play this".to_string(),
                 };
                 let other_label = match (playing_other, has_play_keys) {
-                    (true, true) => format!("⏸ Pause “{target_title}”  (Shift+Space)"),
+                    (true, true) => format!("‖ Pause “{target_title}”  (Shift+Space)"),
                     (false, true) => format!("▶ Play “{target_title}”  (Shift+Space)"),
-                    (true, false) => format!("⏸ Pause “{target_title}”"),
+                    (true, false) => format!("‖ Pause “{target_title}”"),
                     (false, false) => format!("▶ Play “{target_title}”"),
                 };
                 let tip = "Plays from the middle; switches seamlessly at the same moment when the other track is playing";
@@ -377,8 +378,14 @@ impl Proposals {
             && shell.account.can("edit_relations")
             && detail.is_some_and(|d| d.external_revision_id.is_some())
             && shell.account.vocab.as_ref().is_some_and(|v| v.relation_kinds.len() > 1);
-        let can_adopt = !busy && detail.is_some();
-        let adopt_wait = if detail.is_none() { "Waiting for the track to load" } else { "Wait for the current action to finish" };
+        let can_adopt = !busy && detail.is_some() && !is_stale;
+        let adopt_wait = if is_stale {
+            "This version changed since it was proposed: apply changes by hand below and reject this proposal"
+        } else if detail.is_none() {
+            "Waiting for the track to load"
+        } else {
+            "Wait for the current action to finish"
+        };
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(can_adopt, egui::Button::new("Adopt")).on_disabled_hover_text(adopt_wait).clicked() {
                 self.adopt(shell, flag, false);
@@ -554,6 +561,63 @@ fn replace_relation_body(flag_id: Uuid, detail: &TrackDetail, target: Uuid, chos
             },
         }],
     })
+}
+
+/// Renders a wrapping key + old/new diff row that stays within the available width.
+fn diff_row(ui: &mut egui::Ui, label: &str, now: Option<&str>, proposed: &str) {
+    let key_w = 96.0;
+    let gap = 12.0;
+    let value_w = (ui.available_width() - key_w - gap).max(160.0);
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.vertical(|ui| {
+            ui.set_width(key_w);
+            ui.label(RichText::new(label).color(P.muted));
+        });
+        ui.vertical(|ui| {
+            ui.set_width(value_w);
+            ui.set_max_width(value_w);
+            let mut job = egui::text::LayoutJob::default();
+            match now {
+                None => job.append("Loading…  ", 0.0, egui::TextFormat { font_id: body.clone(), color: P.faint, ..Default::default() }),
+                Some(old) => {
+                    job.append(
+                        old,
+                        0.0,
+                        egui::TextFormat {
+                            font_id: body.clone(),
+                            color: P.faint,
+                            strikethrough: egui::Stroke::new(1.0, P.faint),
+                            ..Default::default()
+                        },
+                    );
+                    job.append("  →  ", 0.0, egui::TextFormat { font_id: body.clone(), color: P.faint, ..Default::default() });
+                }
+            }
+            job.append(proposed, 0.0, egui::TextFormat { font_id: body, color: P.text, ..Default::default() });
+            ui.add(egui::Label::new(job).wrap());
+        });
+    });
+}
+
+/// Renders a wrapping key + value row that stays within the available width.
+fn kv_row(ui: &mut egui::Ui, label: &str, value: &str) {
+    let key_w = 96.0;
+    let gap = 12.0;
+    let value_w = (ui.available_width() - key_w - gap).max(160.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.vertical(|ui| {
+            ui.set_width(key_w);
+            ui.label(RichText::new(label).color(P.muted));
+        });
+        ui.vertical(|ui| {
+            ui.set_width(value_w);
+            ui.set_max_width(value_w);
+            ui.add(egui::Label::new(RichText::new(value).color(P.text)).wrap());
+        });
+    });
 }
 
 fn field_name(field: &str) -> &str {

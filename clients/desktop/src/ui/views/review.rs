@@ -1237,7 +1237,14 @@ impl Review {
         let Some(id) = self.selected else { return };
         let Some(index) = catalog.track_index(id) else { return };
         let track = catalog.track_at(index);
-        let flags: Vec<Flag> = shell.flags.list.iter().filter(|f| f.track_id == id).cloned().collect();
+        let mut flags: Vec<Flag> = shell.flags.list.iter().filter(|f| f.track_id == id).cloned().collect();
+        // Put the currently filtered flag first, and keep short manual notes (such as
+        // `fix_later`) ahead of long proposal diffs so they aren't pushed below the fold.
+        flags.sort_by_key(|f| {
+            let active = self.only.as_deref() == Some(f.kind.as_str());
+            let is_proposal = f.kind == "proposal";
+            (!active, is_proposal)
+        });
         let path = flags.iter().find_map(|f| f.imported_from.clone());
         let cached = shell.track_details.get(id);
         let (detail, error) = (cached.value.clone(), cached.error.clone());
@@ -1449,11 +1456,29 @@ impl Review {
                     .collect(),
             };
             ui.add_space(6.0);
+            let has_fix_later = flags.iter().any(|f| f.kind == "fix_later" && !shell.flags.done.contains(&f.id));
+            let has_other_manual = flags
+                .iter()
+                .any(|f| !vocab.is_automatic(&f.kind) && f.kind != "fix_later" && !shell.flags.done.contains(&f.id));
             if missing.is_empty() {
-                ui.label(RichText::new("Nothing missing. Ctrl+Enter: done as it is (or apply what's staged, and go on).").color(P.accent));
+                if has_fix_later && !has_other_manual {
+                    ui.label(RichText::new("Nothing missing. Ctrl+Enter: done as it is (or apply what's staged, and go on).").color(P.accent));
+                } else if !has_other_manual {
+                    ui.label(RichText::new("No missing fields.").color(P.muted));
+                }
             } else {
                 let names: Vec<&str> = missing.iter().map(|k| vocab.review_kind_name(k)).collect();
-                ui.label(RichText::new(names.join(" · ")).font(font(15.0, semibold())).color(P.danger));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(names.join(" · ")).font(font(15.0, semibold())).color(P.danger));
+                    if missing.iter().any(|k| k == "credits_in_title")
+                        && ui
+                            .small_button("Parse title credits…")
+                            .on_hover_text("Prefill parse:prefix feat prod to extract artist/producer credits from the title")
+                            .clicked()
+                    {
+                        editor.prefill("parse:prefix feat prod");
+                    }
+                });
             }
             ui.label(RichText::new("Ctrl+Enter apply and next · Ctrl+↓/↑ next/previous · Esc leaves the commandline; then j/k, Space play, u skip, d done").color(P.faint).small());
             ui.add_space(8.0);
@@ -1472,11 +1497,21 @@ impl Review {
 
             // The line that fixes the first thing missing (once, when the track is shown),
             // once the editor has the track as it is (its title, not the library's older one).
+            // When viewing a manual triage filter (proposal, possible_duplicate, etc.), leave
+            // the line blank instead of auto-opening an unrelated automatic field dropdown.
             if self.focus_first
                 && let Some(title) = editor.title(id)
             {
                 self.focus_first = false;
-                let line = missing.iter().find_map(|k| crate::ui::edit::editor::line_for(k, &title).map(|l| (k.clone(), l)));
+                let focusing_manual = self.only.as_deref().is_some_and(|k| !vocab.is_automatic(k));
+                let line = if focusing_manual {
+                    None
+                } else {
+                    let active_first = self.only.as_deref().into_iter().filter(|k| missing.iter().any(|m| m == k));
+                    active_first
+                        .chain(missing.iter().map(String::as_str))
+                        .find_map(|k| crate::ui::edit::editor::line_for(k, &title).map(|l| (k.to_string(), l)))
+                };
                 let line = line.map(|(kind, l)| {
                     self.prefilled = Some((id, kind, l.clone()));
                     l
@@ -1556,8 +1591,16 @@ enum Unused<'a> {
 /// an artist is usually merged into the right one.
 fn unused(catalog: &Catalog) -> Vec<Unused<'_>> {
     let members: std::collections::HashSet<uuid::Uuid> = catalog.groupings.iter().flat_map(|g| g.artists.iter().copied()).collect();
-    let artists = catalog.artists.iter().filter(|a| a.track_count == 0 && a.album_count == 0 && !members.contains(&a.id)).map(Unused::Artist);
-    let albums = catalog.albums().filter(|a| a.track_count() == 0).map(Unused::Album);
+    let linked: std::collections::HashSet<uuid::Uuid> = catalog.extras.iter().filter(|e| !e.hidden).flat_map(|e| e.links.iter().map(|l| l.1)).collect();
+    let artists = catalog
+        .artists
+        .iter()
+        .filter(|a| a.track_count == 0 && a.album_count == 0 && !members.contains(&a.id) && !linked.contains(&a.id))
+        .map(Unused::Artist);
+    let albums = catalog
+        .albums()
+        .filter(|a| a.track_count() == 0 && !linked.contains(&a.id()))
+        .map(Unused::Album);
     artists.chain(albums).collect()
 }
 
@@ -1656,7 +1699,8 @@ fn related(ui: &mut egui::Ui, shell: &mut Shell, flag: &Flag) {
                 continue;
             };
             let artist = t.get("artist_display").and_then(|v| v.as_str()).unwrap_or("");
-            if widgets::link(ui, &format!("{title} · {artist}"), font(13.0, medium()), P.text) {
+            let label = if artist.is_empty() { title.to_string() } else { format!("{title} · {artist}") };
+            if widgets::chip(ui, &label, false) {
                 shell.act(Action::Go(crate::ui::Page::Track(id)));
             }
         }
@@ -1666,7 +1710,7 @@ fn related(ui: &mut egui::Ui, shell: &mut Shell, flag: &Flag) {
             };
             let dis = a.get("disambiguation").and_then(|v| v.as_str()).filter(|d| !d.is_empty()).map(|d| format!(" ({d})")).unwrap_or_default();
             let label = shell.catalog.value.as_ref().and_then(|c| c.artist_label(id)).unwrap_or_else(|| format!("{name}{dis}"));
-            if widgets::link(ui, &label, font(13.0, medium()), P.text) {
+            if widgets::chip(ui, &label, false) {
                 shell.act(Action::Go(crate::ui::Page::Artist(id)));
             }
         }

@@ -971,6 +971,7 @@ impl DuplicateCovers {
             if ui.small_button(swap_label).clicked() {
                 self.swapped = !self.swapped;
             }
+            ui.label(RichText::new("Click a cover for full resolution").color(P.faint).small());
         });
         ui.add_space(6.0);
 
@@ -1175,10 +1176,7 @@ impl DuplicateCovers {
         if !paint_original(ui, orig, rect, 8) {
             shell.cover(ui, info.cover(), slot_id, rect, 8, 0.2);
         }
-        if resp
-            .on_hover_cursor(egui::CursorIcon::ZoomIn)
-            .on_hover_text("Click to open full-resolution original")
-            .clicked()
+        if resp.on_hover_cursor(egui::CursorIcon::ZoomIn).clicked()
             && let Some(c) = info.cover()
         {
             shell.open_original(ui.ctx(), c);

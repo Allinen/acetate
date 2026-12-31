@@ -154,9 +154,9 @@ struct Bulk {
     /// `single:` was considered (once every draft is there).
     started: bool,
     editor: TrackEditor,
-    /// Extras being kept: how many done, of how many; and what came of it.
-    sending: Option<(Arc<std::sync::atomic::AtomicUsize>, usize)>,
-    sent: Task<(Vec<Uuid>, Vec<String>)>,
+    /// Extras being kept or files being dismissed: (done, total, verb).
+    sending: Option<(Arc<std::sync::atomic::AtomicUsize>, usize, &'static str)>,
+    sent: Task<(Vec<Uuid>, Vec<String>, &'static str)>,
 }
 
 impl Bulk {
@@ -552,8 +552,9 @@ impl NotImported {
         egui::ScrollArea::vertical().id_salt(("not-imported-detail", p.id)).auto_shrink([false, false]).show(ui, |ui| {
             self.notice_line(ui, shell);
             // What it is, where it came from, why it didn't import.
-            ui.horizontal(|ui| {
-                if play(ui, "not-imported-play", 34.0) {
+            let unplayable = is_unplayable(&p);
+            ui.horizontal_wrapped(|ui| {
+                if !unplayable && play(ui, "not-imported-play", 34.0) {
                     let item = QueueItem {
                         track_id: p.id,
                         file_id: p.id,
@@ -587,7 +588,7 @@ impl NotImported {
             ui.add_space(12.0);
 
             // Where it goes.
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (n, (fate, label, _)) in Fate::ALL.into_iter().enumerate() {
                     if fate == Fate::FileOf && !shell.account.can("replace_file") {
                         continue;
@@ -597,6 +598,16 @@ impl NotImported {
                     }
                     ui.label(RichText::new(format!("Alt+{}", n + 1)).color(P.faint).small());
                     ui.add_space(6.0);
+                }
+                if ui
+                    .add_enabled(!self.sending, egui::Button::new("Dismiss (to Trash)"))
+                    .on_hover_text("Dismiss this failed file and move it to Trash (restorable or purgeable after 7 days)")
+                    .clicked()
+                {
+                    let reason = self.reason.trim();
+                    let resolution = if reason.is_empty() { "dismissed" } else { reason };
+                    let body = serde_json::json!({ "resolution": resolution });
+                    self.send(shell, p.id, format!("/api/ingest-problems/{}/resolve", p.id), body, None, "Moved to Trash.".into());
                 }
             });
             ui.add_space(8.0);
@@ -926,7 +937,28 @@ impl NotImported {
     /// drafts) or as extras of one thing.
     fn many(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, marked: &[Uuid]) {
         self.notice_line(ui, shell);
+        let sent = self.bulk.as_mut().and_then(|b| b.sent.poll());
+        if let Some((done_ids, failed, verb)) = sent {
+            let gone: HashSet<Uuid> = done_ids.iter().copied().collect();
+            self.list.retain(|p| !gone.contains(&p.id));
+            self.marked.retain(|id| !gone.contains(id));
+            let mut text = format!("{verb} {} {}.", crate::ui::thousands(done_ids.len()), if done_ids.len() == 1 { "file" } else { "files" });
+            if !failed.is_empty() {
+                text.push_str(&format!(" Not these: {}", failed.join("; ")));
+            }
+            self.notice = Some((if failed.is_empty() { Ok(text) } else { Err(text) }, None));
+            if let Some(b) = self.bulk.as_mut() {
+                b.sending = None;
+            }
+            shell.act(Action::RefreshLibrary);
+            return;
+        }
         let bulk = self.bulk.get_or_insert_with(Bulk::new);
+        if let Some((done, of, label)) = bulk.sending.clone() {
+            ui.label(RichText::new(format!("{} files", crate::ui::thousands(marked.len()))).font(font(22.0, bold())));
+            ui.add(egui::ProgressBar::new(done.load(std::sync::atomic::Ordering::Relaxed) as f32 / of.max(1) as f32).text(label));
+            return;
+        }
         // Alt+1/3: where they go (a file of a track is one at a time).
         if !shell.modal_open && !bulk.editor.applying_or_applied() && bulk.sending.is_none() {
             for (fate, key) in [(Fate::NewTrack, egui::Key::Num1), (Fate::Extra, egui::Key::Num3)] {
@@ -936,13 +968,36 @@ impl NotImported {
             }
         }
         ui.label(RichText::new(format!("{} files", crate::ui::thousands(marked.len()))).font(font(22.0, bold())));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (fate, label, key) in [(Fate::NewTrack, "New tracks", "Alt+1"), (Fate::Extra, "Extras", "Alt+3")] {
                 if widgets::chip(ui, label, bulk.fate == fate) && !bulk.editor.applying_or_applied() && bulk.sending.is_none() {
                     bulk.fate = fate;
                 }
                 ui.label(RichText::new(key).color(P.faint).small());
                 ui.add_space(6.0);
+            }
+            if ui
+                .add_enabled(!bulk.editor.applying_or_applied() && bulk.sending.is_none(), egui::Button::new("Dismiss all (to Trash)"))
+                .on_hover_text("Dismiss the marked files and move them to Trash")
+                .clicked()
+            {
+                let ids: Vec<(Uuid, String)> = self.list.iter().filter(|p| marked.contains(&p.id)).map(|p| (p.id, p.uploaded_filename.clone())).collect();
+                let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                bulk.sending = Some((done.clone(), ids.len(), "Moving files to Trash…"));
+                let ctx = shell.ctx.clone();
+                bulk.sent.send_with(shell, |api| async move {
+                    let (mut dismissed, mut failed) = (Vec::new(), Vec::new());
+                    for (id, file) in ids {
+                        let body = serde_json::json!({ "resolution": "dismissed" });
+                        match api.send_json::<serde_json::Value>(reqwest::Method::POST, &format!("/api/ingest-problems/{id}/resolve"), Some(body)).await {
+                            Ok(_) => dismissed.push(id),
+                            Err(err) => failed.push(format!("{file}: {}", err.message)),
+                        }
+                        done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        ctx.request_repaint();
+                    }
+                    (dismissed, failed, "Moved to Trash:")
+                });
             }
             ui.label(RichText::new("(a file of a track, or a version of one: one file at a time)").color(P.faint).small());
         });
@@ -1058,26 +1113,6 @@ impl NotImported {
 
     /// The marked files as extras of one thing, one after another.
     fn many_extras(&mut self, ui: &mut egui::Ui, shell: &mut Shell, catalog: &Arc<Catalog>, marked: &[Uuid]) {
-        let sent = self.bulk.as_mut().and_then(|b| b.sent.poll());
-        if let Some((kept, failed)) = sent {
-            let gone: HashSet<Uuid> = kept.iter().copied().collect();
-            self.list.retain(|p| !gone.contains(&p.id));
-            self.marked.retain(|id| !gone.contains(id));
-            let mut text = format!("Kept {} files as extras.", crate::ui::thousands(kept.len()));
-            if !failed.is_empty() {
-                text.push_str(&format!(" Not these: {}", failed.join("; ")));
-            }
-            self.notice = Some((if failed.is_empty() { Ok(text) } else { Err(text) }, None));
-            if let Some(b) = self.bulk.as_mut() {
-                b.sending = None;
-            }
-            shell.act(Action::RefreshLibrary);
-            return;
-        }
-        if let Some((done, of)) = self.bulk.as_ref().and_then(|b| b.sending.clone()) {
-            ui.add(egui::ProgressBar::new(done.load(std::sync::atomic::Ordering::Relaxed) as f32 / of.max(1) as f32).text("Keeping them as extras…"));
-            return;
-        }
         ui.label(RichText::new("Not tracks of their own: each kept with what it's of (named after its file), and seen like it.").color(P.muted));
         ui.add_space(4.0);
         let Some((links, what, _)) = self.extra_of(ui, shell, catalog) else { return };
@@ -1087,7 +1122,7 @@ impl NotImported {
             let files: Vec<(Uuid, String)> = self.list.iter().filter(|p| marked.contains(&p.id)).map(|p| (p.id, p.uploaded_filename.clone())).collect();
             let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let Some(bulk) = self.bulk.as_mut() else { return };
-            bulk.sending = Some((done.clone(), files.len()));
+            bulk.sending = Some((done.clone(), files.len(), "Keeping them as extras…"));
             let ctx = shell.ctx.clone();
             let (kind, reason) = (self.extra_kind.clone(), self.reason.trim().to_string());
             bulk.sent.send_with(shell, |api| async move {
@@ -1101,7 +1136,7 @@ impl NotImported {
                     done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     ctx.request_repaint();
                 }
-                (kept, failed)
+                (kept, failed, "Kept as extras:")
             });
         }
     }
@@ -1262,6 +1297,18 @@ fn guess_kind(filename: &str) -> &'static str {
     } else {
         "other"
     }
+}
+
+/// Whether a file clearly cannot be played as audio (corrupt/unrecognized audio or image).
+fn is_unplayable(p: &Problem) -> bool {
+    let reason = p.reason.to_lowercase();
+    if reason.contains("not a recognized audio") || reason.contains("unreadable") || reason.contains("corrupt") || reason.contains("unsupported format") {
+        return true;
+    }
+    std::path::Path::new(&p.uploaded_filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| matches!(e.to_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "pdf" | "txt" | "json" | "zip"))
 }
 
 /// A video file (by its name).

@@ -105,6 +105,24 @@ pub fn field_list(shape: &SourceShape) -> String {
     shape.fields.iter().map(|f| format!("{}:…{}", f.name, if f.required { " (needed)" } else { "" })).collect::<Vec<_>>().join(" ")
 }
 
+/// Compact field summary for autocomplete rows so platforms with many optional fields
+/// (e.g. SoundCloud) stay on a single line instead of covering the form below.
+fn compact_field_list(shape: &SourceShape) -> String {
+    let mut ordered: Vec<&ShapeField> = shape.fields.iter().filter(|f| f.required).collect();
+    ordered.extend(shape.fields.iter().filter(|f| !f.required));
+    let shown = ordered.len().min(3);
+    let mut out = ordered[..shown]
+        .iter()
+        .map(|f| format!("{}:…{}", f.name, if f.required { " (needed)" } else { "" }))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let rest = ordered.len() - shown;
+    if rest > 0 {
+        out.push_str(&format!(" (+{rest} more)"));
+    }
+    out
+}
+
 /// A source's data as `source:` takes it back: `album_uuid:… index:1` (a list: its field
 /// once per item).
 pub fn fields_typed(data: &serde_json::Value) -> String {
@@ -141,7 +159,7 @@ pub fn platform_choices(typed: &str, before: &str, kind: &str, shapes: &[SourceS
         .map(|shape| {
             let (sub, next) = match shape.platform.as_str() {
                 "custom" => ("where it's from, then a comma and more: custom vk, sent by a friend".to_string(), None),
-                _ => (field_list(shape), next_field(shape, &[]).map(|f| format!("{}:", f.name))),
+                _ => (compact_field_list(shape), next_field(shape, &[]).map(|f| format!("{}:", f.name))),
             };
             Choice { label: format!("{before}{}", shape.platform), sub, text: format!("{before}{}", shape.platform), next }
         })
