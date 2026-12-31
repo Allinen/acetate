@@ -95,14 +95,14 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
             let store = store.clone();
             tasks.spawn(async move {
                 let _permit = permit;
-                let res = db::prints::ensure_printed(&pool, &store, &sha).await;
+                let res = db::prints::ensure_print_exists(&pool, &store, &sha).await;
                 (sha, res)
             });
         }
 
         while let Some(joined) = tasks.join_next().await {
             match joined {
-                Ok((sha, Ok(Some(_)))) => {
+                Ok((sha, Ok(true))) => {
                     failed.remove(&sha);
                     processed_since_idle += 1;
                     if (processed_since_idle.is_multiple_of(LOG_EVERY) || last_log.elapsed() >= LOG_INTERVAL)
@@ -118,7 +118,7 @@ async fn run(pool: PgPool, store: BlobStore, workers: usize) {
                         last_log = Instant::now();
                     }
                 }
-                Ok((sha, Ok(None))) => {
+                Ok((sha, Ok(false))) => {
                     // Blob missing on disk; don't spin on it.
                     tracing::warn!("audio print skipped for {sha}: blob missing on disk");
                     failed.insert(sha, Instant::now());
